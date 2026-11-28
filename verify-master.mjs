@@ -363,6 +363,7 @@ assert.equal(metadata(userscript, "updateURL"), "none");
 assert.equal(metadata(userscript, "downloadURL"), "none");
 assert.equal(metadata(userscript, "name"), "YouTube Master Suite");
 assert.equal(metadata(userscript, "namespace"), "youtube.master-suite");
+assert.equal(metadata(userscript, "author"), "cantwalkwontrun");
 assert.match(metadata(userscript, "version"), /^\d+\.\d+\.\d+$/);
 assert.equal(sourceLock.schemaVersion, 2);
 const lockedModules = Object.entries(sourceLock.modules || {});
