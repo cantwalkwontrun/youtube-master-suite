@@ -300,6 +300,21 @@ test('Watch/miniplayer moves, page suspension and disposal restore native contro
   await page.evaluate(()=>dispatchEvent(new Event('pageshow')));await settle(page);assert.equal(await more(page).count(),1);
   await page.evaluate(()=>disposeQueue());assert.equal(await more(page).count(),0);assert.equal(await page.locator('#clear-source').isVisible(),true);assert.equal(await page.locator('#save-source').isVisible(),true);
 });
+for (const compiled of [false, true]) test(`a late initial pageshow cannot reopen queue actions during navigation (${compiled ? 'Suite' : 'source'})`, async t => {
+  const page = await open(t, { compiled });
+  await more(page).click();
+  await page.evaluate(() => {
+    dispatchEvent(new Event('yt-navigate-start'));
+    dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }));
+  });
+  await settle(page);
+  assert.equal(await more(page).count(), 0);
+  assert.deepEqual(await page.evaluate(() => f.calls), []);
+  await page.evaluate(() => dispatchEvent(new Event('yt-navigate-finish')));
+  await more(page).click();
+  await action(page, 'Clear').click();
+  assert.deepEqual(await page.evaluate(() => f.calls.map(item => item.action)), ['clear']);
+});
 test('late native registration and delayed rendering preserve the original controls',async t=>{
   const page=await open(t,{mode:'unregistered'});await page.evaluate(()=>defineNative());await settle(page);assert.equal(await more(page).count(),1);
 });

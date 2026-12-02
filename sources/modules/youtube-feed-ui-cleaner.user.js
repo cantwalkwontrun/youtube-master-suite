@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    Citizen.youtube.feed-ui-cleaner
-// @version      2.43
+// @version      2.44
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       Citizen
 // @updateURL    none
@@ -854,9 +854,7 @@
     }
   }
 
-  function isPreviewPlaybackMutation(mutation) {
-    const element = mutation.target?.nodeType === Node.ELEMENT_NODE
-      ? mutation.target : mutation.target?.parentElement;
+  function isPreviewPlaybackMutation(element) {
     const surface = element?.closest?.(
       '.ytp-progress-bar-container, .ytp-caption-window-container, .ytp-chrome-controls, .html5-video-container, .ytp-spinner',
     );
@@ -864,26 +862,27 @@
     return Boolean(player?.closest('ytd-video-preview'));
   }
 
-  function mutationCanAffectFiltering(mutation) {
-    const target = mutation.target?.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target?.parentElement;
-    if (target?.closest?.('.ytms-channel-filter-confirmation')) return false;
+  function mutationCanAffectFiltering(mutation, targetScopes, profile) {
+    const element = mutation.target?.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target?.parentElement;
+    if (!element) return mutation.type === 'childList';
     // Playback animation/caption changes are not feed metadata. Keep outer
     // renderer changes and genuine thumbnail resume-progress updates visible.
-    if (isPreviewPlaybackMutation(mutation)) return false;
+    if (!targetScopes.has(element)) {
+      const excluded = element.closest('.ytms-channel-filter-confirmation') || isPreviewPlaybackMutation(element);
+      targetScopes.set(element, excluded ? null : {});
+    }
+    const scope = targetScopes.get(element);
+    if (!scope) return false;
     if (mutation.type === 'childList') return true;
 
-    const element =
-      mutation.target?.nodeType === Node.ELEMENT_NODE
-        ? mutation.target
-        : mutation.target?.parentElement;
-    if (!element) return false;
+    const { membersOnly, mixes } = profile;
     if (mutation.attributeName === 'hidden') {
-      return Boolean(getFilterProfile().membersOnly && element.closest(FEED_SURFACE_SELECTOR) &&
+      return Boolean(membersOnly && element.closest(FEED_SURFACE_SELECTOR) &&
         (element.closest(MEMBERS_ONLY_SELECTOR) || element.querySelector(MEMBERS_ONLY_SELECTOR)));
     }
     if (['class', 'title', 'aria-label'].includes(mutation.attributeName)) {
-      const { membersOnly, mixes } = getFilterProfile();
-      if (membersOnly && element.closest(MEMBERS_ONLY_SELECTOR) || mixes && element.closest(MIX_BADGE_SELECTOR)) return true;
+      scope.inBadge ??= Boolean(membersOnly && element.closest(MEMBERS_ONLY_SELECTOR) || mixes && element.closest(MIX_BADGE_SELECTOR));
+      if (scope.inBadge) return true;
       // A recycled renderer may lose its badge class before delivery.
       return mutation.attributeName === 'class' && (
         membersOnly && /(?:^|\s)(?:badge-style-type-members-only|ytBadgeShapeBadgeText|yt-badge-shape__text|ytContentMetadataViewModelMetadataRow|ytContentMetadataViewModelMetadataRowMetadataRowWrap|yt-content-metadata-view-model__metadata-row)(?:\s|$)/.test(mutation.oldValue || '') ||
@@ -907,6 +906,8 @@
   cleanUp(document);
 
   const observer = new MutationObserver((mutations) => {
+    const targetScopes = new Map();
+    const profile = getFilterProfile();
     let toggleDirty = false;
     for (const mutation of mutations) {
       if (mutation.type === 'attributes' && mutation.attributeName?.startsWith('data-ytms-discovery-')) {
@@ -924,7 +925,7 @@
           scheduleHistoryActions();
         }
       }
-      if (!mutationCanAffectFiltering(mutation)) continue;
+      if (!mutationCanAffectFiltering(mutation, targetScopes, profile)) continue;
 
       if (mutation.type !== 'childList') {
         const cleanUpRoot = getMutationCleanUpRoot(mutation);

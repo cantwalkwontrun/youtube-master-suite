@@ -278,6 +278,30 @@ test('a late usable sidebar adopts the fallback search without losing its filter
   assert.equal(await page.locator('#two').getAttribute('data-ytms-watch-later-search-hidden'), '1');
 });
 
+for (const modern of [false, true]) test(`same-library restamps retain the query and resume filtering (${modern ? 'Liked videos' : 'Watch Later'})`, async t => {
+  const page = await open(t, modern ? '/playlist?list=LL' : '/playlist?list=WL',
+    { modern, watchLater: !modern, playlistSidebar: true, generated: true });
+  const search = page.getByRole('searchbox', { name: modern ? 'Search Liked videos' : 'Search Watch Later' });
+  const list = modern ? 'yt-section-list-renderer' : 'ytd-playlist-video-list-renderer';
+  await search.fill('north');
+  await page.waitForFunction(() => document.querySelector('#two')?.hasAttribute('data-ytms-watch-later-search-hidden'));
+  for (const selector of modern ? [list] : [list + ' > #contents', list]) {
+    await page.locator(selector).evaluate(current => {
+      const replacement = current.cloneNode(true);
+      const row = replacement.querySelector('#two');
+      row.removeAttribute('data-ytms-watch-later-search-hidden');
+      row.setAttribute('data-fixture-restamped', '');
+      current.replaceWith(replacement);
+    });
+    await page.waitForFunction(() => document.querySelector('#two[data-fixture-restamped]')?.hasAttribute('data-ytms-watch-later-search-hidden'));
+    assert.equal(await search.inputValue(), 'north');
+  }
+  await page.evaluate(() => dispatchEvent(new Event('yt-page-data-updated')));
+  assert.equal(await search.inputValue(), 'north');
+  await search.fill('');
+  await page.locator('#two').waitFor({ state: 'visible' });
+});
+
 test('other playlists stay untouched', async t => {
   const page = await open(t, '/playlist?list=PLfixture', { watchLater: true });
   assert.equal(await page.locator('#ytms-watch-later-search').count(), 0);
@@ -290,15 +314,28 @@ test('late Watch Later content retries once and ignores a hidden preloaded brows
     const current = document.querySelector('ytd-browse');
     const stale = document.createElement('ytd-browse');
     stale.id = 'stale-browse';
-    stale.hidden = true;
+    const wrapper = document.createElement('div');
+    wrapper.style.display = 'none'; wrapper.append(stale);
     stale.innerHTML = '<ytd-playlist-video-list-renderer><div id="contents"><ytd-playlist-video-renderer>Stale video</ytd-playlist-video-renderer></div></ytd-playlist-video-list-renderer>';
-    document.querySelector('ytd-app').prepend(stale);
+    document.querySelector('ytd-app').prepend(wrapper);
     current.innerHTML = '<ytd-two-column-browse-results-renderer><ytd-playlist-header-renderer><ytd-button-renderer><button aria-label="Download">⇩</button></ytd-button-renderer></ytd-playlist-header-renderer><ytd-playlist-video-list-renderer hidden><div id="contents"><ytd-playlist-video-renderer>Hidden preloaded video</ytd-playlist-video-renderer></div></ytd-playlist-video-list-renderer><ytd-playlist-video-list-renderer><div id="contents"><ytd-playlist-video-renderer id="visible-row"><a id="video-title">Visible Watch Later video</a></ytd-playlist-video-renderer></div></ytd-playlist-video-list-renderer></ytd-two-column-browse-results-renderer>';
   });
   await page.locator('#ytms-watch-later-search').waitFor({ timeout: 3000 });
   assert.equal(await page.locator('#stale-browse #ytms-watch-later-search').count(), 0);
   await page.getByRole('searchbox', { name: 'Search Watch Later', exact: true }).fill('visible');
   assert.equal(await page.locator('#visible-row').getAttribute('data-ytms-watch-later-search-hidden'), null);
+});
+
+test('a late modern Liked videos renderer stamp mounts search after the initial retry window', async t => {
+  const page = await open(t, '/playlist?list=LL', { generated: true });
+  await page.waitForFunction(() => document.querySelector('#ytms-watch-later-controls-style'));
+  await page.waitForTimeout(2600);
+  await page.evaluate(() => {
+    document.querySelector('ytd-two-column-browse-results-renderer').innerHTML =
+      '<div id="primary"><yt-section-list-renderer><yt-item-section-renderer><yt-lockup-view-model><a href="/watch?v=aaaaaaaaaaa">Synthetic video</a></yt-lockup-view-model></yt-item-section-renderer></yt-section-list-renderer></div>';
+    document.querySelector('yt-item-section-renderer').dispatchEvent(new Event('yt-rendererstamper-finished', { bubbles: true }));
+  });
+  await page.getByRole('searchbox', { name: 'Search Liked videos' }).waitFor();
 });
 
 test('History side-rail actions have one inline visible label each without intercepting native actions', async t => {

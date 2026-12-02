@@ -83,6 +83,31 @@ test('recovery URL skips enabled code and permits disabling it', async t => {
   assert.equal(await page.evaluate(key => JSON.parse(GM_getValue(key)).enabled, key), false);
 });
 
+test('reviewing and saving unchanged code repairs its missing coordination marker for the next load', async t => {
+  const page = await open(t); await panel(page);
+  const save = page.locator('#ytms-custom-js-save'), ack = page.locator('#ytms-custom-js-acknowledge');
+  const status = page.locator('#ytms-custom-js-status');
+  await page.locator('#ytms-custom-js-code').fill('window.syntheticCustomRuns = 1;');
+  await page.locator('#ytms-custom-js-enabled').check();
+  await ack.check(); await save.click();
+  await page.waitForFunction(() => document.getElementById('ytms-custom-js-status').textContent.includes('saved and enabled'));
+  const saved = await page.evaluate(key => GM_getValue(key, null), key);
+  await page.reload();
+  await page.waitForFunction(() => window.syntheticCustomRuns === 1);
+  await page.evaluate(() => localStorage.clear());
+  await page.reload(); await panel(page);
+  assert.equal(await page.evaluate(() => window.syntheticCustomRuns), undefined);
+  assert.equal(await page.locator('#ytms-custom-js-enabled').isChecked(), true);
+  assert.match(await status.textContent(), /missing its coordination marker/);
+  assert.equal(await save.isDisabled(), true);
+  await ack.check(); await save.click();
+  await page.waitForFunction(() => document.getElementById('ytms-custom-js-status').textContent.includes('saved and enabled'));
+  assert.equal(await page.evaluate(key => GM_getValue(key, null), key), saved);
+  assert.equal(await page.evaluate(() => window.syntheticCustomRuns), undefined);
+  await page.reload();
+  await page.waitForFunction(() => window.syntheticCustomRuns === 1);
+});
+
 test('blocked dynamic scripts report failure while the Suite still initialises', async t => {
   const page = await open(t, { record: { version: 1, enabled: true, code: 'window.syntheticCustomRuns = 1;' }, csp: true });
   await panel(page);

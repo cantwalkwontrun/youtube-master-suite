@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.168
+// @version      1.2.169
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      GNU GPLv3
@@ -92,7 +92,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.168";
+  const MASTER_VERSION = "1.2.169";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -3172,6 +3172,22 @@
           else coordination.setItem(key, revision);
           return true;
         };
+        const confirmReceipt = (after, receipt) => {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              if (coordination.getItem(key) !== next || getMainRecord() !== after) return false;
+              const current = getValue(key, null);
+              if (current === receipt) return true;
+              if (current !== rawReceipt) return false;
+              setValue(key, receipt);
+              if (getValue(key, null) === receipt) return true;
+            } catch {
+              // A synchronous storage error can occur just before or after
+              // writing the receipt. Recheck our reservation before retrying.
+            }
+          }
+          return coordination.getItem(key) === next && getMainRecord() === after && getValue(key, null) === receipt;
+        };
         try {
           coordination = getCoordinationStorage();
           revision = coordination.getItem(key);
@@ -3196,8 +3212,7 @@
             if (!restoreRevision()) return conflict();
           } else {
             const receipt = JSON.stringify({ revision: next, value: after });
-            setValue(key, receipt);
-            if (getValue(key, null) !== receipt) return conflict();
+            if (!confirmReceipt(after, receipt)) return conflict();
           }
           return result;
         } catch {
@@ -6051,6 +6066,8 @@
   let sessionOpen = false, visible = false, loaded = false, unsubscribe = null;
   const statuses = { ran: 'Saved code ran on this load.', failed: 'Custom JavaScript failed on this load. Review or disable it.',
     skipped: 'Custom JavaScript was skipped on this load.', unavailable: 'Saved JavaScript was unavailable on this load.',
+    'coordination-missing': 'Saved JavaScript was skipped because YouTube site storage is missing its coordination marker. Review and acknowledge the saved code, then choose Save JavaScript to enable it for the next full page load.',
+    'ready-next-load': 'JavaScript is ready for the next full page load.',
     scheduled: 'Custom JavaScript is scheduled for this load.', disabled: 'Custom JavaScript was disabled when this page loaded.' };
   function isDirty() {
     return available && (draft.enabled !== baseline.value.enabled || draft.code !== baseline.value.code);
@@ -6062,7 +6079,8 @@
     ack.checked = visible && acknowledged;
   }
   function render() {
-    save.disabled = !visible || saving || !isDirty() || draft.enabled && (!acknowledged || !draft.code.trim());
+    const canRepair = available && draft.enabled && service.status === 'coordination-missing';
+    save.disabled = !visible || saving || (!isDirty() && !canRepair) || draft.enabled && (!acknowledged || !draft.code.trim());
     ackLabel.hidden = !visible || !draft.enabled;
     discard.disabled = !visible || saving;
     code.disabled = enabled.disabled = !visible || saving || !available;
@@ -6096,6 +6114,7 @@
     }
     unsubscribe = service.subscribe(() => {
       if (!saving && !isDirty() && available) message.textContent = statuses[service.status];
+      render();
     });
   }
   for (const input of [code, enabled]) input.addEventListener(input === code ? 'input' : 'change', event => {
@@ -6309,12 +6328,15 @@
       try { compile(checked.code); }
       catch { return { ok: false, error: 'JavaScript could not be compiled. Check its syntax and whether this page allows dynamic scripts.' }; }
     }
-    return write(() => {
+    const result = await write(() => {
       let desired;
       try {
         const current = read();
         if (!current.ok) return current;
         if (current.raw !== expectedRaw) return { ok: false, conflict: true, error: 'Saved JavaScript changed in another tab. Copy any edits you want to keep, then choose Reload saved code.' };
+        if (status === 'coordination-missing' && checked.enabled === current.value.enabled && checked.code === current.value.code) {
+          return { ok: true, raw: current.raw, value: checked };
+        }
         desired = JSON.stringify({ version: 1, ...checked });
         setValue(key, desired);
         if (getValue(key, null) !== desired) throw new Error();
@@ -6326,6 +6348,8 @@
         return { ok: false, error: 'JavaScript could not be saved. Keep your draft and try again.' };
       }
     });
+    if (result.ok && status === 'coordination-missing') setStatus(checked.enabled ? 'ready-next-load' : 'disabled');
+    return result;
   }
   function run() {
     timer = null;
@@ -6339,9 +6363,10 @@
         const { key, getRevision } = coordination;
         const revision = getRevision();
         const receipt = JSON.parse(getValue(key, null));
-        if (revision !== (receipt?.revision ?? null) ||
-            (receipt !== null && (typeof receipt.revision !== 'string' || receipt.value !== current.raw)) ||
+        if ((receipt !== null && (typeof receipt.revision !== 'string' || !receipt.revision || receipt.value !== current.raw)) ||
             getRevision() !== revision) { setStatus('skipped'); return; }
+        if (revision === null && receipt) { setStatus('coordination-missing'); return; }
+        if (revision !== (receipt?.revision ?? null)) { setStatus('skipped'); return; }
       } catch { setStatus('unavailable'); return; }
     }
     setStatus('ran');
@@ -8830,8 +8855,8 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   const filmBadges = 'ytd-badge-supported-renderer,.badge-style-type-ypc,.badge-style-type-ypc-green,.badge-style-type-ypc-transparent,.badge,.badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
   const filmStructure = cardSelector + ',ytd-rich-grid-media,' + filmBadges;
   const searchAiSurfaces = ['yt-ai-search-input-view-model','yt-ai-search-result-section-renderer','yt-ai-search-ghost-card-view-model','ytd-shelf-renderer'].map(selector => 'ytd-search '+selector).join(',');
-  function affectsFilm(record, element) {
-    if (element.closest(filmBadges)) return true;
+  function affectsFilm(record, element, inBadge) {
+    if (inBadge) return true;
     if (record.type === 'attributes') {
       // Class changes can turn a former native badge into a plain span.
       if (record.attributeName === 'class') return /(?:^|\s)(?:badge(?:-label|-style-type-ypc(?:-green|-transparent)?)?|ytBadgeShapeBadgeText|yt-badge-shape__text|ytThumbnailOverlayBadgeViewModelHost)(?:\s|$)/.test(record.oldValue || '');
@@ -8842,34 +8867,57 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       node.nodeType === 1 && (node.matches(filmStructure) || node.querySelector(filmStructure)));
   }
   const observer = new MutationObserver(mutations => {
+    const targets = new Map();
+    const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
+    const watchTheme = ['dark','light'].includes(p.interfaceTheme);
+    const onSearch = p.hideSearchAI && routeKind() === 'search';
+    const feedIsEligible = filters && eligibleFeed();
     let changed = false;
     for (const m of mutations) {
       const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
-      if (!el || el.closest('#ytms-settings-dialog,#ytms-age-dialog,.html5-video-player')) continue;
+      if (!el) continue;
+      if (!targets.has(el)) {
+        let scope = null;
+        if (!el.closest('#ytms-settings-dialog,#ytms-age-dialog,.html5-video-player')) {
+          const card = filters ? canonicalCard(el) : null;
+          const ignoreCard = card && (!feedIsEligible || card.closest(excluded) || !card.closest(feedSurface)) &&
+            !filteredCards.has(card) && !cardDecorations.has(card) && !cardHeadings.has(card);
+          scope = {
+            card,
+            ignoreCard,
+            inFilmBadge: card && !ignoreCard && watchFilm && Boolean(el.closest(filmBadges)),
+            isSearchAi: onSearch && Boolean(el.closest(searchAiSurfaces)),
+            isNavigation: !ignoreCard && Boolean(el.closest('ytd-masthead,ytd-guide-renderer,yt-tab-group-shape,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer')),
+          };
+        }
+        targets.set(el, scope);
+      }
+      const scope = targets.get(el);
+      if (!scope) continue;
       if (m.attributeName === 'data-darkreader-mode' && el === root) changed = true;
-      if (['dark','light'].includes(p.interfaceTheme) && m.attributeName === 'class' && el.matches('style,link')) changed = true;
-      if (p.hideSearchAI && routeKind() === 'search' && el.closest(searchAiSurfaces)) changed = true;
-      const card = filters ? canonicalCard(el) : null;
+      if (watchTheme && m.attributeName === 'class' && el.matches('style,link')) changed = true;
+      if (scope.isSearchAi) changed = true;
+      if (scope.ignoreCard) continue;
+      const card = scope.card;
       if (card) {
-        if ((!eligibleFeed() || card.closest(excluded) || !card.closest(feedSurface)) && !filteredCards.has(card) && !cardDecorations.has(card) && !cardHeadings.has(card)) continue;
-        const filmChanged = ['free','paid','none'].includes(p.filmVisibility) && affectsFilm(m,el);
+        const filmChanged = watchFilm && affectsFilm(m,el,scope.inFilmBadge);
         if (filmChanged) filmResults.delete(card);
         if (filmOnly && !filmChanged) continue;
         pendingCards.add(card); changed = true;
       }
-      if (el.closest('ytd-masthead,ytd-guide-renderer,yt-tab-group-shape,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer')) changed = true;
+      if (scope.isNavigation) changed = true;
       for (const node of m.addedNodes) if (node.nodeType === 1) {
         if (filters && node.matches(cardSelector)) { const card = canonicalCard(node); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
         if (filters) for (const child of node.querySelectorAll(cardSelector)) { const card = canonicalCard(child); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
         if (node.matches('ytd-browse,ytd-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || node.querySelector('ytd-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab')) changed = true;
-        if (p.hideSearchAI && routeKind() === 'search' && (node.matches(searchAiSurfaces) || node.querySelector(searchAiSurfaces))) changed = true;
+        if (onSearch && (node.matches(searchAiSurfaces) || node.querySelector(searchAiSurfaces))) changed = true;
       }
       // Native virtualisation can remove cards without adding a replacement.
       // Release detached owned markers in the next batch, without a feed scan.
       for (const node of m.removedNodes) if (filters && node.nodeType === 1 &&
         (node.matches(cardSelector) || node.querySelector(cardSelector))) changed = true;
       if (!changed && m.removedNodes.length && [...owned].some(node => !node.isConnected)) changed = true;
-      if (['dark','light'].includes(p.interfaceTheme) && [...m.removedNodes].some(node => node.nodeType === 1 &&
+      if (watchTheme && [...m.removedNodes].some(node => node.nodeType === 1 &&
         (node.matches('style.darkreader,link.darkreader') || node.querySelector('style.darkreader,link.darkreader')))) changed = true;
     }
     if (changed) schedule(false);
@@ -9758,7 +9806,9 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       const edit = endpoint?.playlistEditEndpoint;
       if (Array.isArray(edit?.actions)) for (const action of edit.actions) {
         if (action?.action === 'ACTION_ADD_VIDEO' && action.addedVideoId !== current.videoId) return false;
-        if (action?.action === 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID' && action.removedVideoId !== current.videoId) return false;
+        if (action?.action === 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID' &&
+            (action.removedVideoId !== current.videoId || (edit.playlistId !== 'WL' &&
+             (edit.playlistId !== data.playlistId || entries.filter(entry => entry.videoId === current.videoId).length !== 1)))) return false;
         if (['ACTION_REMOVE_VIDEO', 'ACTION_MOVE_VIDEO_AFTER'].includes(action?.action) &&
             (edit.playlistId !== data.playlistId || action.setVideoId !== current.playlistSetVideoId ||
              entries.filter(entry => entry.playlistSetVideoId === current.playlistSetVideoId).length !== 1)) return false;
@@ -10378,7 +10428,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     [data-ytms-queue-menu-action]:is(:hover,:focus) { background:var(--ytms-queue-menu-hover) !important;outline:0; }
     ytd-playlist-panel-renderer[${marker}] .header.ytd-playlist-panel-renderer :is(yt-icon-button#close-button,yt-button-shape#close-button,button#close-button) { translate:0 -4px; }
   `; (document.head||document.documentElement).append(style);
-  const events=[['yt-navigate-start',()=>{navigating=true;suspend();}],['yt-navigate-finish',()=>{navigating=false;resume();}],['pagehide',()=>{pageHidden=true;suspend();}],['pageshow',()=>{pageHidden=false;navigating=false;resume();}],['yt-playlist-data-updated',resume],['yt-page-data-updated',resume],['resize',()=>{for(const group of groups.values()){group.layoutDirty=true;if(group.open)position(group);}schedule();}],['keydown',keyboard],['keyup',keyboard],['blur',event=>{if(event.target===event.currentTarget)pendingKey=null;}]];
+  const show = () => {
+    if (pageHidden) navigating = false;
+    pageHidden = false;
+    resume();
+  };
+  const events=[['yt-navigate-start',()=>{navigating=true;suspend();}],['yt-navigate-finish',()=>{navigating=false;resume();}],['pagehide',()=>{pageHidden=true;suspend();}],['pageshow',show],['yt-playlist-data-updated',resume],['yt-page-data-updated',resume],['resize',()=>{for(const group of groups.values()){group.layoutDirty=true;if(group.open)position(group);}schedule();}],['keydown',keyboard],['keyup',keyboard],['blur',event=>{if(event.target===event.currentTarget)pendingKey=null;}]];
   events.forEach(([type,handler])=>window.addEventListener(type,handler,true));
   const visibility=()=>document.hidden?suspend():resume();document.addEventListener('visibilitychange',visibility);
   const outside=event=>{for(const group of groups.values())if(group.open&&!group.wrap.contains(event.target)&&!group.popup.contains(event.target))close(group);};document.addEventListener('pointerdown',outside,true);schedule();
@@ -10555,6 +10610,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     { label: 'Manage all history', pattern: /\bmanage\s+(?:all\s+)?history\b/i },
   ];
   let searchRecord = null;
+  let savedSearch = null;
   let searchFrame = 0;
   let reconcileFrame = 0;
   let retryTimer = 0;
@@ -10948,14 +11004,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   function listRoot() {
     const browse = activeBrowse();
     if (!browse) return null;
-    const candidates = [...browse.querySelectorAll(legacyList)].filter(list => visibleNode(list) && !list.closest(excludedPlaylist));
+    const candidates = [...browse.querySelectorAll(legacyList)].filter(list => visibleSurface(list, browse) && !list.closest(excludedPlaylist));
     if (candidates.length > 1) return null;
     if (candidates.length === 1) {
       const list = candidates[0], contents = list.querySelector(':scope > #contents') || list.querySelector('#contents');
       return contents ? { list, contents, modern: false } : null;
     }
     const modern = [...browse.querySelectorAll('ytd-two-column-browse-results-renderer > #primary > ' + modernList)]
-      .filter(list => visibleNode(list) && !list.closest(excludedPlaylist) &&
+      .filter(list => visibleSurface(list, browse) && !list.closest(excludedPlaylist) &&
         [...list.querySelectorAll('yt-item-section-renderer yt-lockup-view-model')].some(isVideoLockup));
     return modern.length === 1 ? { list: modern[0], contents: modern[0], modern: true } : null;
   }
@@ -10967,15 +11023,23 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     const usableSecondary = visibleNode(secondary) && (!rect || rect.width >= 120);
     if (usableSecondary && !secondary.contains(root.list) &&
         !secondary.closest('ytd-miniplayer,ytd-playlist-panel-renderer,yt-playlist-panel-renderer,ytd-watch-flexy')) {
-      return { host: secondary, before: secondary.firstChild, placement: 'sidebar' };
+      return { host: secondary, placement: 'sidebar' };
     }
     const host = root.list.parentElement;
     return host ? { host, before: root.list, placement: 'list' } : null;
   }
 
   function activeBrowse() {
-    const candidates = [...document.querySelectorAll('ytd-browse')].filter(visibleNode);
+    const candidates = [...document.querySelectorAll('ytd-browse')].filter(node => visibleSurface(node));
     return candidates.length === 1 ? candidates[0] : null;
+  }
+
+  function visibleSurface(node, boundary = null) {
+    if (!visibleNode(node)) return false;
+    for (let parent = node.parentElement; parent && parent !== boundary; parent = parent.parentElement) {
+      if (window.getComputedStyle?.(parent)?.display === 'none') return false;
+    }
+    return true;
   }
 
   function visibleNode(node) {
@@ -11068,16 +11132,21 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   function observeSearchSurface(record) {
     if (typeof MutationObserver !== 'function') return;
     const columns = activeBrowse()?.querySelector('ytd-two-column-browse-results-renderer');
-    if (record.columns !== columns) {
+    const listParent = record.list.parentElement;
+    const contentsParent = record.modern ? null : record.contents.parentElement;
+    if (record.columns !== columns || record.listParent !== listParent || record.contentsParent !== contentsParent) {
       record.surfaceObserver?.disconnect();
       record.columns = columns || null;
-      record.surfaceObserver = null;
-      if (columns) {
-        record.surfaceObserver = new MutationObserver(records => {
-          if (!active() || searchRecord !== record || !sameLibraryRoute(record.route)) return;
-          if (records.some(change => change.type === 'childList')) scheduleReconcile();
-        });
-        record.surfaceObserver.observe(columns, { childList: true });
+      record.listParent = listParent;
+      record.contentsParent = contentsParent;
+      record.surfaceObserver = new MutationObserver(records => {
+        if (!active() || searchRecord !== record || !sameLibraryRoute(record.route)) return;
+        if (records.some(change => change.target === columns || change.target === listParent ||
+            (contentsParent && record.contents.parentElement !== contentsParent))) scheduleReconcile();
+      });
+      const surfaces = new Set([columns, listParent, contentsParent]);
+      for (const surface of surfaces) {
+        if (surface) record.surfaceObserver.observe(surface, { childList: true });
       }
     }
     const secondary = columns?.querySelector(':scope > #secondary') || null;
@@ -11135,7 +11204,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     status.hidden = true;
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
-    target.host.insertBefore(ui, target.before);
+    target.host.insertBefore(ui, target.placement === 'sidebar' ? target.host.firstChild : target.before);
     target.host.insertBefore(status, ui.nextSibling);
     if (!ui.isConnected || !status.isConnected) {
       ui.remove();
@@ -11188,30 +11257,30 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     const route = libraryRoute();
     if (!route || !active()) {
       releaseSearch();
+      savedSearch = null;
       return;
     }
+    if (savedSearch?.key !== route.key) savedSearch = null;
     const root = listRoot();
     const target = root && searchHost(root);
-    if (!root || !target) {
-      releaseSearch();
-      return;
-    }
-    if (searchRecord && (searchRecord.list !== root.list || searchRecord.contents !== root.contents ||
+    if (searchRecord && (!target || searchRecord.list !== root.list || searchRecord.contents !== root.contents ||
         searchRecord.route.key !== route.key || searchRecord.host !== target.host || !searchRecord.ui.isConnected)) {
-      const retainFilter = searchRecord.list === root.list && searchRecord.contents === root.contents &&
-        searchRecord.route.key === route.key;
-      const query = retainFilter ? searchRecord.input.value : '';
-      const restoreFocus = retainFilter && document.activeElement === searchRecord.input
-        ? {
-          start: searchRecord.input.selectionStart ?? query.length,
-          end: searchRecord.input.selectionEnd ?? query.length,
-          direction: searchRecord.input.selectionDirection || 'none',
-        }
-        : null;
+      if (searchRecord.route.key === route.key) {
+        const { input } = searchRecord;
+        const focus = target && document.activeElement === input ? {
+          start: input.selectionStart ?? input.value.length,
+          end: input.selectionEnd ?? input.value.length,
+          direction: input.selectionDirection || 'none',
+        } : null;
+        savedSearch = { key: route.key, query: input.value, focus };
+      }
       releaseSearch();
-      searchRecord = createSearch(root, route, target, query, restoreFocus);
     }
-    if (!searchRecord) searchRecord = createSearch(root, route, target);
+    if (!target) return;
+    if (!searchRecord) {
+      searchRecord = createSearch(root, route, target, savedSearch?.query, savedSearch?.focus);
+      if (searchRecord) savedSearch = null;
+    }
     if (searchRecord) {
       observeSearchSurface(searchRecord);
       applySearch(searchRecord);
@@ -11258,6 +11327,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   function suspend() {
     navigating = true;
+    savedSearch = null;
     if (reconcileFrame) window.cancelAnimationFrame(reconcileFrame);
     reconcileFrame = 0;
     cancelRetry();
@@ -11287,11 +11357,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     if (!active() || !libraryRoute()) return;
     const target = event?.target;
     if (!target?.closest) return;
-    const stampedList = target.matches?.('ytd-playlist-video-list-renderer')
-      ? target
-      : target.closest('ytd-playlist-video-list-renderer');
-    if (!stampedList) return;
-    if (listRoot()?.list === stampedList) scheduleReconcile();
+    const stampedList = target.closest(legacyList + ',' + modernList);
+    if (stampedList && !stampedList.closest(excludedPlaylist) &&
+        (!searchRecord || stampedList !== searchRecord.list || !searchRecord.contents.isConnected)) scheduleReconcile();
   }
 
   addStyle();
@@ -11301,7 +11369,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     ['yt-page-data-updated', scheduleReconcile],
     ['yt-playlist-data-updated', scheduleReconcile],
     ['pagehide', () => { pageHidden = true; suspend(); }],
-    ['pageshow', resume],
+    ['pageshow', () => { if (pageHidden) resume(); else scheduleReconcile(); }],
     ['visibilitychange', handleVisibilityChange],
     ['yt-rendererstamper-finished', handleRendererStamped],
   ];
@@ -12694,7 +12762,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.43",
+    "Feed UI Cleaner v2.44",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -13542,9 +13610,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
         }
 
-        function isPreviewPlaybackMutation(mutation) {
-          const element = mutation.target?.nodeType === Node.ELEMENT_NODE
-            ? mutation.target : mutation.target?.parentElement;
+        function isPreviewPlaybackMutation(element) {
           const surface = element?.closest?.(
             '.ytp-progress-bar-container, .ytp-caption-window-container, .ytp-chrome-controls, .html5-video-container, .ytp-spinner',
           );
@@ -13552,26 +13618,27 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return Boolean(player?.closest('ytd-video-preview'));
         }
 
-        function mutationCanAffectFiltering(mutation) {
-          const target = mutation.target?.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target?.parentElement;
-          if (target?.closest?.('.ytms-channel-filter-confirmation')) return false;
+        function mutationCanAffectFiltering(mutation, targetScopes, profile) {
+          const element = mutation.target?.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target?.parentElement;
+          if (!element) return mutation.type === 'childList';
           // Playback animation/caption changes are not feed metadata. Keep outer
           // renderer changes and genuine thumbnail resume-progress updates visible.
-          if (isPreviewPlaybackMutation(mutation)) return false;
+          if (!targetScopes.has(element)) {
+            const excluded = element.closest('.ytms-channel-filter-confirmation') || isPreviewPlaybackMutation(element);
+            targetScopes.set(element, excluded ? null : {});
+          }
+          const scope = targetScopes.get(element);
+          if (!scope) return false;
           if (mutation.type === 'childList') return true;
 
-          const element =
-            mutation.target?.nodeType === Node.ELEMENT_NODE
-              ? mutation.target
-              : mutation.target?.parentElement;
-          if (!element) return false;
+          const { membersOnly, mixes } = profile;
           if (mutation.attributeName === 'hidden') {
-            return Boolean(getFilterProfile().membersOnly && element.closest(FEED_SURFACE_SELECTOR) &&
+            return Boolean(membersOnly && element.closest(FEED_SURFACE_SELECTOR) &&
               (element.closest(MEMBERS_ONLY_SELECTOR) || element.querySelector(MEMBERS_ONLY_SELECTOR)));
           }
           if (['class', 'title', 'aria-label'].includes(mutation.attributeName)) {
-            const { membersOnly, mixes } = getFilterProfile();
-            if (membersOnly && element.closest(MEMBERS_ONLY_SELECTOR) || mixes && element.closest(MIX_BADGE_SELECTOR)) return true;
+            scope.inBadge ??= Boolean(membersOnly && element.closest(MEMBERS_ONLY_SELECTOR) || mixes && element.closest(MIX_BADGE_SELECTOR));
+            if (scope.inBadge) return true;
             // A recycled renderer may lose its badge class before delivery.
             return mutation.attributeName === 'class' && (
               membersOnly && /(?:^|\s)(?:badge-style-type-members-only|ytBadgeShapeBadgeText|yt-badge-shape__text|ytContentMetadataViewModelMetadataRow|ytContentMetadataViewModelMetadataRowMetadataRowWrap|yt-content-metadata-view-model__metadata-row)(?:\s|$)/.test(mutation.oldValue || '') ||
@@ -13595,6 +13662,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         cleanUp(document);
 
         const observer = new MutationObserver((mutations) => {
+          const targetScopes = new Map();
+          const profile = getFilterProfile();
           let toggleDirty = false;
           for (const mutation of mutations) {
             if (mutation.type === 'attributes' && mutation.attributeName?.startsWith('data-ytms-discovery-')) {
@@ -13612,7 +13681,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 scheduleHistoryActions();
               }
             }
-            if (!mutationCanAffectFiltering(mutation)) continue;
+            if (!mutationCanAffectFiltering(mutation, targetScopes, profile)) continue;
 
             if (mutation.type !== 'childList') {
               const cleanUpRoot = getMutationCleanUpRoot(mutation);
@@ -15342,7 +15411,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.142",
+    "Player Preferences Lite v1.143",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -21001,6 +21070,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           let videoMirrorChanged = false;
           let liveChatChanged = false;
           const discoverCollapsibleChat = CONFIG.hideChat && liveChatOverride === null && isWatchPath();
+          const routedTargets = new Set();
 
           for (const mutation of mutations) {
             videoMirrorChanged ||= mutationAffectsVideoMirror(mutation);
@@ -21013,7 +21083,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               scheduleLiveChatCollapseAttempts();
             }
 
-            addMutationApplyRoots(roots, mutation);
+            // Preference routing uses the target's current ancestry for ordinary
+            // mutations. Structural records still need their individual child lists.
+            if (mutation.type === 'childList' || !routedTargets.has(mutation.target)) {
+              addMutationApplyRoots(roots, mutation);
+              if (mutation.type !== 'childList') routedTargets.add(mutation.target);
+            }
             watchDynamicRootsChanged ||=
               mutationChangesWatchDynamicRoots(mutation);
           }
@@ -23341,7 +23416,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "watchLayoutCleaner",
-    "Watch Layout Cleaner v1.117",
+    "Watch Layout Cleaner v1.118",
     "document-start",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -24442,14 +24517,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             // Some miniplayers report null for a standalone video after leaving a
             // playlist. Only accept that state when all other queue indicators agree.
             const listId = player.getPlaylistId?.();
+            const proof = confirmedMiniOrders.get(player);
             if (ids === null && typeof player.getPlaylist === 'function' &&
                 (listId == null || listId === '') && player.getPlaylistIndex?.() === -1 &&
                 !mini.querySelector(panelSelector) &&
                 !mini.querySelector('ytd-miniplayer-info-bar button[aria-expanded]:not([aria-haspopup="menu"])') &&
-                !confirmedMiniOrders.has(player)) return null;
+                !(proof?.mini === mini && confirmedAnchor(proof, anchor))) return null;
             if (!Array.isArray(ids) || !ids.length || ids.length > 1000 || ids.some(id => !validId(id))) return { unavailable: true };
             const requiresConfirmed = ids.filter(id => id === anchor).length !== 1;
-            const proof = confirmedMiniOrders.get(player);
             const nativeIndex = uniqueVideos ? player.getPlaylistIndex?.() : undefined;
             const indexedAnchor = Number.isInteger(nativeIndex) && ids[nativeIndex] === anchor;
             if (requiresConfirmed && !indexedAnchor && (!proof || proof.mini !== mini || !Array.isArray(proof.playerPlaylist) ||
@@ -26950,7 +27025,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.87",
+    "Suite Settings v1.88",
     "document-start",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -27677,7 +27752,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               ? ['colourMode', 'palette', 'viewerColour', 'ownerColour', 'compactComments', 'hideCommentControls', ...(GROUPS.comments || []).map(([key]) => key)]
               : (GROUPS[currentTab] || []).map(([key]) => key);
             if (!keys.length) return;
-            if (currentTab === 'interface') keys.push(...Object.keys(DEFAULTS).filter(key => key.startsWith('menu')));
+            if (currentTab === 'interface') keys.push(...Object.keys(DEFAULTS).filter(key => key.startsWith('menu') && key !== 'menuShowHype'));
             if (currentTab === 'miniplayer') keys.push('miniplayerWidth');
             restoreDraftDefaults(keys, `${$(`tab-${currentTab}`).textContent} defaults restored in this draft. Save to apply. Saved channel filters are unchanged.`);
           });

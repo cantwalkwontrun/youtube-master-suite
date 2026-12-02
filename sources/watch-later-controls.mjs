@@ -26,6 +26,7 @@ export function installWatchLaterControls({
     { label: 'Manage all history', pattern: /\bmanage\s+(?:all\s+)?history\b/i },
   ];
   let searchRecord = null;
+  let savedSearch = null;
   let searchFrame = 0;
   let reconcileFrame = 0;
   let retryTimer = 0;
@@ -419,14 +420,14 @@ export function installWatchLaterControls({
   function listRoot() {
     const browse = activeBrowse();
     if (!browse) return null;
-    const candidates = [...browse.querySelectorAll(legacyList)].filter(list => visibleNode(list) && !list.closest(excludedPlaylist));
+    const candidates = [...browse.querySelectorAll(legacyList)].filter(list => visibleSurface(list, browse) && !list.closest(excludedPlaylist));
     if (candidates.length > 1) return null;
     if (candidates.length === 1) {
       const list = candidates[0], contents = list.querySelector(':scope > #contents') || list.querySelector('#contents');
       return contents ? { list, contents, modern: false } : null;
     }
     const modern = [...browse.querySelectorAll('ytd-two-column-browse-results-renderer > #primary > ' + modernList)]
-      .filter(list => visibleNode(list) && !list.closest(excludedPlaylist) &&
+      .filter(list => visibleSurface(list, browse) && !list.closest(excludedPlaylist) &&
         [...list.querySelectorAll('yt-item-section-renderer yt-lockup-view-model')].some(isVideoLockup));
     return modern.length === 1 ? { list: modern[0], contents: modern[0], modern: true } : null;
   }
@@ -438,15 +439,23 @@ export function installWatchLaterControls({
     const usableSecondary = visibleNode(secondary) && (!rect || rect.width >= 120);
     if (usableSecondary && !secondary.contains(root.list) &&
         !secondary.closest('ytd-miniplayer,ytd-playlist-panel-renderer,yt-playlist-panel-renderer,ytd-watch-flexy')) {
-      return { host: secondary, before: secondary.firstChild, placement: 'sidebar' };
+      return { host: secondary, placement: 'sidebar' };
     }
     const host = root.list.parentElement;
     return host ? { host, before: root.list, placement: 'list' } : null;
   }
 
   function activeBrowse() {
-    const candidates = [...document.querySelectorAll('ytd-browse')].filter(visibleNode);
+    const candidates = [...document.querySelectorAll('ytd-browse')].filter(node => visibleSurface(node));
     return candidates.length === 1 ? candidates[0] : null;
+  }
+
+  function visibleSurface(node, boundary = null) {
+    if (!visibleNode(node)) return false;
+    for (let parent = node.parentElement; parent && parent !== boundary; parent = parent.parentElement) {
+      if (window.getComputedStyle?.(parent)?.display === 'none') return false;
+    }
+    return true;
   }
 
   function visibleNode(node) {
@@ -539,16 +548,21 @@ export function installWatchLaterControls({
   function observeSearchSurface(record) {
     if (typeof MutationObserver !== 'function') return;
     const columns = activeBrowse()?.querySelector('ytd-two-column-browse-results-renderer');
-    if (record.columns !== columns) {
+    const listParent = record.list.parentElement;
+    const contentsParent = record.modern ? null : record.contents.parentElement;
+    if (record.columns !== columns || record.listParent !== listParent || record.contentsParent !== contentsParent) {
       record.surfaceObserver?.disconnect();
       record.columns = columns || null;
-      record.surfaceObserver = null;
-      if (columns) {
-        record.surfaceObserver = new MutationObserver(records => {
-          if (!active() || searchRecord !== record || !sameLibraryRoute(record.route)) return;
-          if (records.some(change => change.type === 'childList')) scheduleReconcile();
-        });
-        record.surfaceObserver.observe(columns, { childList: true });
+      record.listParent = listParent;
+      record.contentsParent = contentsParent;
+      record.surfaceObserver = new MutationObserver(records => {
+        if (!active() || searchRecord !== record || !sameLibraryRoute(record.route)) return;
+        if (records.some(change => change.target === columns || change.target === listParent ||
+            (contentsParent && record.contents.parentElement !== contentsParent))) scheduleReconcile();
+      });
+      const surfaces = new Set([columns, listParent, contentsParent]);
+      for (const surface of surfaces) {
+        if (surface) record.surfaceObserver.observe(surface, { childList: true });
       }
     }
     const secondary = columns?.querySelector(':scope > #secondary') || null;
@@ -606,7 +620,7 @@ export function installWatchLaterControls({
     status.hidden = true;
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
-    target.host.insertBefore(ui, target.before);
+    target.host.insertBefore(ui, target.placement === 'sidebar' ? target.host.firstChild : target.before);
     target.host.insertBefore(status, ui.nextSibling);
     if (!ui.isConnected || !status.isConnected) {
       ui.remove();
@@ -659,30 +673,30 @@ export function installWatchLaterControls({
     const route = libraryRoute();
     if (!route || !active()) {
       releaseSearch();
+      savedSearch = null;
       return;
     }
+    if (savedSearch?.key !== route.key) savedSearch = null;
     const root = listRoot();
     const target = root && searchHost(root);
-    if (!root || !target) {
-      releaseSearch();
-      return;
-    }
-    if (searchRecord && (searchRecord.list !== root.list || searchRecord.contents !== root.contents ||
+    if (searchRecord && (!target || searchRecord.list !== root.list || searchRecord.contents !== root.contents ||
         searchRecord.route.key !== route.key || searchRecord.host !== target.host || !searchRecord.ui.isConnected)) {
-      const retainFilter = searchRecord.list === root.list && searchRecord.contents === root.contents &&
-        searchRecord.route.key === route.key;
-      const query = retainFilter ? searchRecord.input.value : '';
-      const restoreFocus = retainFilter && document.activeElement === searchRecord.input
-        ? {
-          start: searchRecord.input.selectionStart ?? query.length,
-          end: searchRecord.input.selectionEnd ?? query.length,
-          direction: searchRecord.input.selectionDirection || 'none',
-        }
-        : null;
+      if (searchRecord.route.key === route.key) {
+        const { input } = searchRecord;
+        const focus = target && document.activeElement === input ? {
+          start: input.selectionStart ?? input.value.length,
+          end: input.selectionEnd ?? input.value.length,
+          direction: input.selectionDirection || 'none',
+        } : null;
+        savedSearch = { key: route.key, query: input.value, focus };
+      }
       releaseSearch();
-      searchRecord = createSearch(root, route, target, query, restoreFocus);
     }
-    if (!searchRecord) searchRecord = createSearch(root, route, target);
+    if (!target) return;
+    if (!searchRecord) {
+      searchRecord = createSearch(root, route, target, savedSearch?.query, savedSearch?.focus);
+      if (searchRecord) savedSearch = null;
+    }
     if (searchRecord) {
       observeSearchSurface(searchRecord);
       applySearch(searchRecord);
@@ -729,6 +743,7 @@ export function installWatchLaterControls({
 
   function suspend() {
     navigating = true;
+    savedSearch = null;
     if (reconcileFrame) window.cancelAnimationFrame(reconcileFrame);
     reconcileFrame = 0;
     cancelRetry();
@@ -758,11 +773,9 @@ export function installWatchLaterControls({
     if (!active() || !libraryRoute()) return;
     const target = event?.target;
     if (!target?.closest) return;
-    const stampedList = target.matches?.('ytd-playlist-video-list-renderer')
-      ? target
-      : target.closest('ytd-playlist-video-list-renderer');
-    if (!stampedList) return;
-    if (listRoot()?.list === stampedList) scheduleReconcile();
+    const stampedList = target.closest(legacyList + ',' + modernList);
+    if (stampedList && !stampedList.closest(excludedPlaylist) &&
+        (!searchRecord || stampedList !== searchRecord.list || !searchRecord.contents.isConnected)) scheduleReconcile();
   }
 
   addStyle();
@@ -772,7 +785,7 @@ export function installWatchLaterControls({
     ['yt-page-data-updated', scheduleReconcile],
     ['yt-playlist-data-updated', scheduleReconcile],
     ['pagehide', () => { pageHidden = true; suspend(); }],
-    ['pageshow', resume],
+    ['pageshow', () => { if (pageHidden) resume(); else scheduleReconcile(); }],
     ['visibilitychange', handleVisibilityChange],
     ['yt-rendererstamper-finished', handleRendererStamped],
   ];

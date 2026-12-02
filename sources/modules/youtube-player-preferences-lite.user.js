@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    Citizen.youtube.player-preferences-lite
-// @version      1.142
+// @version      1.143
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
 // @author       Citizen
 // @updateURL    none
@@ -5672,6 +5672,7 @@
     let videoMirrorChanged = false;
     let liveChatChanged = false;
     const discoverCollapsibleChat = CONFIG.hideChat && liveChatOverride === null && isWatchPath();
+    const routedTargets = new Set();
 
     for (const mutation of mutations) {
       videoMirrorChanged ||= mutationAffectsVideoMirror(mutation);
@@ -5684,7 +5685,12 @@
         scheduleLiveChatCollapseAttempts();
       }
 
-      addMutationApplyRoots(roots, mutation);
+      // Preference routing uses the target's current ancestry for ordinary
+      // mutations. Structural records still need their individual child lists.
+      if (mutation.type === 'childList' || !routedTargets.has(mutation.target)) {
+        addMutationApplyRoots(roots, mutation);
+        if (mutation.type !== 'childList') routedTargets.add(mutation.target);
+      }
       watchDynamicRootsChanged ||=
         mutationChangesWatchDynamicRoots(mutation);
     }

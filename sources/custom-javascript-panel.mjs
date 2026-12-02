@@ -34,6 +34,8 @@ export function createCustomJavascriptPanel(document, service) {
   let sessionOpen = false, visible = false, loaded = false, unsubscribe = null;
   const statuses = { ran: 'Saved code ran on this load.', failed: 'Custom JavaScript failed on this load. Review or disable it.',
     skipped: 'Custom JavaScript was skipped on this load.', unavailable: 'Saved JavaScript was unavailable on this load.',
+    'coordination-missing': 'Saved JavaScript was skipped because YouTube site storage is missing its coordination marker. Review and acknowledge the saved code, then choose Save JavaScript to enable it for the next full page load.',
+    'ready-next-load': 'JavaScript is ready for the next full page load.',
     scheduled: 'Custom JavaScript is scheduled for this load.', disabled: 'Custom JavaScript was disabled when this page loaded.' };
   function isDirty() {
     return available && (draft.enabled !== baseline.value.enabled || draft.code !== baseline.value.code);
@@ -45,7 +47,8 @@ export function createCustomJavascriptPanel(document, service) {
     ack.checked = visible && acknowledged;
   }
   function render() {
-    save.disabled = !visible || saving || !isDirty() || draft.enabled && (!acknowledged || !draft.code.trim());
+    const canRepair = available && draft.enabled && service.status === 'coordination-missing';
+    save.disabled = !visible || saving || (!isDirty() && !canRepair) || draft.enabled && (!acknowledged || !draft.code.trim());
     ackLabel.hidden = !visible || !draft.enabled;
     discard.disabled = !visible || saving;
     code.disabled = enabled.disabled = !visible || saving || !available;
@@ -79,6 +82,7 @@ export function createCustomJavascriptPanel(document, service) {
     }
     unsubscribe = service.subscribe(() => {
       if (!saving && !isDirty() && available) message.textContent = statuses[service.status];
+      render();
     });
   }
   for (const input of [code, enabled]) input.addEventListener(input === code ? 'input' : 'change', event => {

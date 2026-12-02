@@ -1234,6 +1234,44 @@ for (const indicator of ['toggle', 'panel', 'index', 'list-id']) test(`a null mi
   assert.equal((await snapshot(page)).adds.length, 0);
 });
 
+for (const suite of [false, true]) for (const sameVideo of [false, true]) test(
+  `reused miniplayer distinguishes a new standalone video from a temporarily missing queue (${suite ? 'Suite' : 'source'}, same video ${sameVideo})`, async t => {
+    const page = await open(t, { suite, sheet: true, homeMiniplayer: true });
+    await choose(page, D);
+    await page.waitForFunction(() => document.querySelector('[data-yt-master-queue-status]')?.textContent === 'Playing next in queue');
+    assert.deepEqual((await snapshot(page)).ids, [A, D, B, C]);
+    const anchor = sameVideo ? A : 'eeeeeeeeeee';
+    await page.evaluate(anchor => {
+      dispatchEvent(new Event('yt-navigate-start'));
+      const f = queueFixture;
+      const player = f.mini.querySelector('#movie_player');
+      const panel = f.mini.querySelector('ytd-playlist-panel-renderer');
+      f.queueToggle.remove(); panel.remove();
+      f.seed = false; f.ids = []; f.current = fixture.playerId = anchor;
+      player.getPlaylist = () => f.seed ? [...f.ids] : null;
+      player.getPlaylistIndex = () => f.seed ? f.ids.indexOf(anchor) : -1;
+      const app = document.querySelector('ytd-app'), resolve = app.resolveCommand;
+      app.resolveCommand = function (command) {
+        const result = resolve.call(this, command);
+        f.mini.append(panel);
+        return result;
+      };
+      dispatchEvent(new Event('yt-navigate-finish'));
+      dispatchEvent(new Event('yt-playlist-data-updated'));
+    }, anchor);
+    await choose(page, C);
+    if (sameVideo) {
+      assert.match(await page.locator('[data-yt-master-queue-status]').textContent(), /still updating/);
+      assert.deepEqual((await snapshot(page)).adds.map(command => command.videoId), [D]);
+    } else {
+      await page.waitForFunction(() => document.querySelector('[data-yt-master-queue-status]')?.textContent === 'Playing next in queue');
+      const after = await snapshot(page);
+      assert.deepEqual(after.adds.map(command => command.videoId), [D, C]);
+      assert.deepEqual(after.ids, [anchor, C]);
+      assert.equal(after.playing, anchor);
+    }
+  });
+
 test('Home queue identification ignores a retained hidden watch-page panel', async t => {
   const page = await open(t, { sheet: true, homeMiniplayer: true });
   await page.evaluate(() => {

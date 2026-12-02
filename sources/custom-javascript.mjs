@@ -47,12 +47,15 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
       try { compile(checked.code); }
       catch { return { ok: false, error: 'JavaScript could not be compiled. Check its syntax and whether this page allows dynamic scripts.' }; }
     }
-    return write(() => {
+    const result = await write(() => {
       let desired;
       try {
         const current = read();
         if (!current.ok) return current;
         if (current.raw !== expectedRaw) return { ok: false, conflict: true, error: 'Saved JavaScript changed in another tab. Copy any edits you want to keep, then choose Reload saved code.' };
+        if (status === 'coordination-missing' && checked.enabled === current.value.enabled && checked.code === current.value.code) {
+          return { ok: true, raw: current.raw, value: checked };
+        }
         desired = JSON.stringify({ version: 1, ...checked });
         setValue(key, desired);
         if (getValue(key, null) !== desired) throw new Error();
@@ -64,6 +67,8 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
         return { ok: false, error: 'JavaScript could not be saved. Keep your draft and try again.' };
       }
     });
+    if (result.ok && status === 'coordination-missing') setStatus(checked.enabled ? 'ready-next-load' : 'disabled');
+    return result;
   }
   function run() {
     timer = null;
@@ -77,9 +82,10 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
         const { key, getRevision } = coordination;
         const revision = getRevision();
         const receipt = JSON.parse(getValue(key, null));
-        if (revision !== (receipt?.revision ?? null) ||
-            (receipt !== null && (typeof receipt.revision !== 'string' || receipt.value !== current.raw)) ||
+        if ((receipt !== null && (typeof receipt.revision !== 'string' || !receipt.revision || receipt.value !== current.raw)) ||
             getRevision() !== revision) { setStatus('skipped'); return; }
+        if (revision === null && receipt) { setStatus('coordination-missing'); return; }
+        if (revision !== (receipt?.revision ?? null)) { setStatus('skipped'); return; }
       } catch { setStatus('unavailable'); return; }
     }
     setStatus('ran');

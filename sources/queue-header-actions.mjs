@@ -324,7 +324,12 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
     [data-ytms-queue-menu-action]:is(:hover,:focus) { background:var(--ytms-queue-menu-hover) !important;outline:0; }
     ytd-playlist-panel-renderer[${marker}] .header.ytd-playlist-panel-renderer :is(yt-icon-button#close-button,yt-button-shape#close-button,button#close-button) { translate:0 -4px; }
   `; (document.head||document.documentElement).append(style);
-  const events=[['yt-navigate-start',()=>{navigating=true;suspend();}],['yt-navigate-finish',()=>{navigating=false;resume();}],['pagehide',()=>{pageHidden=true;suspend();}],['pageshow',()=>{pageHidden=false;navigating=false;resume();}],['yt-playlist-data-updated',resume],['yt-page-data-updated',resume],['resize',()=>{for(const group of groups.values()){group.layoutDirty=true;if(group.open)position(group);}schedule();}],['keydown',keyboard],['keyup',keyboard],['blur',event=>{if(event.target===event.currentTarget)pendingKey=null;}]];
+  const show = () => {
+    if (pageHidden) navigating = false;
+    pageHidden = false;
+    resume();
+  };
+  const events=[['yt-navigate-start',()=>{navigating=true;suspend();}],['yt-navigate-finish',()=>{navigating=false;resume();}],['pagehide',()=>{pageHidden=true;suspend();}],['pageshow',show],['yt-playlist-data-updated',resume],['yt-page-data-updated',resume],['resize',()=>{for(const group of groups.values()){group.layoutDirty=true;if(group.open)position(group);}schedule();}],['keydown',keyboard],['keyup',keyboard],['blur',event=>{if(event.target===event.currentTarget)pendingKey=null;}]];
   events.forEach(([type,handler])=>window.addEventListener(type,handler,true));
   const visibility=()=>document.hidden?suspend():resume();document.addEventListener('visibilitychange',visibility);
   const outside=event=>{for(const group of groups.values())if(group.open&&!group.wrap.contains(event.target)&&!group.popup.contains(event.target))close(group);};document.addEventListener('pointerdown',outside,true);schedule();
