@@ -105,7 +105,9 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
       const edit = endpoint?.playlistEditEndpoint;
       if (Array.isArray(edit?.actions)) for (const action of edit.actions) {
         if (action?.action === 'ACTION_ADD_VIDEO' && action.addedVideoId !== current.videoId) return false;
-        if (action?.action === 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID' && action.removedVideoId !== current.videoId) return false;
+        if (action?.action === 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID' &&
+            (action.removedVideoId !== current.videoId || (edit.playlistId !== 'WL' &&
+             (edit.playlistId !== data.playlistId || entries.filter(entry => entry.videoId === current.videoId).length !== 1)))) return false;
         if (['ACTION_REMOVE_VIDEO', 'ACTION_MOVE_VIDEO_AFTER'].includes(action?.action) &&
             (edit.playlistId !== data.playlistId || action.setVideoId !== current.playlistSetVideoId ||
              entries.filter(entry => entry.playlistSetVideoId === current.playlistSetVideoId).length !== 1)) return false;

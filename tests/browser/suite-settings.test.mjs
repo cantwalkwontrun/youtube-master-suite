@@ -55,7 +55,7 @@ async function healthy(page, errors = []) {
 async function openPanel(page) { await page.locator("#ytms-settings-button").click(); }
 async function colour(page, selector) { return page.locator(selector).evaluate(el => getComputedStyle(el).color); }
 
-test('Hype lives under Player, is absent from context editor/search, and survives context reset', async t => {
+test('Hype lives under Player and survives both menu and Interface resets', async t => {
   const page=await openFixture(t,{theatreMode:false,menuShowHype:false});
   await openPanel(page); await page.locator('#ytms-tab-player').click();
   const hype=page.locator('#ytms-menuShowHype');
@@ -66,6 +66,7 @@ test('Hype lives under Player, is absent from context editor/search, and survive
   assert.equal(await page.locator('#ytms-menu-order [data-menu-item="hype"]').count(),0);
   await page.locator('#ytms-video-menu-settings > summary').click();
   await page.locator('#ytms-reset-menu-layout').click();
+  await page.locator('#ytms-restore-section-defaults').click();
   await page.locator('#ytms-tab-player').click();
   assert.equal(await hype.isChecked(),false);
   await page.locator('#ytms-settings-search').fill('Hype');

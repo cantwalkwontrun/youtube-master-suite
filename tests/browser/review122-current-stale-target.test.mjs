@@ -34,6 +34,7 @@ async function open(t, endpoint, compiled = false) {
 async function settle(page) { await page.evaluate(async()=>{for(let i=0;i<4;i++)await new Promise(requestAnimationFrame);}); }
 const add = id => ({playlistEditEndpoint:{playlistId:'WL',actions:[{action:'ACTION_ADD_VIDEO',addedVideoId:id}]}});
 const remove = (setVideoId,playlistId='TLPQfixture') => ({playlistEditEndpoint:{playlistId,actions:[{action:'ACTION_REMOVE_VIDEO',setVideoId}]}});
+const removeByVideo = (removedVideoId,playlistId) => ({playlistEditEndpoint:{playlistId,actions:[{action:'ACTION_REMOVE_VIDEO_BY_VIDEO_ID',removedVideoId}]}});
 for (const compiled of [false,true]) for (const [name,endpoint] of [
  ['Watch Later previous video',add(PREVIOUS)],
  ['Watch Later previous removal',{playlistEditEndpoint:{playlistId:'WL',actions:[{action:'ACTION_REMOVE_VIDEO_BY_VIDEO_ID',removedVideoId:PREVIOUS}]}}],
@@ -42,6 +43,8 @@ for (const compiled of [false,true]) for (const [name,endpoint] of [
  ['Remove previous entry',remove('set1')],
  ['Move previous entry',{playlistEditEndpoint:{playlistId:'TLPQfixture',actions:[{action:'ACTION_MOVE_VIDEO_AFTER',setVideoId:'set1',movedSetVideoIdPredecessor:'set0'}]}}],
  ['Remove from previous playlist',remove('set0','TLPQprevious')],
+ ['Remove current video from previous playlist',removeByVideo(CURRENT,'PLprevious')],
+ ['Remove current video from an unspecified playlist',removeByVideo(CURRENT,undefined)],
 ]) test(`recycled current entry rejects ${name} (${compiled ? 'Suite' : 'source'})`,async t=>{
  const page=await open(t,endpoint,compiled);
  assert.equal(await page.locator('[data-ytms-current-queue-menu]').count(),0,'Previous-item native endpoint must remain unavailable');
@@ -53,6 +56,7 @@ for (const compiled of [false,true]) for (const [name,endpoint] of [
  ['Save to playlist current video',{addToPlaylistServiceEndpoint:{videoId:CURRENT}}],
  ['Save to playlist current video array',{addToPlaylistServiceEndpoint:{videoIds:[CURRENT]}}],
  ['Remove current entry',remove('set0')],
+ ['Remove unique current video from current playlist',removeByVideo(CURRENT,'TLPQfixture')],
  ['Move current entry',{playlistEditEndpoint:{playlistId:'TLPQfixture',actions:[{action:'ACTION_MOVE_VIDEO_AFTER',setVideoId:'set0',movedSetVideoIdPredecessor:'set1'}]}}],
  ['untargeted native action',{signalServiceEndpoint:{signal:'CLIENT_SIGNAL',actions:[{showFeedbackEndpoint:{}}]}}],
 ]) test(`verified ${name} remains native and usable (${compiled ? 'Suite' : 'source'})`,async t=>{

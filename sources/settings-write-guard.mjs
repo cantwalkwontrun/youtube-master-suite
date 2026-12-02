@@ -24,6 +24,22 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
           else coordination.setItem(key, revision);
           return true;
         };
+        const confirmReceipt = (after, receipt) => {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              if (coordination.getItem(key) !== next || getMainRecord() !== after) return false;
+              const current = getValue(key, null);
+              if (current === receipt) return true;
+              if (current !== rawReceipt) return false;
+              setValue(key, receipt);
+              if (getValue(key, null) === receipt) return true;
+            } catch {
+              // A synchronous storage error can occur just before or after
+              // writing the receipt. Recheck our reservation before retrying.
+            }
+          }
+          return coordination.getItem(key) === next && getMainRecord() === after && getValue(key, null) === receipt;
+        };
         try {
           coordination = getCoordinationStorage();
           revision = coordination.getItem(key);
@@ -48,8 +64,7 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
             if (!restoreRevision()) return conflict();
           } else {
             const receipt = JSON.stringify({ revision: next, value: after });
-            setValue(key, receipt);
-            if (getValue(key, null) !== receipt) return conflict();
+            if (!confirmReceipt(after, receipt)) return conflict();
           }
           return result;
         } catch {

@@ -33,6 +33,25 @@ test('compiled shared observers ignore animation churn and invalidate recycled f
   });
   const settle=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))));
   await settle();await settle();phase('initialFeed');
+  const lookups = await page.evaluate(async () => {
+    const node = document.createElement('div');
+    document.body.append(node);
+    const closest = Element.prototype.closest;
+    let calls = 0;
+    Element.prototype.closest = function (selector) {
+      if (this === node) calls++;
+      return closest.call(this, selector);
+    };
+    try {
+      for (let i = 0; i < 120; i++) node.className = 'synthetic-frame-' + i;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return calls;
+    } finally {
+      Element.prototype.closest = closest;
+      node.remove();
+    }
+  });
+  assert.ok(lookups <= 16, `One unrelated node needed ${lookups} ownership lookups in a single batch`);
   await page.evaluate(async()=>{
     filmWork=0;
     for(let round=0;round<6;round++) {
@@ -53,7 +72,7 @@ test('compiled shared observers ignore animation churn and invalidate recycled f
   await page.evaluate(()=>document.querySelector('#stress-20 > span:last-child').className='ordinary');
   await page.waitForFunction(()=>!document.getElementById('stress-20').hasAttribute('data-ytms-discovery-hidden'));
   assert.equal(await page.evaluate(()=>filmWork),2);
-  phase('priceAndRecycling');t.diagnostic(JSON.stringify({timings,totalMs:Date.now()-started}));
+  phase('priceAndRecycling');t.diagnostic(JSON.stringify({lookups,timings,totalMs:Date.now()-started}));
   assert.deepEqual(errors,[]);
   assert.ok([null,'[]'].includes(await page.getAttribute('html','data-yt-master-runtime-errors')));
 });

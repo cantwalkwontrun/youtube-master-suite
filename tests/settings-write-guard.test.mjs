@@ -97,6 +97,32 @@ test('a writer that throws before changing its record does not poison later save
   assert.equal((await guard(() => { record = 'after'; return { ok: true }; })).ok, true);
 });
 
+for (const failure of ['before', 'after']) test(`a transient receipt failure ${failure} persistence settles the same save once`, async () => {
+  const key = 'settings', locks = { request: async (name, options, callback) => callback() };
+  let record = 'before', receipt = JSON.stringify({ revision: 'old', value: record });
+  let revision = 'old', sequence = 0, attempts = 0, writes = 0;
+  const storage = {
+    getItem: () => revision, setItem: (key, value) => { revision = value; }, removeItem: () => { revision = null; },
+  };
+  const open = () => createSettingsWriteGuard({ key, locks, getCoordinationStorage: () => storage,
+    getMainRecord: () => record, getValue: () => receipt, newRevision: () => 'revision-' + ++sequence,
+    setValue: (key, value) => {
+      if (++attempts === 1) {
+        if (failure === 'after') receipt = value;
+        throw new Error('synthetic receipt delay');
+      }
+      receipt = value;
+    },
+  });
+  const write = value => () => { writes++; record = value; return { ok: true }; };
+  assert.deepEqual(await open()(write('first edit')), { ok: true });
+  assert.equal(writes, 1);
+  assert.equal(attempts, failure === 'before' ? 2 : 1);
+  assert.deepEqual(JSON.parse(receipt), { revision, value: 'first edit' });
+  assert.deepEqual(await open()(write('second edit')), { ok: true });
+  assert.deepEqual(JSON.parse(receipt), { revision, value: 'second edit' });
+});
+
 for (const changed of ['record', 'revision']) test(`failed writes preserve an intervening ${changed} change`, async () => {
   let record = 'before', receipt = null, revision = null;
   const guard = createSettingsWriteGuard({ locks: { request: async (key, options, callback) => callback() },
