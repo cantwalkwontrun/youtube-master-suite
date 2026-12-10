@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    Citizen.youtube.player-preferences-lite
-// @version      1.143
+// @version      1.149
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
 // @author       Citizen
 // @updateURL    none
@@ -134,6 +134,8 @@
   const SHORTS_CONVERTED_ATTRIBUTE = "data-ytppl-shorts-converted";
   const SHORTS_CONVERTED_LINK_SELECTOR =
     `a[${SHORTS_CONVERTED_ATTRIBUTE}]`;
+  const SHORTS_NAVIGATION_KEY = "ytppl-shorts-navigation";
+  const SHORTS_NAVIGATION_WINDOW_MS = 60_000;
   const TOPBAR_LOGO_RENDERER_SELECTOR =
     "ytd-masthead ytd-topbar-logo-renderer";
   const FEED_CARD_CONTAINER_SELECTOR = [
@@ -568,13 +570,15 @@
       return "";
     }
 
-    const match = url.pathname.match(/^\/shorts\/([^/?#]+)/);
+    if (url.origin !== location.origin) return "";
+    const match = url.pathname.match(/^\/shorts\/([^/]+)\/?$/);
     if (!match) {
       return "";
     }
 
     try {
-      return decodeURIComponent(match[1]);
+      const id = decodeURIComponent(match[1]);
+      return /^[\w-]{11}$/.test(id) ? id : "";
     } catch {
       return "";
     }
@@ -663,17 +667,106 @@
     );
   }
 
+  let handledShortsId = "";
+  let shortsWatchConfirmation = 0;
+
+  function getRecentShortsNavigation(storage, now) {
+    const previous = JSON.parse(storage.getItem(SHORTS_NAVIGATION_KEY));
+    return Number.isFinite(previous?.at) &&
+      now >= previous.at && now - previous.at < SHORTS_NAVIGATION_WINDOW_MS
+      ? previous : null;
+  }
+
+  function getShortsWatchId() {
+    return getWatchIdFromUrl(location.href) ||
+      location.pathname.match(/^\/watch\/([\w-]{11})\/?$/)?.[1] || "";
+  }
+
+  function trackScriptedReturnToShorts(event) {
+    if (event.userInitiated) return;
+    const shortId = getShortsIdFromUrl(event.destination.url);
+    if (!shortId || shortId !== getShortsWatchId()) return;
+    clearTimeout(shortsWatchConfirmation);
+    try {
+      const storage = window.sessionStorage;
+      const previous = getRecentShortsNavigation(storage, Date.now());
+      if (previous?.id !== shortId || !previous.watchEntry) return;
+      delete previous.watchEntry;
+      storage.setItem(SHORTS_NAVIGATION_KEY, JSON.stringify(previous));
+    } catch {
+      // The stored attempt still limits same-entry redirects.
+    }
+  }
+
+  function confirmShortsWatchResult() {
+    const watchEntry = window.navigation?.currentEntry?.key;
+    const watchId = getShortsWatchId();
+    if (!watchEntry || !watchId) return;
+    try {
+      const storage = window.sessionStorage;
+      const previous = getRecentShortsNavigation(storage, Date.now());
+      if (previous?.id !== watchId || previous.watchEntry === watchEntry) return;
+      // Some browsers omit pagehide when a pasted link reaches YouTube through
+      // its bare domain. Confirm the watch result while the player is here.
+      const check = remaining => {
+        try {
+          if (watchId !== getShortsWatchId() || watchEntry !== window.navigation.currentEntry?.key) return;
+          const current = getRecentShortsNavigation(storage, Date.now());
+          if (current?.id !== watchId || current.at !== previous.at ||
+              current.watchEntry === watchEntry) return;
+          const player = document.getElementById("movie_player");
+          if (player?.closest("ytd-watch-flexy:not([hidden])") &&
+              !player.closest("ytd-miniplayer, ytd-reel-video-renderer") &&
+              player.getVideoData?.()?.video_id === watchId) {
+            storage.setItem(SHORTS_NAVIGATION_KEY, JSON.stringify({ ...current, watchEntry }));
+          } else if (remaining > 0) {
+            shortsWatchConfirmation = window.setTimeout(() => check(remaining - 1), 250);
+          }
+        } catch {
+          // Keep the existing redirect bound when the player or storage is unavailable.
+        }
+      };
+      check(12);
+    } catch {
+      // Keep the existing redirect bound when the player or storage is unavailable.
+    }
+  }
+
   function convertCurrentShortsPage() {
+    clearTimeout(shortsWatchConfirmation);
     if (!CONFIG.convertShortsToWatch || !isShortsPath()) {
+      handledShortsId = "";
+      if (CONFIG.convertShortsToWatch) confirmShortsWatchResult();
       return;
     }
 
     const shortId = getShortsIdFromUrl(location.href);
-    if (!shortId) {
-      return;
-    }
+    if (!shortId || shortId === handledShortsId) return;
+    handledShortsId = shortId;
 
-    location.replace(getWatchUrlForShort(shortId));
+    try {
+      // A watch request can be sent back to Shorts. Remember the attempts
+      // across document loads in this tab so neither watch route can loop.
+      const storage = window.sessionStorage;
+      const now = Date.now();
+      const previous = getRecentShortsNavigation(storage, now);
+      const entry = window.navigation?.currentEntry?.key;
+      const freshVisit = entry && previous?.watchEntry && entry !== previous.watchEntry &&
+        !document.referrer;
+      // A redirect to a different Short in the same history entry has not
+      // started another visit. Stop before opening a new pair of watch routes.
+      if (previous && previous.id !== shortId && entry &&
+          (previous.entry === entry || previous.watchEntry === entry)) return;
+      const returning = Boolean(previous?.id === shortId && !freshVisit);
+      if (returning && previous.alternate) return;
+
+      const target = returning ? new URL(`/watch/${shortId}`, location.origin).href : getWatchUrlForShort(shortId);
+      const attempt = JSON.stringify({ id: shortId, at: now, alternate: returning, entry });
+      storage.setItem(SHORTS_NAVIGATION_KEY, attempt);
+      if (storage.getItem(SHORTS_NAVIGATION_KEY) === attempt) location.replace(target);
+    } catch {
+      // Without a recorded attempt, automatic navigation could restart the loop.
+    }
   }
 
   function rewriteShortsLinks(root = document) {
@@ -2252,7 +2345,6 @@
         ytm-shorts-lockup-view-model-v2:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
         ytd-reel-shelf-renderer,
         ytd-reel-item-renderer,
-        ytd-shorts,
         ytd-guide-entry-renderer:has(a[title="Shorts"]),
         ytd-mini-guide-entry-renderer:has(a[title="Shorts"]) {
           display: none !important;
@@ -5749,6 +5841,10 @@
   window.addEventListener("resize", refreshVideoMirrorTooltip, true);
   window.addEventListener("yt-navigate-start", handleNavigateStart, true);
   window.addEventListener("yt-navigate-finish", handleNavigateFinish, true);
+  if (CONFIG.convertShortsToWatch && window.navigation) {
+    window.navigation.addEventListener("navigate", trackScriptedReturnToShorts);
+    window.addEventListener("pagehide", () => clearTimeout(shortsWatchConfirmation), true);
+  }
   window.addEventListener(
     "yt-page-data-updated",
     () => {
