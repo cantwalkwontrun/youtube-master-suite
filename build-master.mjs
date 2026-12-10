@@ -14,6 +14,7 @@ import { installLayoutControls } from "./sources/layout-controls.mjs";
 import { installCompactNativeQueue } from "./sources/compact-native-queue.mjs";
 import { installMiniplayerControls } from "./sources/miniplayer-controls.mjs";
 import { installMembershipOffers } from "./sources/membership-offers.mjs";
+import { installFeedbackConfirmation } from "./sources/feedback-confirmation.mjs";
 import { installCurrentQueueMenu } from "./sources/current-queue-menu.mjs";
 import { installQueueHeaderActions } from "./sources/queue-header-actions.mjs";
 import { installNativeMenuVisibility } from "./sources/native-menu-visibility.mjs";
@@ -38,7 +39,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.169";
+const MASTER_VERSION = "1.2.174";
 const suiteDirectory = dirname(fileURLToPath(import.meta.url));
 const outputPath = join(suiteDirectory, "youtube-master-suite.user.js");
 const releaseManifestPath = join(suiteDirectory, "release-manifest.json");
@@ -2503,7 +2504,7 @@ ${runtimeMutationCoverageHelpers}
     const options = { document, window, preferences: suite.settings.initial, menuLayout: suite.menuLayout, classifyFilm: suite.classifyFilm,
       MutationObserver: SharedMutationObserver,
       reportError: () => reportModuleError('suiteSettings', 'optional controls', new Error('An optional control could not initialise.')) };
-    for (const install of [${installPlayerControls.toString()}, ${installDiscoveryControls.toString()}, ${installLayoutControls.toString()}, ${installMiniplayerControls.toString()}, ${installMembershipOffers.toString()}, ${installCurrentQueueMenu.toString()}, ${installQueueHeaderActions.toString()}, ${installNativeMenuVisibility.toString()}, ${installWatchLaterControls.toString()}]) {
+    for (const install of [${installPlayerControls.toString()}, ${installDiscoveryControls.toString()}, ${installLayoutControls.toString()}, ${installMiniplayerControls.toString()}, ${installMembershipOffers.toString()}, ${installFeedbackConfirmation.toString()}, ${installCurrentQueueMenu.toString()}, ${installQueueHeaderActions.toString()}, ${installNativeMenuVisibility.toString()}, ${installWatchLaterControls.toString()}]) {
       try { install(options); } catch { options.reportError(); }
     }
   };

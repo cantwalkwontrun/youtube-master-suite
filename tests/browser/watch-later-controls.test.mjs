@@ -284,6 +284,7 @@ for (const modern of [false, true]) test(`same-library restamps retain the query
   const search = page.getByRole('searchbox', { name: modern ? 'Search Liked videos' : 'Search Watch Later' });
   const list = modern ? 'yt-section-list-renderer' : 'ytd-playlist-video-list-renderer';
   await search.fill('north');
+  await search.evaluate(input => input.setSelectionRange(1, 4, 'forward'));
   await page.waitForFunction(() => document.querySelector('#two')?.hasAttribute('data-ytms-watch-later-search-hidden'));
   for (const selector of modern ? [list] : [list + ' > #contents', list]) {
     await page.locator(selector).evaluate(current => {
@@ -294,11 +295,17 @@ for (const modern of [false, true]) test(`same-library restamps retain the query
       current.replaceWith(replacement);
     });
     await page.waitForFunction(() => document.querySelector('#two[data-fixture-restamped]')?.hasAttribute('data-ytms-watch-later-search-hidden'));
-    assert.equal(await search.inputValue(), 'north');
+    // The query is applied before the replacement input restores keyboard focus and selection.
+    await page.waitForFunction(() => {
+      const input = document.activeElement;
+      return input?.matches('form[role="search"] input[type="search"]') && input.value === 'north' &&
+        input.selectionStart === 1 && input.selectionEnd === 4 && input.selectionDirection === 'forward';
+    });
   }
   await page.evaluate(() => dispatchEvent(new Event('yt-page-data-updated')));
   assert.equal(await search.inputValue(), 'north');
   await search.fill('');
+  assert.equal(await search.inputValue(), '');
   await page.locator('#two').waitFor({ state: 'visible' });
 });
 

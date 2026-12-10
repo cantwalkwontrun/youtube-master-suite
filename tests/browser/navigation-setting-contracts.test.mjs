@@ -6,13 +6,36 @@ import { launchFixtureBrowser, waitForSuiteHealth } from './fixture-browser.mjs'
 const suite = readFileSync(new URL('../../youtube-master-suite.user.js', import.meta.url), 'utf8');
 const manifest = JSON.parse(readFileSync(new URL('../../release-manifest.json', import.meta.url), 'utf8'));
 const html = readFileSync(new URL('./watch-page.html', import.meta.url), 'utf8').replace('lang="en"', 'lang="en-GB"');
+const shortsHtml = html.replace('</ytd-app>', `
+  <ytd-shorts><div>Native Shorts player</div></ytd-shorts>
+  <ytd-reel-shelf-renderer><div>Shorts shelf</div></ytd-reel-shelf-renderer>
+</ytd-app>`);
 let browser, launching;
 before(async () => { browser = await (launching = launchFixtureBrowser()); });
 after(async () => { await (await launching)?.close(); });
-async function open(t, preferences, path = '/watch?v=aaaaaaaaaaa') {
+async function open(t, preferences, path = '/watch?v=aaaaaaaaaaa', navigation) {
   const context = await browser.newContext({ serviceWorkers: 'block' });
-  await context.route('**/*', route => route.request().url().startsWith('https://www.youtube.com/')
-    ? route.fulfill({ contentType: 'text/html', body: html }) : route.abort());
+  await context.route('**/*', route => {
+    const request = route.request();
+    if (!request.url().startsWith('https://www.youtube.com/')) return route.abort();
+    const url = new URL(request.url());
+    const routeHtml = url.pathname.startsWith('/shorts/') ? shortsHtml : html;
+    if (request.isNavigationRequest() && navigation) {
+      navigation.visits.push(url.pathname + url.search);
+      if (navigation.visits.length > 6) return route.abort();
+      const destination = navigation.redirects.get(url.pathname + url.search);
+      if (destination) return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><script>location.replace(${JSON.stringify(destination)})</script>`,
+      });
+      const watchId = url.pathname === '/watch' ? url.searchParams.get('v') : url.pathname.split('/')[2];
+      const body = /^\/watch(?:\/|$)/.test(url.pathname) && /^[\w-]{11}$/.test(watchId ?? '')
+        ? routeHtml.replace("playerId: 'aaaaaaaaaaa'", `playerId: '${watchId}'`)
+        : routeHtml;
+      return route.fulfill({ contentType: 'text/html', headers: { 'referrer-policy': 'no-referrer' }, body });
+    }
+    return route.fulfill({ contentType: 'text/html', body: routeHtml });
+  });
   await context.addInitScript(preferences => {
     if (location.origin === 'https://www.youtube.com') localStorage.setItem('yt-master-suite.settings.v1', JSON.stringify({ version: 1, values: { theatreMode: false, ...preferences } }));
   }, preferences);
@@ -58,4 +81,80 @@ for (const enabled of [false, true]) test(`redirectShorts ${enabled} controls di
   await page.waitForURL(enabled ? '**/watch?v=bbbbbbbbbbb' : '**/shorts/bbbbbbbbbbb');
   if (!enabled) await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
   assert.equal(new URL(page.url()).pathname, enabled ? '/watch' : '/shorts/bbbbbbbbbbb');
+});
+
+test('Hide Shorts removes the shelf and keeps a directly opened native player visible', async t => {
+  const page = await open(t, { redirectShorts: false, hideShorts: true }, '/shorts/bbbbbbbbbbb');
+  await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  assert.equal(await page.locator('ytd-reel-shelf-renderer').isVisible(), false);
+  assert.equal(await page.locator('ytd-shorts').isVisible(), true);
+});
+
+test('reopening the same shared Short in one tab tries the regular player each time', async t => {
+  const short = '/shorts/bbbbbbbbbbb?si=synthetic-share';
+  const regular = '/watch?v=bbbbbbbbbbb';
+  const navigation = { visits: [], redirects: new Map() };
+  const page = await open(t, { redirectShorts: true }, short, navigation);
+  for (let visit = 0; visit < 3; visit++) {
+    if (visit) await page.goto('https://www.youtube.com' + short, { waitUntil: 'commit' });
+    await page.waitForURL('https://www.youtube.com' + regular, { timeout: 3000 });
+    await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  }
+  assert.deepEqual(navigation.visits, [short, regular, short, regular, short, regular]);
+});
+
+test('a scripted return after loading the watch player keeps the redirect bound', async t => {
+  const short = '/shorts/bbbbbbbbbbb';
+  const regular = '/watch?v=bbbbbbbbbbb';
+  const alternate = '/watch/bbbbbbbbbbb';
+  const navigation = { visits: [], redirects: new Map([[alternate, short]]) };
+  const page = await open(t, { redirectShorts: true }, short, navigation);
+  await page.waitForURL('https://www.youtube.com' + regular);
+  await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  await page.evaluate(short => {
+    const trigger = document.createElement('button');
+    trigger.textContent = 'Simulate scripted navigation';
+    trigger.addEventListener('click', () => location.assign(short));
+    document.body.prepend(trigger);
+  }, short);
+  await page.getByRole('button', { name: 'Simulate scripted navigation' }).click();
+  await page.waitForURL(url => navigation.visits.includes(alternate) && url.pathname === short);
+  await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  assert.deepEqual(navigation.visits, [short, regular, short, alternate, short]);
+});
+
+test('a redirect to a different Short in the same entry does not start a new loop', async t => {
+  const short = '/shorts/bbbbbbbbbbb';
+  const otherShort = '/shorts/ccccccccccc';
+  const regular = '/watch?v=bbbbbbbbbbb';
+  const otherWatch = '/watch?v=ccccccccccc';
+  const navigation = { visits: [], redirects: new Map([[regular, otherShort], [otherWatch, short]]) };
+  const page = await open(t, { redirectShorts: true }, short, navigation);
+  await page.waitForURL('https://www.youtube.com' + otherShort);
+  await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  assert.deepEqual(navigation.visits, [short, regular, otherShort]);
+  navigation.redirects.clear();
+  await page.goto('https://www.youtube.com' + otherShort + '?si=new-visit', { waitUntil: 'commit' });
+  await page.waitForURL('https://www.youtube.com' + otherWatch);
+  assert.deepEqual(navigation.visits, [short, regular, otherShort, otherShort + '?si=new-visit', otherWatch]);
+});
+
+for (const rejectAlternate of [false, true]) test(`pasted Shorts conversion stops retrying when YouTube redirects it back (alternate rejected: ${rejectAlternate})`, async t => {
+  const short = '/shorts/bbbbbbbbbbb';
+  const regular = '/watch?v=bbbbbbbbbbb';
+  const alternate = '/watch/bbbbbbbbbbb';
+  const navigation = { visits: [], redirects: new Map([[regular, short]]) };
+  if (rejectAlternate) navigation.redirects.set(alternate, short);
+  const page = await open(t, { redirectShorts: true }, short, navigation);
+  await page.waitForURL(url => navigation.visits.includes(alternate) &&
+    url.pathname === (rejectAlternate ? short : alternate), { timeout: 4000, waitUntil: 'commit' });
+  await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('yt-navigate-finish'));
+    window.dispatchEvent(new Event('yt-navigate-finish'));
+  });
+  assert.equal(new URL(page.url()).pathname, rejectAlternate ? short : alternate);
+  assert.deepEqual(navigation.visits, rejectAlternate
+    ? [short, regular, short, alternate, short] : [short, regular, short, alternate]);
+  if (rejectAlternate) assert.equal(await page.locator('ytd-shorts').isVisible(), true);
 });
