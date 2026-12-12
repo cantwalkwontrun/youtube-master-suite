@@ -620,9 +620,13 @@ export function installWatchLaterControls({
 
   function createSearch(root, route, target, initialQuery = '', restoreFocus = null) {
     // Cached browse columns can include a clone of our inert previous UI.
-    for (const copy of target.host.querySelectorAll(
-        ':scope > form.' + searchClass + '[' + searchAttribute + '="1"],:scope > p.' + searchStatusClass)) {
-      if (/^ytms-(?:watch-later|liked-videos)-search(?:-status)?$/.test(copy.id)) copy.remove();
+    const sidebar = activeBrowse()?.querySelector('ytd-two-column-browse-results-renderer > #secondary');
+    for (const host of new Set([root.list.parentElement, sidebar])) {
+      if (!host) continue;
+      for (const copy of host.querySelectorAll(
+          ':scope > form.' + searchClass + '[' + searchAttribute + '="1"],:scope > p.' + searchStatusClass)) {
+        if (/^ytms-(?:watch-later|liked-videos)-search(?:-status)?$/.test(copy.id)) copy.remove();
+      }
     }
     const ui = document.createElement('form');
     ui.id = route.searchId;

@@ -266,8 +266,9 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
     }
     // Only currently owned paths need direct listeners. Detect a later
     // insertion into an unknown sibling within the queue region itself.
-    for (const panel of observedPanels) {
-      for (let parent = panel.parentElement; parent && !targets.has(parent); parent = parent.parentElement) {
+    for (const panel of [...observedPanels, ...document.querySelectorAll('ytd-miniplayer')]) {
+      for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+        if (targets.has(parent)) continue;
         targets.set(parent, { childList: true });
       }
     }
@@ -339,7 +340,7 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
     if (!records.some(change => change.type !== 'childList' || !change.target.closest?.(region) ||
         change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') || change.target.closest('.header.ytd-playlist-panel-renderer, ytd-miniplayer-info-bar, [data-ytms-queue-menu-popup]') ||
         [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 &&
-          (node.matches(panels + ', ytd-miniplayer-info-bar') || node.querySelector(panels + ', ytd-miniplayer-info-bar'))))) return;
+          (node.matches(panels + ', ytd-miniplayer, ytd-miniplayer-info-bar') || node.querySelector(panels + ', ytd-miniplayer, ytd-miniplayer-info-bar'))))) return;
     for(const group of groups.values())if(records.some(record=>group.clear.header.contains(record.target)&&!group.wrap.contains(record.target)))group.layoutDirty=true;
     schedule();
   }), style=document.createElement('style');

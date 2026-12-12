@@ -17,6 +17,7 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
     name !== "menuShowHype");
   const ruleNames = ["channelId", "name", "maxAge", "unit", "enabled", "blocked"];
   const previews = new WeakMap();
+  const confirmations = new WeakMap();
   const channelPreviews = new WeakMap();
   const warning = "Restoring replaces all saved Suite settings and channel upload filters. Channel names and IDs are included; history and account data are not.";
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -70,6 +71,7 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
     if (rules.length !== input.length) fail("The backup contains invalid or duplicate channel filters.");
     for (let index = 0; index < input.length; index += 1) {
       for (const name of Object.keys(input[index])) {
+        if (!complete && name === "name" && channelAge.legacyTruncation(input[index].name)) continue;
         if (!same(input[index][name], rules[index][name])) fail("The backup contains an invalid channel filter.");
       }
     }
@@ -159,7 +161,9 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
       if (!same(readRaw(storage), raw)) fail("Saved data changed while preparing the preview. Please try again.");
       const summary = summarise(previous, next);
       const token = Object.freeze({});
-      previews.set(token, { next: frozen(clone(next)), raw: Object.freeze([...raw]), summary });
+      const staged = { next: frozen(clone(next)), raw: Object.freeze([...raw]), summary };
+      previews.set(token, staged);
+      if (same(previous, next)) confirmations.set(token, staged);
       return { ok: true, preview: token, summary };
     } catch (error) {
       return { ok: false, error: error?.message || "The backup could not be read. No settings were changed." };
@@ -210,8 +214,23 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
           ? "The backup could not be restored. Previous saved settings and channel filters have been restored."
           : "The restore failed and previous saved data could not be fully restored. Reload this page and review your settings and channel filters." };
     }
+    confirmations.set(token, { ...staged, raw: desired });
     channelAge.read();
     return { ok: true, values: clone(staged.next.values), rules: clone(staged.next.rules), summary: staged.summary };
+  }
+
+  // A failed receipt can outlive the consumed import token. A retry may
+  // confirm identical records but must never replay the original writes.
+  function confirmRestore(token) {
+    const staged = confirmations.get(token);
+    if (staged && same(readRaw(getStorage()), staged.raw)) {
+      previews.delete(token);
+      channelAge.read();
+      if (same(readRaw(getStorage()), staged.raw)) {
+        return { ok: true, values: clone(staged.next.values), rules: clone(staged.next.rules), summary: staged.summary };
+      }
+    }
+    return { ok: false, conflict: true, error: "Saved data changed. Preview the backup again to review the differences." };
   }
 
   function exportChannels() {
@@ -319,5 +338,5 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
     return { ok: true, rules: clone(staged.rules), summary: staged.summary };
   }
 
-  return Object.freeze({ exportData, preview, restore, exportChannels, previewChannels, restoreChannels });
+  return Object.freeze({ exportData, preview, restore, confirmRestore, exportChannels, previewChannels, restoreChannels });
 }

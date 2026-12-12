@@ -57,7 +57,19 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
     markerStatus.textContent = current.ok ? 'The saved marker changed in another window. Close and reopen settings before saving or restoring the red dot.' : current.error;
     return false;
   }
-  function markerWriteFailure(result) {
+  function markerWriteFailure(result, expected) {
+    if (result.unconfirmed) {
+      const actual = suite.playheadMarker.read();
+      if (actual.ok && JSON.stringify(actual.value) === JSON.stringify(expected)) {
+        // Let the next guarded click confirm this exact value without replaying
+        // the image write. A subsequent change still fails markerPreflight.
+        markerBaseline = JSON.stringify(expected);
+        markerStatus.textContent = expected
+          ? 'Image written but unconfirmed. Choose Save image again to finish.'
+          : 'Image removal unconfirmed. Choose Restore red dot again to finish.';
+        return;
+      }
+    }
     if (!result.conflict) markerStatus.textContent = result.error;
     else if (markerPreflight()) markerStatus.textContent = 'The marker is still synchronising or changed in another window. Keep your draft and try again.';
   }
@@ -84,12 +96,13 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
     let result;
     try { result = await writeMarker(() => {
       if (!opened || token !== generation || baseline !== markerBaseline || JSON.stringify(markerDraft) !== JSON.stringify(confirmed)) return { ok: false, error: 'The marker draft changed while waiting. Review it and try again.' };
-      return markerPreflight() ? suite.playheadMarker.save(confirmed) : { ok: false, error: markerStatus.textContent };
+      if (!markerPreflight()) return { ok: false, error: markerStatus.textContent };
+      return baseline === JSON.stringify(confirmed) ? { ok: true } : suite.playheadMarker.save(confirmed);
     }); } catch { result = { ok: false, error: 'The marker could not be saved. Keep your draft and try again.' }; }
     finally { markerSaving = false; renderMarker(); }
     if (!opened || token !== generation) return;
     if (result.ok) { resetMarker(); markerStatus.textContent = 'Playback marker saved. No reload needed.'; }
-    else markerWriteFailure(result);
+    else markerWriteFailure(result, confirmed);
   });
   markerRemove.addEventListener('click', async event => {
     if (!event.isTrusted || !opened || markerSaving || markerRemove.disabled) return;
@@ -98,12 +111,13 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
     let result;
     try { result = await writeMarker(() => {
       if (!opened || token !== generation || baseline !== markerBaseline) return { ok: false, error: 'The marker draft changed while waiting. Review it and try again.' };
-      return markerPreflight() ? suite.playheadMarker.remove() : { ok: false, error: markerStatus.textContent };
+      if (!markerPreflight()) return { ok: false, error: markerStatus.textContent };
+      return baseline === 'null' ? { ok: true } : suite.playheadMarker.remove();
     }); } catch { result = { ok: false, error: 'The marker could not be removed. Review the saved marker and try again.' }; }
     finally { markerSaving = false; renderMarker(); }
     if (!opened || token !== generation) return;
     if (result.ok) { ++generation; resetMarker(); markerStatus.textContent = 'The native red playback dot is restored.'; }
-    else markerWriteFailure(result);
+    else markerWriteFailure(result, null);
   });
 
   const updates = make('section', 'updates'); updates.className = 'extra-settings';
@@ -116,40 +130,55 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
   const updateActions = make('div'); updateActions.className = 'extra-settings-controls';
   const check = button('updates-check', 'Check for updates');
   const saveSource = button('updates-save-source', 'Save release source');
+  const resetSource = button('updates-reset-source', 'Remove damaged URL and restore default');
+  resetSource.hidden = true;
   saveSource.disabled = true;
-  let trustedSourceDraft = null;
-  const renderSource = () => { saveSource.disabled = sourceSaving || trustedSourceDraft === null || trustedSourceDraft === sourceBaseline; };
+  let trustedSourceDraft = null, sourceGeneration = 0, damagedSource = null;
+  function renderSource() {
+    resetSource.hidden = !damagedSource;
+    resetSource.disabled = sourceSaving;
+    source.disabled = Boolean(damagedSource);
+    saveSource.disabled = sourceSaving || Boolean(damagedSource) || trustedSourceDraft === null || trustedSourceDraft === sourceBaseline;
+  }
   const install = make('a', 'updates-install', 'Install update'); install.className = 'text-button extension-link';
   install.target = '_blank'; install.rel = 'noopener noreferrer'; install.hidden = true;
-  updateActions.append(saveSource, check, install);
+  updateActions.append(saveSource, check, install, resetSource);
   const updateStatus = make('p', 'updates-status'); updateStatus.className = 'section-note'; updateStatus.setAttribute('role', 'status');
   updates.append(updatesHeading, updatesNote, sourceLabel, source, latest, updateActions, updateStatus); find('section-credits').append(updates);
   function cancelUpdate() {
     ++updateGeneration; suite.updates.cancel(); updateResult = null; install.hidden = true; install.removeAttribute('href'); check.disabled = sourceSaving;
   }
   source.addEventListener('input', event => {
+    ++sourceGeneration;
     cancelUpdate(); latest.textContent = 'Latest version: Not checked'; updateStatus.textContent = '';
     trustedSourceDraft = event.isTrusted ? source.value : null;
     renderSource();
   });
-  saveSource.addEventListener('click', async event => {
-    if (!event.isTrusted || !opened || sourceSaving || trustedSourceDraft === null || trustedSourceDraft !== source.value) return;
-    const token = updateGeneration, confirmed = trustedSourceDraft, baseline = sourceBaseline;
+  async function persistSource(event) {
+    if (!event.isTrusted || !opened || sourceSaving) return;
+    const reset = event.currentTarget === resetSource;
+    if (reset ? !damagedSource : damagedSource || trustedSourceDraft === null || trustedSourceDraft !== source.value) return;
+    const token = sourceGeneration, confirmed = trustedSourceDraft, baseline = sourceBaseline;
     sourceSaving = true; renderSource(); check.disabled = true;
+    updateStatus.textContent = 'Saving release source…';
     let saved;
     try { saved = await writeSource(() => {
-      if (!opened || token !== updateGeneration || trustedSourceDraft !== confirmed || source.value !== confirmed || sourceBaseline !== baseline) return { ok: false, error: 'The release source draft changed while waiting. Review it and try again.' };
+      if (!opened || token !== sourceGeneration || trustedSourceDraft !== confirmed || (!reset && source.value !== confirmed) || sourceBaseline !== baseline) return { ok: false, error: 'The release source draft changed while waiting. Review it and try again.' };
+      if (reset) return suite.updates.resetSource(damagedSource);
       const current = suite.updates.readSource();
       if (!current.ok || current.url !== baseline) return { ok: false, error: 'The saved release source changed. Reopen settings before saving.' };
       return suite.updates.saveSource(confirmed);
     }); } catch { saved = { ok: false, error: 'The release source could not be saved. Keep your draft and try again.' }; }
     finally { sourceSaving = false; renderSource(); check.disabled = false; }
-    if (!opened || token !== updateGeneration) return;
+    if (!opened || token !== sourceGeneration) return;
+    if (saved.unconfirmed) { updateStatus.textContent = 'Release source written but unconfirmed. Reopen settings to review it before making further changes.'; return; }
     if (!saved.ok) { updateStatus.textContent = saved.conflict ? 'The release source is still synchronising or changed in another window. Keep your draft and try again.' : saved.error; return; }
     source.value = sourceBaseline = saved.url;
-    trustedSourceDraft = null; saveSource.disabled = true;
+    damagedSource = null; trustedSourceDraft = null; renderSource();
     updateStatus.textContent = saved.url ? `Release source saved. Checks use ${new URL(saved.url).host}.` : 'Release source cleared.';
-  });
+  }
+  saveSource.addEventListener('click', persistSource);
+  resetSource.addEventListener('click', persistSource);
   check.addEventListener('click', async event => {
     if (!event.isTrusted || !opened || sourceSaving) return;
     cancelUpdate();
@@ -176,12 +205,14 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
   install.addEventListener('contextmenu', validateInstall);
   function sourceChanged(event) {
     if (event.key !== null && event.key !== suite.updates.key) return;
+    ++sourceGeneration;
     const hasDraft = source.value !== sourceBaseline;
     cancelUpdate(); latest.textContent = 'Latest version: Not checked';
     const result = suite.updates.readSource();
     if (!hasDraft && result.ok) source.value = result.url;
     sourceBaseline = result.ok ? result.url : '';
-    trustedSourceDraft = null; saveSource.disabled = true;
+    damagedSource = result.canReset ? result : null;
+    trustedSourceDraft = null; renderSource();
     updateStatus.textContent = result.ok ? 'The release source changed in another window. Check again before installing.' : result.error;
   }
   for (const section of [marker, updates]) {
@@ -196,8 +227,10 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
     savingCategories: () => [markerSaving && 'playback marker', sourceSaving && 'release source'].filter(Boolean),
     open() {
       opened = true; ++generation; resetMarker(); cancelUpdate();
+      ++sourceGeneration;
       const result = suite.updates.readSource(); source.value = sourceBaseline = result.ok ? result.url : '';
-      trustedSourceDraft = null; saveSource.disabled = true;
+      damagedSource = result.canReset ? result : null;
+      trustedSourceDraft = null; renderSource();
       unsubscribeStorage?.();
       if (suite.storage?.subscribe) unsubscribeStorage = suite.storage.subscribe(sourceChanged);
       else {
@@ -207,6 +240,16 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
       updateStatus.textContent = result.ok ? '' : result.error; latest.textContent = 'Latest version: Not checked';
     },
     close() { opened = false; ++generation; cancelUpdate(); unsubscribeStorage?.(); unsubscribeStorage = null; markerDraft = null; markerPreparing = false; file.value = ''; preview.removeAttribute('src'); },
-    selectTab(id) { if (id !== 'credits') { cancelUpdate(); if (updateStatus.textContent === 'Checking for updates…') updateStatus.textContent = ''; } },
+    selectTab(id) {
+      if (id === 'credits') return;
+      cancelUpdate();
+      if (updateStatus.textContent === 'Checking for updates…') updateStatus.textContent = '';
+      // Search suspends outstanding operations. Ordinary tab changes only
+      // cancel network checks and keep an approved local save in progress.
+      if (id === null && sourceSaving && updateStatus.textContent === 'Saving release source…') {
+        ++sourceGeneration;
+        updateStatus.textContent = 'Search cancelled the release source save. Review the draft and try again.';
+      }
+    },
   };
 }

@@ -47,6 +47,18 @@ async function open(t,{compiled=false,enabled=true,native=false,values={}}={}) {
  await page.evaluate(async()=>{for(let i=0;i<4;i++)await new Promise(requestAnimationFrame)});
  return page;
 }
+test('cloned miniplayer toolbars retain one live pair of navigation controls', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    const row = document.querySelector('.ytp-miniplayer-controls');
+    row.replaceWith(row.cloneNode(true));
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await page.locator('[data-ytms-mini-nav-button]').count(), 2);
+  await page.locator('[data-ytms-mini-nav-button="next"]').click();
+  await page.locator('[data-ytms-mini-nav-button="previous"]').click();
+  assert.deepEqual(await page.evaluate(() => mini.calls), ['next', 'previous']);
+});
 for(const compiled of [false,true])test(`hover is locally anchored and queue navigation is native (${compiled?'Suite':'source'})`,async t=>{
  const page=await open(t,{compiled});
  assert.equal(await page.locator('.ytp-play-button').evaluate(n=>getComputedStyle(n,'::after').width),'34px');

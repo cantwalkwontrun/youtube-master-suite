@@ -222,3 +222,73 @@ test('backup preview describes custom submenu names and hidden actions without o
   await page.locator('#ytms-confirm-restore').check();await restoreBackup(page);
   assert.deepEqual(JSON.parse((await stored(page))[0]).values.menuLayout,layout);
 });
+
+for (const kind of ['settings', 'corner', 'channel-filters']) test('receipt-only backup retry after interrupted ' + kind + ' confirmation', async t => {
+  const page = await openFixture(t);
+  const receipt = 'yt-master-suite.' + kind + '-write.v1';
+  const backup = envelope({ hideRelated:false, corner:'bottom-left' });
+  await page.evaluate(key => {
+    window.filterChanges = 0;
+    window.addEventListener('yt-master-channel-age-changed', () => window.filterChanges++);
+    fixtureGMStorage.failWrites(key);
+  },receipt);
+  await importBackup(page, backup);
+  await page.locator('#ytms-confirm-restore').check();
+  await page.locator('#ytms-restore-backup').click();
+  await page.getByRole('button',{name:'Retry confirmation'}).waitFor();
+  const written = await stored(page);
+  assert.equal(await page.evaluate(()=>window.filterChanges),0);
+  assert.equal(await page.evaluate(key=>!!GM_getValue(key+'.interrupted'),receipt),true);
+  if (kind !== 'settings') {
+    await page.locator('#ytms-cancel-restore').click();
+    await importBackup(page, backup);
+    await page.getByRole('button',{name:'Retry confirmation'}).waitFor();
+    await page.locator('#ytms-confirm-restore').check();
+  }
+  await page.evaluate(({receipt,key})=>{
+    fixtureGMStorage.failWrites(receipt,false);
+    fixtureGMStorage.startAudit(key);
+  },{receipt,key:KEY});
+  await restoreBackup(page);
+  assert.equal(await page.evaluate(()=>fixtureGMStorage.finishAudit().writes),0);
+  assert.deepEqual(await stored(page),written);
+  assert.equal(await page.evaluate(key=>GM_getValue(key+'.interrupted'),receipt),null);
+  assert.equal(await page.evaluate(()=>window.filterChanges),1);
+  assert.equal(await page.locator('#ytms-hideRelated').isChecked(),false);
+  assert.equal(await page.locator('#ytms-corner').inputValue(),'bottom-left');
+  assert.match(await page.locator('#ytms-backup-status').innerText(), /Backup restored/);
+});
+
+for (const [kind,tab,input,save] of [
+  ['custom-javascript','custom-js','custom-js-code','custom-js-save'],
+  ['update-source','credits','updates-source','updates-save-source']
+]) test('interrupted ' + kind + ' receipt recovers after reopening without releasing protected data', async t => {
+  const page = await openFixture(t);
+  const receipt = 'yt-master-suite.' + kind + '-write.v1';
+  const record = 'yt-master-suite.' + kind + '.v1';
+  const js = kind === 'custom-javascript';
+  const value = n => js ? 'window.fixtureProbe = '+n+';' : 'https://example.test/'+n+'/release-manifest.json';
+  const edit = async n => {
+    await (js ? page.getByRole('tab',{name:'Custom JS',exact:true}) : page.locator('#ytms-tab-'+tab)).click();
+    await page.locator('#ytms-'+input).fill(value(n));
+    await page.locator('#ytms-'+save).click();
+  };
+  await page.evaluate(key => fixtureGMStorage.failWrites(key),receipt);
+  await edit(1);
+  await page.waitForFunction(key => !!GM_getValue(key+'.interrupted'),receipt);
+  await page.evaluate(()=>fixtureGMStorage.flush());
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key+'.interrupted'),receipt),null);
+  await page.reload();
+  await waitForSuiteHealth(page, MANIFEST.registeredModules, {timeoutMs:7000});
+  await page.locator('#ytms-settings-button').click();
+  await edit(2);
+  await page.waitForFunction(key=>!!GM_getValue(key) && !GM_getValue(key+'.interrupted'),receipt);
+  const raw=await page.evaluate(([key,receipt])=>{
+    const raw=GM_getValue(key);
+    return {raw, confirmed:JSON.parse(GM_getValue(receipt)).value, ran:!!window.fixtureProbe};
+  },[record,receipt]);
+  assert.equal(raw.raw,raw.confirmed);
+  assert.equal(JSON.parse(raw.raw)[js?'code':'url'],value(2));
+  if(js) assert.equal(JSON.parse(raw.raw).enabled,false);
+  assert.equal(raw.ran,false);
+});

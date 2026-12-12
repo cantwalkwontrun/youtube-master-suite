@@ -41,7 +41,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.185";
+const MASTER_VERSION = "1.2.186";
 const suiteDirectory = dirname(fileURLToPath(import.meta.url));
 const outputPath = join(suiteDirectory, "youtube-master-suite.user.js");
 const releaseManifestPath = join(suiteDirectory, "release-manifest.json");
@@ -2373,13 +2373,14 @@ ${runtimeMutationCoverageHelpers}
       try { return write(); } finally { preparations.delete(name); }
     };
   }
+  function setProtectedRecord(name, value) {
+    preparations.get(name)?.(value);
+    return storageApis.setValue(name, value);
+  }
   const openSuiteStorage = recoverEmpty => (${initialiseIsolatedStorage.toString()})({
     createAdapter: ${createIsolatedStorage.toString()},
     adapterOptions: { ...storageApis, getLegacyStorage: () => window.localStorage,
-      setValue(name, value) {
-        preparations.get(name)?.(value);
-        return storageApis.setValue(name, value);
-      },
+      setValue: setProtectedRecord,
     },
     locks: navigator.locks, recoverEmpty,
   });
@@ -2460,9 +2461,10 @@ ${runtimeMutationCoverageHelpers}
   const customJavascriptKey = 'yt-master-suite.custom-javascript.v1';
   suite.customJavascript = (${createCustomJavascript.toString()})({ document, window,
     getValue: (key, fallback) => storageApis.getValue(key === customJavascriptKey ? coordinationKey(key) : key, fallback),
-    setValue: (key, value) => storageApis.setValue(coordinationKey(key), value),
+    setValue: (key, value) => setProtectedRecord(coordinationKey(key), value),
     coordination: { key: customJavascriptWriteKey, getRevision: () => window.localStorage.getItem(customJavascriptWriteKey) },
     write: createSettingsWriteGuard({
+      recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(customJavascriptKey)),
       key: customJavascriptWriteKey, locks: navigator.locks,
       getCoordinationStorage: () => window.localStorage, getValue: storageApis.getValue, setValue: storageApis.setValue,
       getMainRecord: () => storageApis.getValue(coordinationKey(customJavascriptKey), null),
@@ -2484,9 +2486,13 @@ ${runtimeMutationCoverageHelpers}
   });
   // Every main save/restore also writes the corner. Share its lock with the
   // live player control, including when a tab's protected GM cache is delayed.
-  suite.writeSettings = (write, coordinate) => writeMainSettings(write,
-    callback => suite.writeCorner(callback, coordinate));
+  suite.writeSettings = (write, coordinate) => {
+    const checks = [];
+    return writeMainSettings(write, callback => suite.writeCorner(callback,
+      coordinate && (run => coordinate(run, undefined, checks)), checks), checks);
+  };
   suite.writeChannelFilters = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.channelAge.key)),
     key: coordinationKey('yt-master-suite.channel-filters-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
@@ -2502,17 +2508,22 @@ ${runtimeMutationCoverageHelpers}
     fetch: (...args) => window.fetch(...args),
   });
   suite.writeMarker = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.playheadMarker.key)),
     key: coordinationKey('yt-master-suite.marker-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
     getMainRecord: () => storage.getItem(suite.playheadMarker.key), newRevision: () => window.crypto.randomUUID(),
   });
   suite.writeUpdateSource = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.updates.key)),
     key: coordinationKey('yt-master-suite.update-source-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
     getMainRecord: () => storage.getItem(suite.updates.key), newRevision: () => window.crypto.randomUUID(),
   });
+
+  suite.hasPendingRestore = () => [writeMainSettings, suite.writeCorner, suite.writeChannelFilters]
+    .some(guard => guard.hasPendingConfirmation());
 
   let nativeQueueLayoutStarted = false;
   suite.startNativeQueueLayout = () => {

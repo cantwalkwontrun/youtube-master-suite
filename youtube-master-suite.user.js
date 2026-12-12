@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.185
+// @version      1.2.186
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      GNU GPLv3
@@ -92,7 +92,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.185";
+  const MASTER_VERSION = "1.2.186";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -2668,8 +2668,18 @@
 
   function label(input) {
     return typeof input === "string"
-      ? input.replace(/[\u0000-\u001f\u007f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 100)
+      ? input.replace(/[\u0000-\u001f\u007f<>\ud800-\udfff]/gu, "").replace(/\s+/g, " ").trim()
+        .slice(0, 100).replace(/[\ud800-\udfff]/gu, "").trimEnd()
       : "";
+  }
+
+  // Old saves shortened a clean name after trimming it. Accept just the
+  // boundary space or split surrogate they could leave in local storage.
+  function legacyTruncation(name) {
+    return typeof name === "string" && name.length === 100 &&
+      /[ \ud800-\udbff]$/.test(name) &&
+      label(name.slice(0, 99) + "x") === name.slice(0, 99) + "x" &&
+      !name.endsWith("  ");
   }
 
   function validateRules(input) {
@@ -2716,7 +2726,8 @@
       if (normalised.length !== record.rules.length) return false;
       return record.rules.every((rule, index) =>
         Object.keys(rule).every(name => allowed.includes(name) &&
-          JSON.stringify(rule[name]) === JSON.stringify(normalised[index][name])));
+          (JSON.stringify(rule[name]) === JSON.stringify(normalised[index][name]) ||
+           (name === "name" && legacyTruncation(rule.name)))));
     } catch { return false; }
   }
 
@@ -2853,6 +2864,19 @@
     } catch { return null; }
   }
 
+  function hiddenByline(anchor, card) {
+    // Test the byline itself, even when a previous filter hides its card.
+    for (let node = anchor; node && node !== card; node = node.parentElement) {
+      if (node.hidden) return true;
+      // A confirmation temporarily suppresses every direct native child.
+      // Its own CSS must not invalidate the creator behind the Undo action.
+      if (node.parentElement === card && card.getAttribute?.('data-ytms-channel-filter-confirmation') === '1') continue;
+      const css = node.ownerDocument?.defaultView?.getComputedStyle(node);
+      if (css && (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse')) return true;
+    }
+    return false;
+  }
+
   function channelCandidatesFromRecords(card, data) {
     const candidates = new Map();
     const groups = [], domGroups = new Map();
@@ -2869,6 +2893,7 @@
       if (!existing || (named && (!existing.name || priority > existing.priority))) candidates.set(channelId, { channelId, name: named, priority });
     }
     for (const anchor of Array.from(card.querySelectorAll(bylineSelector)).slice(0, 20)) {
+      if (hiddenByline(anchor, card)) continue;
       const href = anchor.getAttribute("href") || "";
       add(href.startsWith("/channel/") ? `https://www.youtube.com${href}` : href, anchor.textContent, 3);
       const value = normaliseChannelId(href.startsWith('/channel/') ? `https://www.youtube.com${href}` : href) || handleFromUrl(href)?.url;
@@ -2943,7 +2968,9 @@
       add(command.commandMetadata?.webCommandMetadata?.url, name, id);
       add(command.urlEndpoint?.url, name, id);
     }
-    for (const anchor of Array.from(card.querySelectorAll(bylineSelector)).slice(0, 20)) add(anchor.getAttribute('href'), anchor.textContent);
+    for (const anchor of Array.from(card.querySelectorAll(bylineSelector)).slice(0, 20)) {
+      if (!hiddenByline(anchor, card)) add(anchor.getAttribute('href'), anchor.textContent);
+    }
     for (const record of data) {
       const avatar = record.metadata?.lockupMetadataViewModel?.image?.decoratedAvatarViewModel;
       endpoint(avatar?.rendererContext?.commandContext?.onTap?.innertubeCommand, text(metadataParts(record)[0]?.text));
@@ -3025,8 +3052,7 @@
     return handlesFromRecords(card, records(card)).some(handle => handle.url === candidate.url);
   }
 
-  function videoIdFromCard(card) {
-    if (!card?.querySelectorAll) return null;
+  function linkedVideoIds(card) {
     const ids = new Set();
     for (const anchor of Array.from(card.querySelectorAll('a[href]')).slice(0, 40)) {
       try {
@@ -3036,6 +3062,12 @@
         if (typeof id === 'string' && /^[\w-]{11}$/.test(id)) ids.add(id);
       } catch { /* Malformed links cannot identify a confirmation target. */ }
     }
+    return ids;
+  }
+
+  function videoIdFromCard(card) {
+    if (!card?.querySelectorAll) return null;
+    const ids = linkedVideoIds(card);
     if (ids.size !== 1) return null;
     const [id] = ids;
     for (const record of records(card)) {
@@ -3142,6 +3174,17 @@
     if (!['unique', 'multiple'].includes(identity.status)) return null;
     const rules = identity.channels.map(channel => enabledRules.get(channel.channelId)).filter(Boolean);
     if (!rules.length) return null;
+    // Native links can advance before the renderer's owner. Preserve support
+    // for byline-only cards, but never apply a rule across conflicting videos.
+    const modelIds = new Set();
+    for (const record of data) {
+      if (record.videoId) modelIds.add(record.videoId);
+      if (record.contentType === 'LOCKUP_CONTENT_TYPE_VIDEO' && record.contentId) modelIds.add(record.contentId);
+    }
+    if (modelIds.size) {
+      for (const id of linkedVideoIds(card)) modelIds.add(id);
+      if (modelIds.size > 1) return null;
+    }
     // Suite-owned blocks are not YouTube recommendation-feedback history.
     // Deliberately hide all uploads, including undated/live cards, but only
     // on the feed surfaces selected by the caller.
@@ -3154,7 +3197,7 @@
   }
 
   read();
-  return { key, normaliseChannelId, validateRules, read, save, getRules, hasEnabledRules, channelFromCard, channelCandidatesFromCard, handleCandidatesFromCard, channelIdentityFromCard, rememberResolvedChannel, rememberLookup:rememberResolvedChannel, isResolvedChannel, videoIdFromCard, compareAgeLimits, cardFilterReason, isCardTooOld };
+  return { key, normaliseChannelId, validateRules, legacyTruncation, read, save, getRules, hasEnabledRules, channelFromCard, channelCandidatesFromCard, handleCandidatesFromCard, channelIdentityFromCard, rememberResolvedChannel, rememberLookup:rememberResolvedChannel, isResolvedChannel, videoIdFromCard, compareAgeLimits, cardFilterReason, isCardTooOld };
 };
   const createSettingsWriteGuard = function createSettingsWriteGuard({ locks, getCoordinationStorage, getValue, setValue, getMainRecord, newRevision,
   recoverInterrupted = false, protectWrite, key = 'yt-master-suite.settings-write.v1' }) {
@@ -3178,7 +3221,16 @@
     // marker from its initial protected receipt. Existing tabs cannot do this.
     if (getCoordinationStorage().getItem(key) === null) recoveryReceipt = getValue(key, null);
   } catch { /* The settings remain readable if coordination storage is unavailable. */ }
-  return async function writeSettings(write, coordinate = callback => callback()) {
+  function matchingProof(revision, value, previous) {
+    if (!recoverInterrupted || typeof revision !== 'string' || !revision) return null;
+    const proof = getValue(recoveryKey, null);
+    if (typeof proof !== 'string' || !proof) return null;
+    let saved;
+    try { saved = JSON.parse(proof); } catch { return null; }
+    return saved?.revision === revision && saved.value === value && saved.previous === previous &&
+      saved.receipt === JSON.stringify({ revision, value }) ? saved : null;
+  }
+  async function writeSettings(write, coordinate = callback => callback(), checks = []) {
     if (typeof locks?.request !== 'function') {
       return { ok: false, error: 'This browser cannot coordinate safe settings saves. Your draft is still open.' };
     }
@@ -3216,17 +3268,7 @@
           revision = coordination.getItem(key);
           rawReceipt = getValue(key, null);
           before = getMainRecord();
-          if (recoverInterrupted && !pendingReceipt) {
-            const proof = getValue(recoveryKey, null);
-            if (typeof proof === 'string' && proof) {
-              let saved;
-              try { saved = JSON.parse(proof); }
-              catch { /* An unusable journal cannot override the committed record checks below. */ }
-              if (typeof revision === 'string' && revision && saved?.revision === revision &&
-                  saved.value === before && saved.previous === rawReceipt &&
-                  saved.receipt === JSON.stringify({ revision, value: before })) pendingReceipt = saved;
-            }
-          }
+          if (!pendingReceipt) pendingReceipt = matchingProof(revision, before, rawReceipt);
           if (pendingReceipt) {
             const pending = pendingReceipt;
             if (revision === pending.revision && before === pending.value && rawReceipt === pending.previous) {
@@ -3287,6 +3329,15 @@
               if (getValue(recoveryKey, null) === staged) setValue(recoveryKey, null);
             } catch { /* The committed receipt or restored revision supersedes the proof. */ }
           }
+          // Nested saves finish from the inside out. Check earlier records
+          // again after receipt and journal writes, while all locks are held.
+          if (result?.ok && protectWrite) {
+            const expectedRevision = after === before ? revision : next;
+            const expectedReceipt = after === before ? rawReceipt : JSON.stringify({ revision: next, value: after });
+            checks.push(() => coordination.getItem(key) === expectedRevision &&
+              getValue(key, null) === expectedReceipt && getMainRecord() === after);
+            if (!checks.every(check => check())) return conflict();
+          }
           return result;
         } catch {
           if (pendingReceipt) return rememberFailure();
@@ -3300,7 +3351,13 @@
       }));
     } catch { return conflict(); }
     finally { clearTimeout(timer); }
+  }
+  // UI hint only. Proof is checked again under the lock before any repair.
+  writeSettings.hasPendingConfirmation = () => {
+    try { return Boolean(matchingProof(getCoordinationStorage().getItem(key), getMainRecord(), getValue(key, null))); }
+    catch { return false; }
   };
+  return writeSettings;
 };
   let storage;
   let storageApis;
@@ -3312,6 +3369,10 @@
       preparations.set(name, prepare);
       try { return write(); } finally { preparations.delete(name); }
     };
+  }
+  function setProtectedRecord(name, value) {
+    preparations.get(name)?.(value);
+    return storageApis.setValue(name, value);
   }
   const openSuiteStorage = recoverEmpty => (async function initialiseIsolatedStorage({ createAdapter, adapterOptions = {}, locks,
   getLegacyStorage = adapterOptions.getLegacyStorage, timeoutMs = 10000, recoverEmpty = false,
@@ -3578,10 +3639,7 @@
   });
 },
     adapterOptions: { ...storageApis, getLegacyStorage: () => window.localStorage,
-      setValue(name, value) {
-        preparations.get(name)?.(value);
-        return storageApis.setValue(name, value);
-      },
+      setValue: setProtectedRecord,
     },
     locks: navigator.locks, recoverEmpty,
   });
@@ -3716,6 +3774,8 @@
   const groupHelp = el('p', 'Deleting a submenu moves its contents into its parent menu.', 'section-note');
   groupFields.append(nameLabel, name, remove, groupHelp);
   const status = el('p', '', 'section-note'); status.id = 'ytms-menu-editor-status'; status.setAttribute('role', 'status'); status.hidden = true;
+  const emptyWarning = el('p', 'All customisable actions are hidden. Some video menus may open empty. Show at least one action or reset the menu layout to avoid this.', 'warning');
+  emptyWarning.id = 'ytms-menu-empty-warning'; emptyWarning.setAttribute('role', 'status'); emptyWarning.hidden = true;
   name.setAttribute('aria-describedby', status.id);
   const list = el('ol'); list.id = 'ytms-menu-order'; list.setAttribute('aria-label', 'Video context menu order');
   list.setAttribute('aria-describedby', note.id);
@@ -3726,7 +3786,7 @@
   if (options.getAppliedPreferences) preview.append(appliedPreview);
   preview.append(previewNote);
   const previewList = el('ul'); previewList.setAttribute('aria-label', 'Menu preview'); preview.append(previewList);
-  section.append(heading, note, toolbar, groupFields, status, list, preview);
+  section.append(heading, note, toolbar, groupFields, status, emptyWarning, list, preview);
   let current = 'root', invalid = false, showApplied = false;
   const effective = () => layouts.fromPreferences(options.getPreferences());
   const isGroup = node => !layouts.actionIds.includes(node.id);
@@ -3779,6 +3839,7 @@
   appliedPreview.addEventListener('click', () => { showApplied = !showApplied; drawPreview(); });
   function render(focusId, direction) {
     const layout = effective();
+    emptyWarning.hidden = layout.nodes.some(node => !isGroup(node) && node.visible);
     if (current !== 'root' && !layout.nodes.some(node => node.id === current && isGroup(node))) current = 'root';
     location.replaceChildren();
     for (const id of ['root', ...layout.nodes.filter(isGroup).map(node => node.id)]) {
@@ -4203,7 +4264,7 @@
         input.setAttribute('aria-labelledby', label.id);
         return element('label', { class: `ytms-age-field ${className}`, for: input.id }, label, input);
       };
-      const name = element('input', { id: `ytms-age-name-${sequence}`, type: 'text', maxlength: 120,
+      const name = element('input', { id: `ytms-age-name-${sequence}`, type: 'text', maxlength: 100,
         autocomplete: 'off', value: rule.name, placeholder: 'Optional display name' });
       const channel = element('input', { id: `ytms-age-channel-${sequence}`, type: 'text', maxlength: 256,
         autocomplete: 'off', spellcheck: 'false', value: rule.channelId, placeholder: 'UC… or https://www.youtube.com/channel/UC…' });
@@ -4457,10 +4518,16 @@
     const actions = endpointFor(item)?.signalServiceEndpoint?.actions;
     if (!Array.isArray(actions) || actions.length !== 1) return null;
     const command = actions[0]?.addToPlaylistCommand;
-    const ids = command?.videoIds || [command?.videoId];
-    return command?.listType === 'PLAYLIST_EDIT_LIST_TYPE_QUEUE' && Array.isArray(ids) && ids.length === 1 &&
-      typeof ids[0] === 'string' && /^[\w-]{11}$/.test(ids[0]) &&
-      (command.videoId === undefined || command.videoId === ids[0]) ? ids[0] : null;
+    if (command?.listType !== 'PLAYLIST_EDIT_LIST_TYPE_QUEUE') return null;
+    const id = command.videoId ?? command.videoIds?.[0];
+    const matches = target => target && typeof target === 'object' &&
+      ('videoId' in target || 'videoIds' in target) &&
+      (!('videoId' in target) || target.videoId === id) &&
+      (!('videoIds' in target) || (Array.isArray(target.videoIds) && target.videoIds.length === 1 && target.videoIds[0] === id));
+    // A contradictory queue endpoint vetoes the whole menu, even when a
+    // second recognised queue action points to the expected video.
+    return typeof id === 'string' && /^[\w-]{11}$/.test(id) && matches(command) &&
+      (!('onCreateListCommand' in command) || matches(command.onCreateListCommand?.createPlaylistServiceEndpoint)) ? id : false;
   }
 
   function identify(item, selection) {
@@ -4994,7 +5061,7 @@
     const items = sheet ? data?.content?.listViewModel?.listItems : data?.items;
     if (!Array.isArray(items) || !items.length) return retry('unsupported-model');
     if (items.length > 60) return diagnostic('unsupported-model');
-    const queueIds = items.map(queuedVideoId).filter(Boolean);
+    const queueIds = items.map(queuedVideoId).filter(id => id !== null);
     if (!queueIds.length && !matchesNativeMenu(items, selection)) return diagnostic('no-queue-action');
     if (queueIds.some(id => id !== selection.videoId)) return diagnostic('queue-target-mismatch');
     // Native Download is an outer action host containing its own list-item row.
@@ -5128,7 +5195,7 @@
       const data = popup.matches('yt-sheet-view-model') ? popup.componentProps?.data?.() : controller(popup)?.data;
       const items = popup.matches('yt-sheet-view-model') ? data?.content?.listViewModel?.listItems : data?.items;
       if (!Array.isArray(items) || items.length > 60) return null;
-      const queueIds = items.map(queuedVideoId).filter(Boolean);
+      const queueIds = items.map(queuedVideoId).filter(id => id !== null);
       return queueIds.length ? queueIds.every(id => id === selection.videoId) : matchesNativeMenu(items, selection) || null;
     } catch { return null; }
   }
@@ -5850,30 +5917,54 @@
     const buttons = node('div', '', { class: 'support-actions' }); buttons.append(restore, cancel);
     preview.append(acknowledgement, buttons);
     const changed = settingChanges.length || filters.added || filters.changed || filters.removed || orderChanged;
+    let retry = !changed && suite.hasPendingRestore?.();
     const update = () => {
       const dirty = hooks.hasDraft();
-      restore.disabled = !check.checked || !changed || dirty;
+      restore.disabled = restoring || !check.checked || (!changed && !retry) || dirty;
+      if (retry) {
+        restore.textContent = 'Retry confirmation';
+        acknowledgement.lastChild.textContent = 'Check the restored data and confirm it without replacing any settings.';
+        cancel.textContent = 'Close preview';
+      }
       if (dirty) setBackupStatus('Save or discard your settings edits before restoring a backup.', true);
+      else if (retry) setBackupStatus('Data written but unconfirmed. Retry confirmation to check the saved settings and channel filters.', true);
       else if (!changed) setBackupStatus('This backup already matches your saved settings and channel filters.');
       else setBackupStatus('Preview only. Nothing has been changed. Restoring will not reload or interrupt playback.');
     };
     updatePreview = update;
     check.addEventListener('change', update);
-    cancel.addEventListener('click', () => { clearPreview(); setBackupStatus('Restore cancelled. Nothing has been changed.'); });
+    cancel.addEventListener('click', () => {
+      if (restoring) return;
+      clearPreview();
+      setBackupStatus(retry ? 'Confirmation pending. Choose the same backup to retry.' : 'Restore cancelled. Nothing has been changed.');
+    });
     restore.addEventListener('click', async event => {
       if (!event.isTrusted || !isActive() || restoring) return;
       if (hooks.hasDraft()) { update(); return; }
       if (!check.checked || restore.disabled || !token) return;
       const confirmed = token;
-      restore.disabled = true;
-      const write = () => isActive() && token === confirmed && check.checked && !hooks.hasDraft()
-        ? suite.backup.restore(confirmed) : { ok: false, error: 'The restore preview changed. Review it and try again.' };
+      restore.disabled = fileInput.disabled = cancel.disabled = true;
+      let applied = false;
+      const write = () => {
+        if (!isActive() || token !== confirmed || !check.checked || hooks.hasDraft()) {
+          return { ok: false, error: 'The restore preview changed. Review it and try again.' };
+        }
+        const result = retry ? suite.backup.confirmRestore(confirmed) : suite.backup.restore(confirmed);
+        applied = result.ok;
+        return result;
+      };
       let restored;
       restoring = true;
       try { restored = suite.writeSettings ? await suite.writeSettings(write, suite.writeChannelFilters) : write(); }
       catch { restored = { ok: false, error: 'The backup could not be restored. Review your saved settings before retrying.' }; }
-      finally { restoring = false; }
+      finally { restoring = fileInput.disabled = cancel.disabled = false; }
       if (token !== confirmed) return;
+      if (restored.unconfirmed && (applied || retry)) {
+        retry = true;
+        update();
+        hooks.onUnconfirmed?.();
+        return;
+      }
       clearPreview();
       if (!restored.ok) { setBackupStatus(restored.error, true); return; }
       hooks.onRestored(restored);
@@ -5990,7 +6081,19 @@
     markerStatus.textContent = current.ok ? 'The saved marker changed in another window. Close and reopen settings before saving or restoring the red dot.' : current.error;
     return false;
   }
-  function markerWriteFailure(result) {
+  function markerWriteFailure(result, expected) {
+    if (result.unconfirmed) {
+      const actual = suite.playheadMarker.read();
+      if (actual.ok && JSON.stringify(actual.value) === JSON.stringify(expected)) {
+        // Let the next guarded click confirm this exact value without replaying
+        // the image write. A subsequent change still fails markerPreflight.
+        markerBaseline = JSON.stringify(expected);
+        markerStatus.textContent = expected
+          ? 'Image written but unconfirmed. Choose Save image again to finish.'
+          : 'Image removal unconfirmed. Choose Restore red dot again to finish.';
+        return;
+      }
+    }
     if (!result.conflict) markerStatus.textContent = result.error;
     else if (markerPreflight()) markerStatus.textContent = 'The marker is still synchronising or changed in another window. Keep your draft and try again.';
   }
@@ -6017,12 +6120,13 @@
     let result;
     try { result = await writeMarker(() => {
       if (!opened || token !== generation || baseline !== markerBaseline || JSON.stringify(markerDraft) !== JSON.stringify(confirmed)) return { ok: false, error: 'The marker draft changed while waiting. Review it and try again.' };
-      return markerPreflight() ? suite.playheadMarker.save(confirmed) : { ok: false, error: markerStatus.textContent };
+      if (!markerPreflight()) return { ok: false, error: markerStatus.textContent };
+      return baseline === JSON.stringify(confirmed) ? { ok: true } : suite.playheadMarker.save(confirmed);
     }); } catch { result = { ok: false, error: 'The marker could not be saved. Keep your draft and try again.' }; }
     finally { markerSaving = false; renderMarker(); }
     if (!opened || token !== generation) return;
     if (result.ok) { resetMarker(); markerStatus.textContent = 'Playback marker saved. No reload needed.'; }
-    else markerWriteFailure(result);
+    else markerWriteFailure(result, confirmed);
   });
   markerRemove.addEventListener('click', async event => {
     if (!event.isTrusted || !opened || markerSaving || markerRemove.disabled) return;
@@ -6031,12 +6135,13 @@
     let result;
     try { result = await writeMarker(() => {
       if (!opened || token !== generation || baseline !== markerBaseline) return { ok: false, error: 'The marker draft changed while waiting. Review it and try again.' };
-      return markerPreflight() ? suite.playheadMarker.remove() : { ok: false, error: markerStatus.textContent };
+      if (!markerPreflight()) return { ok: false, error: markerStatus.textContent };
+      return baseline === 'null' ? { ok: true } : suite.playheadMarker.remove();
     }); } catch { result = { ok: false, error: 'The marker could not be removed. Review the saved marker and try again.' }; }
     finally { markerSaving = false; renderMarker(); }
     if (!opened || token !== generation) return;
     if (result.ok) { ++generation; resetMarker(); markerStatus.textContent = 'The native red playback dot is restored.'; }
-    else markerWriteFailure(result);
+    else markerWriteFailure(result, null);
   });
 
   const updates = make('section', 'updates'); updates.className = 'extra-settings';
@@ -6049,40 +6154,55 @@
   const updateActions = make('div'); updateActions.className = 'extra-settings-controls';
   const check = button('updates-check', 'Check for updates');
   const saveSource = button('updates-save-source', 'Save release source');
+  const resetSource = button('updates-reset-source', 'Remove damaged URL and restore default');
+  resetSource.hidden = true;
   saveSource.disabled = true;
-  let trustedSourceDraft = null;
-  const renderSource = () => { saveSource.disabled = sourceSaving || trustedSourceDraft === null || trustedSourceDraft === sourceBaseline; };
+  let trustedSourceDraft = null, sourceGeneration = 0, damagedSource = null;
+  function renderSource() {
+    resetSource.hidden = !damagedSource;
+    resetSource.disabled = sourceSaving;
+    source.disabled = Boolean(damagedSource);
+    saveSource.disabled = sourceSaving || Boolean(damagedSource) || trustedSourceDraft === null || trustedSourceDraft === sourceBaseline;
+  }
   const install = make('a', 'updates-install', 'Install update'); install.className = 'text-button extension-link';
   install.target = '_blank'; install.rel = 'noopener noreferrer'; install.hidden = true;
-  updateActions.append(saveSource, check, install);
+  updateActions.append(saveSource, check, install, resetSource);
   const updateStatus = make('p', 'updates-status'); updateStatus.className = 'section-note'; updateStatus.setAttribute('role', 'status');
   updates.append(updatesHeading, updatesNote, sourceLabel, source, latest, updateActions, updateStatus); find('section-credits').append(updates);
   function cancelUpdate() {
     ++updateGeneration; suite.updates.cancel(); updateResult = null; install.hidden = true; install.removeAttribute('href'); check.disabled = sourceSaving;
   }
   source.addEventListener('input', event => {
+    ++sourceGeneration;
     cancelUpdate(); latest.textContent = 'Latest version: Not checked'; updateStatus.textContent = '';
     trustedSourceDraft = event.isTrusted ? source.value : null;
     renderSource();
   });
-  saveSource.addEventListener('click', async event => {
-    if (!event.isTrusted || !opened || sourceSaving || trustedSourceDraft === null || trustedSourceDraft !== source.value) return;
-    const token = updateGeneration, confirmed = trustedSourceDraft, baseline = sourceBaseline;
+  async function persistSource(event) {
+    if (!event.isTrusted || !opened || sourceSaving) return;
+    const reset = event.currentTarget === resetSource;
+    if (reset ? !damagedSource : damagedSource || trustedSourceDraft === null || trustedSourceDraft !== source.value) return;
+    const token = sourceGeneration, confirmed = trustedSourceDraft, baseline = sourceBaseline;
     sourceSaving = true; renderSource(); check.disabled = true;
+    updateStatus.textContent = 'Saving release source…';
     let saved;
     try { saved = await writeSource(() => {
-      if (!opened || token !== updateGeneration || trustedSourceDraft !== confirmed || source.value !== confirmed || sourceBaseline !== baseline) return { ok: false, error: 'The release source draft changed while waiting. Review it and try again.' };
+      if (!opened || token !== sourceGeneration || trustedSourceDraft !== confirmed || (!reset && source.value !== confirmed) || sourceBaseline !== baseline) return { ok: false, error: 'The release source draft changed while waiting. Review it and try again.' };
+      if (reset) return suite.updates.resetSource(damagedSource);
       const current = suite.updates.readSource();
       if (!current.ok || current.url !== baseline) return { ok: false, error: 'The saved release source changed. Reopen settings before saving.' };
       return suite.updates.saveSource(confirmed);
     }); } catch { saved = { ok: false, error: 'The release source could not be saved. Keep your draft and try again.' }; }
     finally { sourceSaving = false; renderSource(); check.disabled = false; }
-    if (!opened || token !== updateGeneration) return;
+    if (!opened || token !== sourceGeneration) return;
+    if (saved.unconfirmed) { updateStatus.textContent = 'Release source written but unconfirmed. Reopen settings to review it before making further changes.'; return; }
     if (!saved.ok) { updateStatus.textContent = saved.conflict ? 'The release source is still synchronising or changed in another window. Keep your draft and try again.' : saved.error; return; }
     source.value = sourceBaseline = saved.url;
-    trustedSourceDraft = null; saveSource.disabled = true;
+    damagedSource = null; trustedSourceDraft = null; renderSource();
     updateStatus.textContent = saved.url ? `Release source saved. Checks use ${new URL(saved.url).host}.` : 'Release source cleared.';
-  });
+  }
+  saveSource.addEventListener('click', persistSource);
+  resetSource.addEventListener('click', persistSource);
   check.addEventListener('click', async event => {
     if (!event.isTrusted || !opened || sourceSaving) return;
     cancelUpdate();
@@ -6109,12 +6229,14 @@
   install.addEventListener('contextmenu', validateInstall);
   function sourceChanged(event) {
     if (event.key !== null && event.key !== suite.updates.key) return;
+    ++sourceGeneration;
     const hasDraft = source.value !== sourceBaseline;
     cancelUpdate(); latest.textContent = 'Latest version: Not checked';
     const result = suite.updates.readSource();
     if (!hasDraft && result.ok) source.value = result.url;
     sourceBaseline = result.ok ? result.url : '';
-    trustedSourceDraft = null; saveSource.disabled = true;
+    damagedSource = result.canReset ? result : null;
+    trustedSourceDraft = null; renderSource();
     updateStatus.textContent = result.ok ? 'The release source changed in another window. Check again before installing.' : result.error;
   }
   for (const section of [marker, updates]) {
@@ -6129,8 +6251,10 @@
     savingCategories: () => [markerSaving && 'playback marker', sourceSaving && 'release source'].filter(Boolean),
     open() {
       opened = true; ++generation; resetMarker(); cancelUpdate();
+      ++sourceGeneration;
       const result = suite.updates.readSource(); source.value = sourceBaseline = result.ok ? result.url : '';
-      trustedSourceDraft = null; saveSource.disabled = true;
+      damagedSource = result.canReset ? result : null;
+      trustedSourceDraft = null; renderSource();
       unsubscribeStorage?.();
       if (suite.storage?.subscribe) unsubscribeStorage = suite.storage.subscribe(sourceChanged);
       else {
@@ -6140,7 +6264,17 @@
       updateStatus.textContent = result.ok ? '' : result.error; latest.textContent = 'Latest version: Not checked';
     },
     close() { opened = false; ++generation; cancelUpdate(); unsubscribeStorage?.(); unsubscribeStorage = null; markerDraft = null; markerPreparing = false; file.value = ''; preview.removeAttribute('src'); },
-    selectTab(id) { if (id !== 'credits') { cancelUpdate(); if (updateStatus.textContent === 'Checking for updates…') updateStatus.textContent = ''; } },
+    selectTab(id) {
+      if (id === 'credits') return;
+      cancelUpdate();
+      if (updateStatus.textContent === 'Checking for updates…') updateStatus.textContent = '';
+      // Search suspends outstanding operations. Ordinary tab changes only
+      // cancel network checks and keep an approved local save in progress.
+      if (id === null && sourceSaving && updateStatus.textContent === 'Saving release source…') {
+        ++sourceGeneration;
+        updateStatus.textContent = 'Search cancelled the release source save. Review the draft and try again.';
+      }
+    },
   };
 },
     createCustomJavascriptPanel: function createCustomJavascriptPanel(document, service) {
@@ -6517,9 +6651,10 @@
     get status() { return status; } });
 })({ document, window,
     getValue: (key, fallback) => storageApis.getValue(key === customJavascriptKey ? coordinationKey(key) : key, fallback),
-    setValue: (key, value) => storageApis.setValue(coordinationKey(key), value),
+    setValue: (key, value) => setProtectedRecord(coordinationKey(key), value),
     coordination: { key: customJavascriptWriteKey, getRevision: () => window.localStorage.getItem(customJavascriptWriteKey) },
     write: createSettingsWriteGuard({
+      recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(customJavascriptKey)),
       key: customJavascriptWriteKey, locks: navigator.locks,
       getCoordinationStorage: () => window.localStorage, getValue: storageApis.getValue, setValue: storageApis.setValue,
       getMainRecord: () => storageApis.getValue(coordinationKey(customJavascriptKey), null),
@@ -6541,9 +6676,13 @@
   });
   // Every main save/restore also writes the corner. Share its lock with the
   // live player control, including when a tab's protected GM cache is delayed.
-  suite.writeSettings = (write, coordinate) => writeMainSettings(write,
-    callback => suite.writeCorner(callback, coordinate));
+  suite.writeSettings = (write, coordinate) => {
+    const checks = [];
+    return writeMainSettings(write, callback => suite.writeCorner(callback,
+      coordinate && (run => coordinate(run, undefined, checks)), checks), checks);
+  };
   suite.writeChannelFilters = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.channelAge.key)),
     key: coordinationKey('yt-master-suite.channel-filters-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
@@ -6814,6 +6953,7 @@
     name !== "menuShowHype");
   const ruleNames = ["channelId", "name", "maxAge", "unit", "enabled", "blocked"];
   const previews = new WeakMap();
+  const confirmations = new WeakMap();
   const channelPreviews = new WeakMap();
   const warning = "Restoring replaces all saved Suite settings and channel upload filters. Channel names and IDs are included; history and account data are not.";
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -6867,6 +7007,7 @@
     if (rules.length !== input.length) fail("The backup contains invalid or duplicate channel filters.");
     for (let index = 0; index < input.length; index += 1) {
       for (const name of Object.keys(input[index])) {
+        if (!complete && name === "name" && channelAge.legacyTruncation(input[index].name)) continue;
         if (!same(input[index][name], rules[index][name])) fail("The backup contains an invalid channel filter.");
       }
     }
@@ -6956,7 +7097,9 @@
       if (!same(readRaw(storage), raw)) fail("Saved data changed while preparing the preview. Please try again.");
       const summary = summarise(previous, next);
       const token = Object.freeze({});
-      previews.set(token, { next: frozen(clone(next)), raw: Object.freeze([...raw]), summary });
+      const staged = { next: frozen(clone(next)), raw: Object.freeze([...raw]), summary };
+      previews.set(token, staged);
+      if (same(previous, next)) confirmations.set(token, staged);
       return { ok: true, preview: token, summary };
     } catch (error) {
       return { ok: false, error: error?.message || "The backup could not be read. No settings were changed." };
@@ -7007,8 +7150,23 @@
           ? "The backup could not be restored. Previous saved settings and channel filters have been restored."
           : "The restore failed and previous saved data could not be fully restored. Reload this page and review your settings and channel filters." };
     }
+    confirmations.set(token, { ...staged, raw: desired });
     channelAge.read();
     return { ok: true, values: clone(staged.next.values), rules: clone(staged.next.rules), summary: staged.summary };
+  }
+
+  // A failed receipt can outlive the consumed import token. A retry may
+  // confirm identical records but must never replay the original writes.
+  function confirmRestore(token) {
+    const staged = confirmations.get(token);
+    if (staged && same(readRaw(getStorage()), staged.raw)) {
+      previews.delete(token);
+      channelAge.read();
+      if (same(readRaw(getStorage()), staged.raw)) {
+        return { ok: true, values: clone(staged.next.values), rules: clone(staged.next.rules), summary: staged.summary };
+      }
+    }
+    return { ok: false, conflict: true, error: "Saved data changed. Preview the backup again to review the differences." };
   }
 
   function exportChannels() {
@@ -7116,7 +7274,7 @@
     return { ok: true, rules: clone(staged.rules), summary: staged.summary };
   }
 
-  return Object.freeze({ exportData, preview, restore, exportChannels, previewChannels, restoreChannels });
+  return Object.freeze({ exportData, preview, restore, confirmRestore, exportChannels, previewChannels, restoreChannels });
 })(() => storage, suite.settings, suite.channelAge);
   suite.support = (function createSuiteSupport(document, version, moduleIds) {
   const knownModules = ['commentCleaner', 'feedUiCleaner', 'miniplayerButtonRestorer', 'pageCoherence',
@@ -7612,12 +7770,13 @@
       return { type: 'github', url: configuredUrl, owner, repository,
         requestUrl: `https://api.github.com/repos/${owner}/${repository}/releases/latest` };
     }
-    if (!url.pathname.endsWith(`/${manifestName}`)) return null;
+    // A short Unicode path can exceed the saved-record limit after escaping.
+    if (url.href.length > sourceLimit || !url.pathname.endsWith(`/${manifestName}`)) return null;
     return { type: 'manifest', url: url.href, requestUrl: url.href };
   }
   const defaultSource = sourceDetails(defaultSourceUrl);
-  function readRecord() {
-    const raw = getStorage().getItem(key);
+  const damagedSources = new WeakMap();
+  function readRecord(raw = getStorage().getItem(key)) {
     if (raw === null) return { raw, url: defaultSource?.url || '', details: defaultSource };
     if (typeof raw !== 'string' || raw.length > sourceLimit + 100) fail('The saved update source is incompatible or damaged. It was left unchanged.');
     let record;
@@ -7631,8 +7790,23 @@
     return { raw, url: details.url, details };
   }
   function readSource() {
-    try { const record = readRecord(); return { ok: true, url: record.url }; }
-    catch { return failure('The saved update source is unavailable, incompatible or damaged. It was left unchanged.', { url: '' }); }
+    let raw;
+    try {
+      raw = getStorage().getItem(key);
+      return { ok: true, url: readRecord(raw).url };
+    } catch {
+      const error = failure('The saved update source is unavailable, incompatible or damaged. It was left unchanged.', { url: '' });
+      // Only a recognised v1 envelope with a bad URL is eligible for a
+      // deliberate reset. Never expose its contents or discard future formats.
+      try {
+        const record = typeof raw === 'string' ? JSON.parse(raw) : null;
+        if (record?.version === 1 && Object.keys(record).length === 2 && typeof record.url === 'string') {
+          damagedSources.set(error, raw);
+          error.canReset = true;
+        }
+      } catch { /* Unknown data stays untouched. */ }
+      return error;
+    }
   }
   function cancel() {
     results = new WeakMap();
@@ -7649,11 +7823,19 @@
     const empty = typeof value === 'string' && !value.trim();
     const details = empty ? null : sourceDetails(value);
     if (!empty && !details) return failure('Use a public GitHub Releases URL or an HTTPS release-manifest.json URL without credentials, query parameters or a fragment.');
+    return writeSource(details);
+  }
+  function resetSource(error) {
+    if (!damagedSources.has(error)) return failure('Reopen settings and review the release source before resetting it.');
+    cancel();
+    return writeSource(null, damagedSources.get(error));
+  }
+  function writeSource(details, damagedRaw) {
     let storage, previous, desired;
     let attempted = false;
     try {
       storage = getStorage();
-      previous = readRecord().raw;
+      previous = damagedRaw ?? readRecord().raw;
       desired = details ? JSON.stringify({ version: 1, url: details.url }) : null;
       if (storage.getItem(key) !== previous) return failure('The saved update source changed. Review it and try again.', { conflict: true });
       if (desired !== previous) {
@@ -7817,24 +7999,29 @@
       return checked.url;
     } catch { return null; }
   }
-  return Object.freeze({ key, readSource, saveSource, check, installationUrl, cancel });
+  return Object.freeze({ key, readSource, saveSource, resetSource, check, installationUrl, cancel });
 })({
     getStorage: () => storage, installedVersion: MASTER_VERSION,
     defaultSourceUrl: 'https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest',
     fetch: (...args) => window.fetch(...args),
   });
   suite.writeMarker = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.playheadMarker.key)),
     key: coordinationKey('yt-master-suite.marker-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
     getMainRecord: () => storage.getItem(suite.playheadMarker.key), newRevision: () => window.crypto.randomUUID(),
   });
   suite.writeUpdateSource = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.updates.key)),
     key: coordinationKey('yt-master-suite.update-source-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
     getMainRecord: () => storage.getItem(suite.updates.key), newRevision: () => window.crypto.randomUUID(),
   });
+
+  suite.hasPendingRestore = () => [writeMainSettings, suite.writeCorner, suite.writeChannelFilters]
+    .some(guard => guard.hasPendingConfirmation());
 
   let nativeQueueLayoutStarted = false;
   suite.startNativeQueueLayout = () => {
@@ -8227,7 +8414,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   if (p.hideNextButton) css.push('#movie_player .ytp-next-button { display: none !important; }');
   if (p.hidePlayerWatermark) css.push('#movie_player .ytp-watermark { display: none !important; }');
   if (p.hideJumpAhead) css.push('#movie_player .ytp-skip-forward-button, #movie_player .ytp-skip-ahead-button { display: none !important; }');
-  if (p.hidePlayerAnnotations) css.push('#movie_player .annotation, #movie_player .ytp-cards-teaser { display: none !important; }');
+  if (p.hidePlayerAnnotations) css.push('#movie_player .annotation { display: none !important; }');
   if (p.classicProgressColour) css.push('#movie_player .ytp-play-progress, #movie_player .ytp-scrubber-container:not([data-ytms-playhead-marker="1"]) > .ytp-scrubber-button { background:#f00 !important; }');
   if (p.playerBackground === 'black' || p.playerBackground === 'transparent') {
     css.push(`#movie_player.html5-video-player { background-color: ${p.playerBackground === 'black' ? '#000' : 'transparent'} !important; }`);
@@ -8310,7 +8497,12 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       if (!record.id && id) record.id = id;
       return record;
     }
-    if (!record || !record.id || record.id !== id || record.video !== video) {
+    if (id && record?.id === id && record.video !== video) {
+      // A player can replace its media element mid-video. Preserve the user's
+      // choices and retry budget only when the video identity is confirmed.
+      Object.assign(record, { video, route, source, generation: manualIdentityGeneration });
+    }
+    if (!record || !record.id || record.id !== id) {
       record = { id, video, done: new Set(), counts: new Map(), epochs: new Map(), reported: new Set(), route, source, generation: manualIdentityGeneration }; attempts.set(player, record);
     }
     return record;
@@ -8367,13 +8559,17 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       const selected = player.getAudioTrack(), selectedId = selected?.getLanguageInfo?.()?.getId?.();
       return selected === originals[0] || typeof originalId === 'string' && originalId.length > 0 && selectedId === originalId;
     });
-    if (p.disableAutoplay) attempt(player, 'autoplay', () => {
+    if (p.disableAutoplay) {
       const toggle = player.querySelector('.ytp-autonav-toggle-button[aria-checked]');
       const checked = toggle?.getAttribute('aria-checked');
-      if (!['true', 'false'].includes(checked) || typeof player.setAutonav !== 'function') return false;
-      if (checked === 'true') player.setAutonav(false, true);
-      return toggle.getAttribute('aria-checked') === 'false';
-    });
+      // The native button can appear before its state. Don't spend a retry
+      // until aria-checked is readable, or advance other preference budgets.
+      if (['true', 'false'].includes(checked)) attempt(player, 'autoplay', () => {
+        if (typeof player.setAutonav !== 'function') return false;
+        if (checked === 'true') player.setAutonav(false, true);
+        return toggle.getAttribute('aria-checked') === 'false';
+      });
+    }
     if (p.disableStableVolume) attempt(player, 'stable volume', () => {
       if (typeof player.getDrcUserPreference !== 'function' || typeof player.setDrcUserPreference !== 'function') return false;
       const current = player.getDrcUserPreference();
@@ -8461,11 +8657,18 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const button = document.getElementById('ytms-snapshot-button');
     if (button && buttons.has(button)) { button.disabled = false; button.removeAttribute('aria-busy'); }
   }
+  function snapshotVideo(player) {
+    if (!player) return null;
+    const main = player.querySelectorAll('video.html5-main-video');
+    const candidates = [...(main.length ? main : player.querySelectorAll('video'))]
+      .filter(video => video.closest('#movie_player') === player && visible(video));
+    return candidates.length === 1 ? candidates[0] : null;
+  }
   function snapshot(event) {
     if (!event.isTrusted) return;
     event.preventDefault(); event.stopPropagation();
     if (snapshotPending) return;
-    const player = selectedPlayer(), video = player?.querySelector('video.html5-main-video, video');
+    const player = selectedPlayer(), video = snapshotVideo(player);
     if (player !== owner || !video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
       message('A video frame is not available yet.'); return;
     }
@@ -8483,7 +8686,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       canvas.toBlob(blob => {
         releaseSnapshot();
         if (disposed || suspended || generation !== captureGeneration || player !== owner || !player.isConnected ||
-            video !== player.querySelector('video.html5-main-video, video') || (capturedId && capturedId !== identity(player))) return;
+            player !== selectedPlayer() || video !== snapshotVideo(player) || (capturedId && capturedId !== identity(player))) return;
         if (!blob) { message('The browser could not export this frame.'); return; }
         if (download(blob, `youtube-frame.${jpeg ? 'jpg' : 'png'}`)) message('Snapshot saved.');
       }, type, quality);
@@ -8515,6 +8718,11 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     // over hidden retained controls when YouTube restamps the player.
     const controls = rows.find(visible) || (rows.length === 1 ? rows[0] : null);
     if (!controls) return;
+    // Copied toolbars include the IDs but none of the event listeners. Only
+    // remove copies bearing our own marker, leaving unrelated controls alone.
+    for (const copy of player.querySelectorAll(`button#${id}[data-ytms-export]`)) {
+      if (!buttons.has(copy)) copy.remove();
+    }
     let button = document.getElementById(id);
     const competing = [...player.querySelectorAll(competingSelector)].some(candidate => visible(candidate) ||
       (player.classList.contains('ytp-autohide') && controls.contains(candidate) &&
@@ -8529,6 +8737,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (button && !buttons.has(button)) return;
     if (!button) {
       button = document.createElement('button'); button.id = id; button.type = 'button'; button.className = 'ytp-button';
+      button.setAttribute('data-ytms-export', '');
       button.setAttribute('aria-label', label);
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('viewBox', '0 0 36 36'); svg.setAttribute('width', '36'); svg.setAttribute('height', '36'); svg.setAttribute('aria-hidden', 'true');
@@ -8680,7 +8889,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   add(true, `:root:not([data-yt-master-show-filtered="1"]) [${attr}="1"]`);
   // Temporary card reveal must not override independent sidebar/AI settings.
   add(true, `[${uiAttr}="1"]`);
-  add(p.hideAllComments, 'ytd-watch-flexy ytd-comments,ytd-watch-grid ytd-comments');
+  add(p.hideAllComments, ':is(ytd-watch-flexy,ytd-watch-grid) :is(ytd-comments,[data-iow-stale-notice="1"])');
   // Native comment GIFs can be proxied or served as WebP, without a GIF URL.
   // Hide the attachment host so its reserved space disappears as well. CSS
   // covers lazy-loaded replies without observing or scanning every comment.
@@ -8698,7 +8907,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   // Removing only the inner post leaves its native rich-item grid slot empty.
   // Keep mixed/ambiguous cards and excluded queues intact; no feed scan is needed.
   add(p.hideHomePosts, homePost+'ytd-rich-grid-renderer ytd-rich-item-renderer:has(ytd-post-renderer,ytd-backstage-post-thread-renderer):not(:has(ytd-rich-grid-media,ytd-video-renderer,ytd-grid-video-renderer,yt-lockup-view-model))'+outsideExcluded);
-  add(p.hideSubscriptionsHeaders, '[data-ytms-discovery-route="subscriptions"] ytd-browse ytd-rich-grid-renderer #header,[data-ytms-discovery-route="subscriptions"] ytd-browse ytd-feed-filter-chip-bar-renderer');
+  add(p.hideSubscriptionsHeaders, '[data-ytms-discovery-route="subscriptions"] ytd-browse :is(ytd-rich-grid-renderer,ytd-rich-grid-renderer > #contents) > #header');
   add(p.hideChannelBanner, '[data-ytms-discovery-route="channel"] ytd-c4-tabbed-header-renderer #channel-header-container #banner,[data-ytms-discovery-route="channel"] yt-page-header-renderer yt-image-banner-view-model,[data-ytms-discovery-route="channel"] ytd-c4-tabbed-header-renderer #banner');
   add(p.fullWidthChannel, '[data-ytms-discovery-route="channel"] ytd-two-column-browse-results-renderer,[data-ytms-discovery-route="channel"] ytd-browse #primary', 'max-width:none!important;width:100%!important');
   add(p.fullFeedTitles, feedSurface.split(',').flatMap(surface => [surface+' #video-title',surface+' .yt-lockup-metadata-view-model__title']).join(','), '-webkit-line-clamp:unset!important;max-height:none!important;white-space:normal!important');
@@ -8711,7 +8920,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   add(p.hidePremiumUpsells, 'ytd-mealbar-promo-renderer,yt-premium-spotlight-banner-renderer,ytd-statement-banner-renderer:has(a[href^="/premium"]),ytd-guide-entry-renderer:has(a[href^="/premium"])');
   add(p.hideOpenApp, 'ytm-bottom-sheet-renderer:has(a[href^="vnd.youtube:"]),ytm-open-app-button-renderer,ytd-app-install-promo-renderer');
   add(p.hideSubscriptionsChannels, '[data-ytms-discovery-route="subscriptions"] ytd-channel-list-sub-menu-renderer');
-  add(p.hideExplore, 'ytd-guide-entry-renderer:has(a[href="/feed/trending"]),ytd-guide-entry-renderer:has(a[href="/feed/explore"]),ytd-guide-entry-renderer:has(a[href="/gaming"])');
+  add(p.hideExplore, 'ytd-guide-entry-renderer:has(a[href="/feed/explore"])');
   add(p.listChannelHeaders, '.ytms-discovery-channel-heading', 'display:block;margin:12px 0 8px;font:500 16px/24px Roboto,Arial,sans-serif');
   add(p.listChannelHeaders, '.ytms-discovery-channel-heading a', 'color:inherit;text-decoration:none');
   add(p.homeList || p.subscriptionsList, '[data-ytms-discovery-list="1"] ytd-rich-grid-renderer > #contents', 'display:block!important');
@@ -8786,6 +8995,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     }
     return value.replace(/\s+/g, ' ').trim();
   }
+  const metadataSelector = '#metadata-line span,.yt-content-metadata-view-model__metadata-text,.ytContentMetadataViewModelMetadataText';
   function filterReason(card) {
     if (!eligibleFeed() || card.closest(excluded) || !card.closest(feedSurface)) return '';
     if (p.hideFeedAiContent) {
@@ -8796,7 +9006,10 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       }
     }
     const badges = p.hideFeedDubbed ? [...card.querySelectorAll('ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost')].filter(node => !node.closest('[hidden]')).map(badgeText) : [];
-    const metadata = p.hideFeedVods || p.hideFeedLowViews ? [...card.querySelectorAll('#metadata-line span,.yt-content-metadata-view-model__metadata-text,.ytContentMetadataViewModelMetadataText')].map(text) : [];
+    // One value per native field. A nested span can repeat the outer text,
+    // or carry a stale hidden label while the renderer is being reused.
+    const metadata = p.hideFeedVods || p.hideFeedLowViews ? [...card.querySelectorAll(metadataSelector)]
+      .filter(node => canonicalCard(node) === card && !node.parentElement.closest(metadataSelector)).map(badgeText) : [];
     const nativeLinks = p.hideFeedPlaylists ? [...card.querySelectorAll('a#thumbnail,a#video-title,a.yt-lockup-view-model__content-image,a.yt-lockup-metadata-view-model__title')] : [];
     if (p.hideFeedPlaylists && (card.matches('ytd-playlist-renderer') || nativeLinks.some(a => { try { const u = new window.URL(a.href); return u.origin === window.location.origin && u.pathname === '/playlist' && u.searchParams.has('list'); } catch { return false; } }))) return 'Playlist';
     if (p.hideFeedVods && metadata.some(x => /^Streamed\s.+\sago$/i.test(x))) return 'Stream archive';
@@ -8849,9 +9062,12 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const valid = eligibleFeed() && !card.closest(excluded) && card.closest(feedSurface);
     const list = routeKind() === 'home' && p.homeList || routeKind() === 'subscriptions' && p.subscriptionsList;
     let heading = cardHeadings.get(card);
+    if (p.listChannelHeaders) for (const copy of card.querySelectorAll('.ytms-discovery-channel-heading')) {
+      if (copy !== heading && canonicalCard(copy) === card && !headings.has(copy)) copy.remove();
+    }
     if (valid && list && p.listChannelHeaders) {
       const source = [...card.querySelectorAll('a[href]')].find(anchor => {
-        if (anchor.closest('.ytms-discovery-channel-heading')) return false;
+        if (anchor.closest('.ytms-discovery-channel-heading') || canonicalCard(anchor) !== card || !badgeVisible(anchor, card)) return false;
         try { const url = new window.URL(anchor.href); return url.origin === window.location.origin && /^\/(?:@[^/]+|channel\/UC[\w-]{22})\/?$/.test(url.pathname) && text(anchor); } catch { return false; }
       });
       if (source) {
@@ -8959,6 +9175,13 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       const cards = new Set([...candidates].map(canonicalCard).filter(Boolean));
       for (const card of cards) {
         clearNestedCardOwnership(card);
+        // Cloning a card copies attributes but not ownership. Restore the native
+        // badge before measuring its visibility or classifying updated text.
+        for (const node of card.querySelectorAll('[' + badgeAttribute + '="1"],[' + viewAttribute + '="1"]')) {
+          for (const attribute of [badgeAttribute, viewAttribute]) {
+            if (node.getAttribute(attribute) === '1' && !decorationOwners.get(node)?.has(attribute)) node.removeAttribute(attribute);
+          }
+        }
         decorateCard(card);
         const reason = filterReason(card);
         if (reason) { filteredCards.add(card); if (card.getAttribute(attr) !== '1') card.setAttribute(attr,'1'); if (card.getAttribute(reasonAttr) !== reason) card.setAttribute(reasonAttr,reason); }
@@ -8974,7 +9197,23 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       if (p.hideAIChapters) for (const panel of document.querySelectorAll('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) {
         if ([...panel.querySelectorAll('#header,.ytd-macro-markers-list-renderer')].some(el => /^(?:AI-generated chapters|Chapters generated with AI)$/i.test(text(el)))) { found.add(panel); owned.add(panel); if (panel.getAttribute(uiAttr) !== '1') panel.setAttribute(uiAttr,'1'); }
       }
-      if (p.hideSidebarSubscriptions) for (const section of document.querySelectorAll('ytd-guide-section-renderer')) if (/^Subscriptions$/i.test(text(section.querySelector('#guide-section-title')))) hide(section,'Subscribed channels',found);
+      if (p.hideSidebarSubscriptions) for (const section of document.querySelectorAll('ytd-guide-section-renderer')) {
+        if (!/^Subscriptions$/i.test(text(section.querySelector('#guide-section-title')))) continue;
+        const link = 'a[href="/feed/subscriptions"]';
+        if (!section.querySelector(link)) hide(section,'Subscribed channels',found);
+        else {
+          // A shared section must stay visible for its navigation row. Walk
+          // only the sibling branches outside the link's native entry.
+          const hideList = parent => {
+            for (const child of parent.children) {
+              if (child.matches(link)) continue;
+              if (!child.querySelector(link)) hide(child,'Subscribed channels',found);
+              else if (!child.matches('ytd-guide-entry-renderer')) hideList(child);
+            }
+          };
+          hideList(section);
+        }
+      }
       for (const el of owned) if (!found.has(el)) { el.removeAttribute(uiAttr); el.removeAttribute(reasonAttr); owned.delete(el); }
       syncLogos(); syncSubscriptionsLink();
       if (p.homeRedirect && kind === 'home' && document.querySelector('ytd-masthead #avatar-btn') && !hasActivePlayback()) nativeNavigate('subscriptions');
@@ -9003,7 +9242,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       node.nodeType === 1 && (node.matches(filmStructure) || node.querySelector(filmStructure)));
   }
   const observer = new MutationObserver(mutations => {
-    const targets = new Map();
+    const targets = new Map(), checkedSurfaces = new Set();
     const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
     const watchTheme = ['dark','light'].includes(p.interfaceTheme);
     const onSearch = p.hideSearchAI && routeKind() === 'search';
@@ -9013,11 +9252,17 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       if (isUnrelatedFeedDecorationMutation(m)) continue;
       const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
       if (!el) continue;
-      const surfaceStyle = feedIsEligible && (m.attributeName === 'class' || m.attributeName === 'style') &&
-        el.matches(feedSurface + ',ytd-browse,ytd-search');
-      if (!surfaceStyle && m.attributeName === 'style' && !el.closest(filmBadges + ',yt-badge-view-model') &&
+      let surfaceStyle = false;
+      if (feedIsEligible && (m.attributeName === 'class' || m.attributeName === 'style') && !checkedSurfaces.has(el)) {
+        checkedSurfaces.add(el);
+        surfaceStyle = el.matches(feedSurface + ',ytd-browse,ytd-search') ||
+          (el.firstElementChild && !el.closest(cardSelector) && el.closest(feedSurface) && el.querySelector(cardSelector));
+      }
+      const metadataStyle = m.attributeName === 'style' && (p.hideFeedVods || p.hideFeedLowViews) &&
+        (el.closest(metadataSelector) || (el.firstElementChild && el.closest(cardSelector) && el.querySelector(metadataSelector)));
+      if (!surfaceStyle && !metadataStyle && m.attributeName === 'style' && !el.closest(filmBadges + ',yt-badge-view-model') &&
           !(el.firstElementChild && el.closest(cardSelector) && el.querySelector(filmBadges + ',yt-badge-view-model'))) continue;
-      if ((surfaceStyle && !targets.has(el)) || (feedIsEligible && m.attributeName === 'hidden' && !el.hidden && !el.closest(cardSelector) &&
+      if (surfaceStyle || (feedIsEligible && m.attributeName === 'hidden' && !el.hidden && !el.closest(cardSelector) &&
           (el.closest(feedSurface) || el.matches('ytd-browse,ytd-search')))) {
         for (const child of el.querySelectorAll(cardSelector)) {
           const visibleCard = canonicalCard(child);
@@ -9072,7 +9317,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   });
   function syncObservation() {
     const needed = !disposed && !suspended && (filters && eligibleFeed() || p.logoToSubscriptions || p.restoreSubscriptionsLink || p.homeRedirect && routeKind() === 'home' || p.channelDefaultVideos && channelBase() || p.hideSearchAI && routeKind() === 'search' || p.hideAIChapters || p.hideSidebarSubscriptions || ['dark','light'].includes(p.interfaceTheme));
-    if (needed && !observerActive) { observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:['free','paid','none'].includes(p.filmVisibility),attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideFeedAiContent || p.hideFeedDubbed || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
+    if (needed && !observerActive) { observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:['free','paid','none'].includes(p.filmVisibility),attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideFeedAiContent || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
     else if (!needed && observerActive) { observer.disconnect(); observerActive = false; }
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };
@@ -9151,7 +9396,13 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   // DeArrow titles and the main playback controls keep their own presentation.
   if (flags.hideFullscreenTitle) rules.push('.html5-video-player.ytp-fullscreen .ytp-chrome-top { display: none !important; }');
   if (flags.hideFullscreenRelated) rules.push('.html5-video-player.ytp-fullscreen .ytp-pause-overlay { display: none !important; }');
-  if (flags.hideFullscreenEndscreen) rules.push('.html5-video-player.ytp-fullscreen .ytp-endscreen-content { display: none !important; }');
+  if (flags.hideFullscreenEndscreen) rules.push(`
+    .html5-video-player.ytp-fullscreen :is(.ytp-endscreen-content, .ytp-videowall-still,
+      .ytp-modern-videowall-still, .ytp-ce-element, .ytp-ce-covering-overlay,
+      .ytp-ce-expanding-overlay, .ytp-ce-hide-button-container):not(.ytp-playlist-menu *) {
+      visibility: hidden !important; pointer-events: none !important;
+    }
+  `);
   if (flags.hideFullscreenVoting) rules.push(`
     .html5-video-player.ytp-fullscreen .ytp-fullscreen-quick-actions :is(yt-like-button-view-model, yt-dislike-button-view-model, like-button-view-model, dislike-button-view-model, .ytLikeButtonViewModelHost, .ytDislikeButtonViewModelHost) { display: none !important; }
   `);
@@ -9159,9 +9410,10 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     .html5-video-player.ytp-fullscreen .ytp-fullscreen-quick-actions :is(.ytp-overflow-button, yt-button-view-model:has(button[aria-label="More actions" i])) { display: none !important; }
   `);
   if (flags.hideFullscreenControls) rules.push('.html5-video-player.ytp-fullscreen .ytp-chrome-bottom { display: none !important; }');
+  const chatAttribute = 'data-ytms-fullscreen-chat-hidden';
   if (flags.hideChatFullscreen) rules.push(`
     :root:fullscreen ytd-live-chat-frame#chat:not([data-ytppl-live-chat-panel="1"]),
-    ytd-watch-flexy:has(.html5-video-player.ytp-fullscreen:not([hidden], [inert], [aria-hidden="true"], :is([hidden], [inert], [aria-hidden="true"], ytd-miniplayer, ytd-video-preview) *)) ytd-live-chat-frame#chat:not([data-ytppl-live-chat-panel="1"]) { display: none !important; }
+    ytd-watch-flexy[${chatAttribute}="1"] ytd-live-chat-frame#chat:not([data-ytppl-live-chat-panel="1"]) { display: none !important; }
   `);
   const belowAttribute = 'data-ytms-related-below';
   if (flags.relatedBelowPlayer) rules.push(`
@@ -9178,7 +9430,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   (document.head || document.documentElement).appendChild(style);
 
   let disposed = false, suspended = false, pageSuspended = false, navigationPending = false, frame = 0, observedTargets = [], geometryPending = false;
-  const needsObservation = flags.relatedBelowPlayer || flags.theatreHideHeader;
+  const needsObservation = flags.relatedBelowPlayer || flags.theatreHideHeader || flags.hideChatFullscreen;
   const needsReconciliation = needsObservation || flags.fullWindowTheatre;
   const marked = new Set();
   const onWatchRoute = () => window.location.pathname === '/watch' || window.location.pathname.startsWith('/live/');
@@ -9191,7 +9443,8 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     marker(document.documentElement, routeAttribute, flags.fullWindowTheatre && onWatchRoute() && !suspended ? '1' : null);
     if (!onWatchRoute() || suspended) marker(document.documentElement, headerAttribute, null);
   }
-  const relevant = '#secondary, #secondary-inner, #related, ytd-watch-flexy, ytd-playlist-panel-renderer, yt-playlist-panel-renderer, ytd-live-chat-frame, ytd-engagement-panel-section-list-renderer, #sponsorBlockPopupContainer';
+  const relevant = (flags.hideChatFullscreen ? '#movie_player, .html5-video-player, ' : '') +
+    '#secondary, #secondary-inner, #related, ytd-watch-flexy, ytd-playlist-panel-renderer, yt-playlist-panel-renderer, ytd-live-chat-frame, ytd-engagement-panel-section-list-renderer, #sponsorBlockPopupContainer';
   function rendered(element, boundary, requireBox = true) {
     if (!element?.isConnected) return false;
     for (let current = element; current; current = current.parentElement) {
@@ -9236,9 +9489,29 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     }
     return false;
   }
+  let fullscreenWatch = null;
+  function syncFullscreenChat() {
+    if (!flags.hideChatFullscreen) return;
+    // A retained fullscreen class can be inside an invisible wrapper. Bind
+    // the rule only to the watch surface owning a single rendered player.
+    const candidates = !suspended && onWatchRoute() && document.querySelector('ytd-watch-flexy .html5-video-player.ytp-fullscreen')
+      ? [...document.querySelectorAll('ytd-watch-flexy .html5-video-player')].filter(player =>
+          !player.closest('[inert], ytd-miniplayer, ytd-video-preview, ytd-reel-video-renderer') &&
+          rendered(player, document.documentElement))
+      : [];
+    const watch = candidates.length === 1 && candidates[0].classList.contains('ytp-fullscreen')
+      ? candidates[0].closest('ytd-watch-flexy') : null;
+    if (fullscreenWatch && watch !== fullscreenWatch) fullscreenWatch.removeAttribute(chatAttribute);
+    for (const copy of document.querySelectorAll(`ytd-watch-flexy[${chatAttribute}]`)) {
+      if (copy !== watch) copy.removeAttribute(chatAttribute);
+    }
+    fullscreenWatch = watch;
+    if (watch && !watch.hasAttribute(chatAttribute)) watch.setAttribute(chatAttribute, '1');
+  }
   function sync() {
     frame = 0;
     if (disposed || suspended) return;
+    syncFullscreenChat();
     const route = onWatchRoute();
     const visibleWatches = route && (flags.theatreHideHeader || flags.relatedBelowPlayer)
       ? [...document.querySelectorAll('ytd-watch-flexy')].filter(watch => rendered(watch, document.documentElement)) : [];
@@ -9274,10 +9547,17 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   const observer = needsObservation ? new MutationObserver(mutations => {
     if (mutations.some(mutation => {
       const target = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
-      if (target?.closest('#secondary, #secondary-inner')) return true;
+      if (flags.relatedBelowPlayer && target?.closest('#secondary, #secondary-inner')) return true;
       if (mutation.type === 'attributes') return observedTargets.includes(target);
       return [...mutation.addedNodes, ...mutation.removedNodes].some(node => node.nodeType === 1 && (node.matches(relevant) || node.querySelector(relevant)));
-    })) schedule();
+    })) {
+      // Apply native fullscreen class changes before paint. Coalesce other
+      // churn (notably queue renders) in the regular layout frame.
+      if (flags.hideChatFullscreen && mutations.some(mutation => mutation.attributeName === 'class' &&
+          mutation.target.matches?.('.html5-video-player') &&
+          (fullscreenWatch || mutation.target.classList.contains('ytp-fullscreen')))) syncFullscreenChat();
+      schedule();
+    }
   }) : null;
   function observe() {
     if (!observer) return;
@@ -9286,14 +9566,17 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       const unique = new Set([document.documentElement]);
       for (const watch of document.querySelectorAll('ytd-watch-flexy')) {
         for (let ancestor = watch; ancestor; ancestor = ancestor.parentElement) unique.add(ancestor);
-        for (const secondary of watch.querySelectorAll('#secondary')) unique.add(secondary);
+        if (flags.relatedBelowPlayer) for (const secondary of watch.querySelectorAll('#secondary')) unique.add(secondary);
+        if (flags.hideChatFullscreen) for (const player of watch.querySelectorAll('#movie_player, .html5-video-player')) {
+          for (let node = player; node && node !== watch; node = node.parentElement) unique.add(node);
+        }
       }
       targets.push(...unique);
     }
     if (targets.length === observedTargets.length && targets.every((target, index) => target === observedTargets[index])) return;
     const registrations = targets.map(target => [target, target === document.documentElement
       ? { childList: true, subtree: true }
-      : { attributes: true, characterData: target.id === 'secondary', subtree: target.id === 'secondary', attributeFilter: ['hidden', 'collapsed', 'visibility', 'aria-hidden', 'class', 'style', 'theater', 'theatre'] }]);
+      : { attributes: true, characterData: target.id === 'secondary', subtree: target.id === 'secondary', attributeFilter: ['hidden', 'collapsed', 'visibility', 'aria-hidden', 'inert', 'class', 'style', 'theater', 'theatre'] }]);
     if (typeof observer.replaceRegistrations === 'function') observer.replaceRegistrations(registrations);
     else { observer.disconnect(); for (const [target, options] of registrations) observer.observe(target, options); }
     observedTargets = targets;
@@ -9302,7 +9585,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     suspended = true; observer?.disconnect();
     observedTargets = [];
     if (frame) window.cancelAnimationFrame(frame);
-    frame = 0; clearMarkers(); syncRouteMarker();
+    frame = 0; clearMarkers(); syncRouteMarker(); syncFullscreenChat();
   }
   function resume() { if (!disposed && !pageSuspended && !navigationPending) { suspended = false; syncRouteMarker(); observe(); schedule(); } }
   function navigateStart() { navigationPending = true; suspend(); }
@@ -9319,6 +9602,12 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   listen('yt-navigate-start', navigateStart); listen('pagehide', pageHide);
   listen('yt-navigate-finish', navigateFinish); listen('pageshow', pageShow);
   listen('yt-page-data-updated', pageData); listen('resize', schedule);
+  if (needsObservation) {
+    const settled = event => {
+      if (!event.pseudoElement && observedTargets.includes(event.target)) schedule();
+    };
+    for (const type of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) listen(type, settled);
+  }
   syncRouteMarker(); observe(); schedule();
   return () => {
     if (disposed) return;
@@ -9559,6 +9848,11 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     visibilityPaths.clear();
     const playControls = new Map();
     for (const player of players) {
+      // A cloned toolbar copies the fallback buttons but not their handlers.
+      // Keep tracked controls so the placement pass can reuse them below.
+      for (const button of player.querySelectorAll('.ytp-miniplayer-controls button[data-ytms-mini-nav-button]')) {
+        if (!records.has(button)) button.remove();
+      }
       const plays = [...player.querySelectorAll('.ytp-miniplayer-controls .ytp-play-button')];
       playControls.set(player, plays);
       // Retained players and arbitrary native wrappers can change visibility
@@ -9900,7 +10194,8 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       current.name === s.name && current.caption === s.caption &&
       s.card.parentElement === s.parent && model(s.card) === s.binding &&
       s.card.closest(items) === s.owner && model(s.owner) === s.ownerModel && s.label.parentElement === s.card &&
-      s.label.contains(s.text) && s.actions.parentElement === s.card && s.row.parentElement === s.actions && s.row.contains(s.button);
+      s.label.contains(s.text) && s.actions.parentElement === s.card && (s.row.parentElement === s.actions || (s.row.parentElement === s.wrapper && s.wrapper?.parentElement === s.actions)) &&
+      s.row.contains(s.button);
   }
 
   function clicked(event) {
@@ -9958,7 +10253,6 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     dialogs.set(form, state);
   }
 
-  let presentationId = 0;
   function show(s, confirmationText) {
     if (latest.get(s.card) !== s || !sameCard(s) || s.text.data !== s.original || shown.has(s.card)) return;
     // A normal clone retains the original light DOM text. Only the live
@@ -9969,15 +10263,17 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     status.setAttribute('role','status');
     live.append(status);
     const hadFocus = s.row.contains(document.activeElement);
-    const token = String(++presentationId);
-    const rowKey = 'data-ytms-feedback-reason';
-    const rule = document.createElement('style');
-    rule.textContent = '[' + rowKey + '="' + token + '"] { display:none !important; }';
-    (document.head || document.documentElement).append(rule);
+    // Only this wrapper has an unassigned light DOM. A native clone keeps
+    // its reason action visible even while the original remains confirmed.
+    const wrapper = document.createElement('span');
+    wrapper.style.display = 'contents';
+    wrapper.attachShadow({ mode:'open' });
+    s.wrapper = wrapper;
     s.text.replaceWith(message);
     message.append(s.text);
     status.textContent = confirmationText;
-    s.row.setAttribute(rowKey, token);
+    s.row.replaceWith(wrapper);
+    wrapper.append(s.row);
 
     // Watch the card's own content and the direct children of its ancestors.
     // Moving a whole card or removing its feed does not mutate the card itself.
@@ -9995,8 +10291,8 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     function restore() {
       observer.disconnect();
       shown.delete(s.card);
-      rule.remove();
-      if (s.row.getAttribute(rowKey) === token) s.row.removeAttribute(rowKey);
+      if (wrapper.parentNode) wrapper.replaceWith(...wrapper.childNodes);
+      delete s.wrapper;
       if (message.parentNode && message.contains(s.text)) message.replaceWith(...message.childNodes);
     }
     shown.set(s.card, restore);
@@ -10087,6 +10383,10 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   let failed = new WeakMap();
   let frame = 0, generation = 0, disposed = false, navigating = false, pageHidden = false, style = null, waitingForDefinition = false;
   const visibilityState = new Map();
+  const sizedPlayers = new Set();
+  const sizes = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(entries => {
+    if (entries.some(({ target }) => sizedPlayers.has(target) && visible(target) !== visibilityState.get(target))) schedule();
+  }) : null;
   let visibilityFrame = 0;
   const content = new MutationObserver(changes => {
     if (changes.some(change => {
@@ -10238,10 +10538,11 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
         if (queue === undefined) continue;
         // Recycled native queue commands can lag behind both row models.
         // Every supplied target must identify this exact current video.
-        if (!queue || typeof queue !== 'object' ||
-            (!('videoId' in queue) && !('videoIds' in queue)) ||
-            ('videoId' in queue && queue.videoId !== current.videoId) ||
-            ('videoIds' in queue && (!Array.isArray(queue.videoIds) || queue.videoIds.length !== 1 || queue.videoIds[0] !== current.videoId))) return false;
+        const matches = target => target && typeof target === 'object' &&
+          ('videoId' in target || 'videoIds' in target) &&
+          (!('videoId' in target) || target.videoId === current.videoId) &&
+          (!('videoIds' in target) || (Array.isArray(target.videoIds) && target.videoIds.length === 1 && target.videoIds[0] === current.videoId));
+        if (!matches(queue) || ('onCreateListCommand' in queue && !matches(queue.onCreateListCommand?.createPlaylistServiceEndpoint))) return false;
       }
     }
     return true;
@@ -10284,7 +10585,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
           entries.some((item, i) => i !== index && item.selected)) return null;
       const mini = panel.closest('ytd-miniplayer');
       const players = [...document.querySelectorAll('#movie_player')].filter(player => {
-        if (!visible(player) || (mini && player.closest('ytd-miniplayer') !== mini) || (!mini && player.closest('ytd-miniplayer, ytd-video-preview, ytd-reel-video-renderer'))) return false;
+        if (player.closest('ytd-video-preview,ytd-reel-video-renderer') || player.closest('ytd-miniplayer') !== mini || !visible(player)) return false;
         const ids = player.getPlaylist?.();
         const listId = player.getPlaylistId?.(), playerIndex = player.getPlaylistIndex?.();
         const uniquePlayingEntry = entries.filter(item => item.videoId === entry.videoId).length === 1;
@@ -10362,17 +10663,35 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       }
     } catch { /* The popup's capture guard still blocks stale activation. */ }
   }
+  const actionSelector = 'ytd-menu-service-item-renderer,ytd-menu-service-item-download-renderer,ytd-menu-navigation-item-renderer';
+  // A native overlay may replace its shell while retaining live action listeners.
+  // Transfer capture before the click descends to a reparented row.
+  function followPopup(popup) {
+    if (!opened || !popup) return;
+    const retained = [...popup.querySelectorAll(actionSelector)].some(row => opened.actions.has(row));
+    if (opened.popup !== popup) {
+      if (!retained && (opened.popup.isConnected || !ownsPopup({popup, record:opened.record}))) return;
+      const binding = opened;
+      forgetPopup();
+      binding.popup = popup;
+      opened = binding;
+      popup.addEventListener('click', binding.guard, true);
+      popup.addEventListener('keydown', binding.guard, true);
+    } else if (!retained && opened.externalActivation && !ownsPopup(opened)) {
+      forgetPopup();
+    }
+  }
   function popupOpened(event) {
     const popup = event.target?.closest?.(popupSelector);
     if (!popup) return;
-    if (opened?.popup === popup && !ownsPopup(opened) && opened.externalActivation) forgetPopup();
+    followPopup(popup);
     const record = opening;
     if (!record) return;
     // The native popup can open before its model arrives. Capture now and
     // require a matching model and command at activation, even on first open.
     opening = null;
     forgetPopup();
-    const binding = { popup, record, invalid: false, guard: null };
+    const binding = { popup, record, invalid: false, guard: null, actions:new WeakSet(popup.querySelectorAll(actionSelector)) };
     // The popup and the native row can be rebound independently. Compare
     // commands against the captured menu, even if the popup itself is intact.
     const allowed = new Set();
@@ -10382,7 +10701,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       }
     }
     function validAction(target) {
-      const row = target?.closest?.('ytd-menu-service-item-renderer,ytd-menu-service-item-download-renderer,ytd-menu-navigation-item-renderer');
+      const row = target?.closest?.(actionSelector);
       if (!row) return !target?.closest?.('[role="menuitem"],button,a[href],[role="button"]');
       try {
         const models = modelsOf(row);
@@ -10408,6 +10727,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (popup && (event.target === popup || event.target === popup.closest('tp-yt-iron-dropdown'))) forgetPopup();
   }
   function unrelatedActivation(event) {
+    if (opened && !opened.popup.contains(event.target)) followPopup(event.target?.closest?.(popupSelector));
     if (event.type === 'click' && opening && !opening.menu.contains(event.target)) opening = null;
     if (opened && !opened.popup.contains(event.target) &&
         (event.type === 'click' || ['Enter',' ','ArrowDown'].includes(event.key)) &&
@@ -10527,8 +10847,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     visibilityState.clear();
     // Only currently owned paths need direct listeners. Detect a later
     // insertion into an unknown sibling within the queue region itself.
-    for (const panel of observedPanels) {
-      for (let parent = panel.parentElement; parent && !topologyTargets.has(parent); parent = parent.parentElement) {
+    for (const panel of [...observedPanels, ...document.querySelectorAll('ytd-miniplayer')]) {
+      for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+        if (topologyTargets.has(parent)) continue;
         topologyTargets.set(parent, { childList: true });
       }
     }
@@ -10557,12 +10878,20 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         for (let node = row; node && node !== panel; node = node.parentElement) path.add(node);
       }
       for (let node = panel; node; node = node.parentElement) path.add(node);
-      for (const node of path) visibilityTargets.set(node, { attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'inert', 'class', 'style', 'collapsed'] });
+      for (const node of path) visibilityTargets.set(node, { attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'inert', 'class', 'style', 'collapsed', 'data-ytms-queue-collapsed'] });
       const current = proof(panel);
       if (request !== generation || disposed || navigating || pageHidden) return;
       if (current) { visibilityState.set(current.player, true); currentRows.add(current.row); install(current); }
     }
     if (request !== generation || disposed || navigating || pageHidden) return;
+    for (const player of sizedPlayers) if (!visibilityState.has(player)) {
+      sizes?.unobserve(player);
+      sizedPlayers.delete(player);
+    }
+    for (const node of visibilityState.keys()) if (node.id === 'movie_player' && !sizedPlayers.has(node)) {
+      sizedPlayers.add(node);
+      sizes?.observe(node);
+    }
     for (const [observer, targets] of [[topology, topologyTargets], [content, contentTargets], [visibility, visibilityTargets]]) {
       if (observer.replaceRegistrations) observer.replaceRegistrations(targets);
       else {
@@ -10581,6 +10910,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     if (visibilityFrame) window.cancelAnimationFrame(visibilityFrame);
     visibilityFrame = 0;
     visibilityState.clear();
+    sizes?.disconnect(); sizedPlayers.clear();
     frame = 0; topology.disconnect(); content.disconnect(); visibility.disconnect();
     for (const row of [...records.keys()]) release(row);
     opening = null;
@@ -10596,7 +10926,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     ['iron-overlay-closed', popupClosed], ['click', unrelatedActivation], ['keydown', unrelatedActivation]];
   for (const [type, listener] of listeners) window.addEventListener(type, listener, true);
   schedule();
-  return () => { disposed = true; clear(); style?.remove(); for (const [type, listener] of listeners) window.removeEventListener(type, listener, true); };
+  return () => { disposed = true; clear(); forgetPopup(); style?.remove(); for (const [type, listener] of listeners) window.removeEventListener(type, listener, true); };
 }, function installQueueHeaderActions({ document, window, preferences = {}, MutationObserver = window.MutationObserver }) {
   if (preferences.queueHeaderActions === false) return () => {};
   const panels = 'ytd-playlist-panel-renderer', slots = ':is(#playlist-action-menu,#overflow-menu,#overflow-menu-top-row).ytd-playlist-panel-renderer';
@@ -10864,8 +11194,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     }
     // Only currently owned paths need direct listeners. Detect a later
     // insertion into an unknown sibling within the queue region itself.
-    for (const panel of observedPanels) {
-      for (let parent = panel.parentElement; parent && !targets.has(parent); parent = parent.parentElement) {
+    for (const panel of [...observedPanels, ...document.querySelectorAll('ytd-miniplayer')]) {
+      for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+        if (targets.has(parent)) continue;
         targets.set(parent, { childList: true });
       }
     }
@@ -10937,7 +11268,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     if (!records.some(change => change.type !== 'childList' || !change.target.closest?.(region) ||
         change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') || change.target.closest('.header.ytd-playlist-panel-renderer, ytd-miniplayer-info-bar, [data-ytms-queue-menu-popup]') ||
         [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 &&
-          (node.matches(panels + ', ytd-miniplayer-info-bar') || node.querySelector(panels + ', ytd-miniplayer-info-bar'))))) return;
+          (node.matches(panels + ', ytd-miniplayer, ytd-miniplayer-info-bar') || node.querySelector(panels + ', ytd-miniplayer, ytd-miniplayer-info-bar'))))) return;
     for(const group of groups.values())if(records.some(record=>group.clear.header.contains(record.target)&&!group.wrap.contains(record.target)))group.layoutDirty=true;
     schedule();
   }), style=document.createElement('style');
@@ -11184,8 +11515,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     for (const ancestor of hiddenAncestors) if (!roots.has(ancestor)) targets.set(ancestor, { childList:true, attributes:true, attributeFilter });
     // Only currently owned paths need direct listeners. Detect a later
     // insertion into an unknown sibling within the queue region itself.
-    for (const panel of observedPanels) {
-      for (let parent = panel.parentElement; parent && !targets.has(parent); parent = parent.parentElement) {
+    for (const panel of [...observedPanels, ...document.querySelectorAll('ytd-miniplayer')]) {
+      for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+        if (targets.has(parent)) continue;
         targets.set(parent, { childList: true });
       }
     }
@@ -11234,11 +11566,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   }
   const ancestorVisibility = new MutationObserver(schedule);
   const observer = new MutationObserver(changes => {
-    const region = '#secondary, #secondary-inner, #panels, ytd-miniplayer';
-    if (!changes.some(change => change.type !== 'childList' || !change.target.closest?.(region) ||
-        change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') || change.target.closest('.header.ytd-playlist-panel-renderer') ||
-        [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 &&
-          (node.matches(panelSelector) || node.querySelector(panelSelector))))) return;
+    const surfaces = panelSelector + ',ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-watch-grid,#secondary,#secondary-inner,#panels,ytd-miniplayer';
+    if (!changes.some(change => change.type !== 'childList' ||
+        [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 && (
+          change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') ||
+          change.target.closest('.header.ytd-playlist-panel-renderer') ||
+          node.matches(surfaces) || node.querySelector(surfaces))))) return;
     schedule();
   });
   const style = document.createElement('style');
@@ -12039,9 +12372,13 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   function createSearch(root, route, target, initialQuery = '', restoreFocus = null) {
     // Cached browse columns can include a clone of our inert previous UI.
-    for (const copy of target.host.querySelectorAll(
-        ':scope > form.' + searchClass + '[' + searchAttribute + '="1"],:scope > p.' + searchStatusClass)) {
-      if (/^ytms-(?:watch-later|liked-videos)-search(?:-status)?$/.test(copy.id)) copy.remove();
+    const sidebar = activeBrowse()?.querySelector('ytd-two-column-browse-results-renderer > #secondary');
+    for (const host of new Set([root.list.parentElement, sidebar])) {
+      if (!host) continue;
+      for (const copy of host.querySelectorAll(
+          ':scope > form.' + searchClass + '[' + searchAttribute + '="1"],:scope > p.' + searchStatusClass)) {
+        if (/^ytms-(?:watch-later|liked-videos)-search(?:-status)?$/.test(copy.id)) copy.remove();
+      }
     }
     const ui = document.createElement('form');
     ui.id = route.searchId;
@@ -12299,7 +12636,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "commentCleaner",
-    "Comment Cleaner v1.35",
+    "Comment Cleaner v1.36",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -12751,7 +13088,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             const ids = getCommentsVideoIds(comments);
             const knownOld = destinationVideoIdentityIsCoherent(destinationVideoId) &&
               ids.size > 0 && !ids.has(destinationVideoId);
-            if (!knownOld || !comments.parentElement) {
+            if (!knownOld || !comments.parentElement || (typeof suite !== "undefined" && suite.settings?.initial?.hideAllComments)) {
               if (comments.hasAttribute(STALE_COMMENTS_ATTRIBUTE)) {
                 comments.removeAttribute(STALE_COMMENTS_ATTRIBUTE);
               }
@@ -13667,7 +14004,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.45",
+    "Feed UI Cleaner v2.47",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -13798,7 +14135,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const FEED_SURFACE_SELECTOR = [
           'ytd-browse ytd-rich-grid-renderer',
           'ytd-two-column-browse-results-renderer ytd-rich-grid-renderer',
-          'ytd-two-column-search-results-renderer #contents',
+          'ytd-search ytd-section-list-renderer',
+          'ytd-two-column-search-results-renderer',
         ].join(',');
 
         const FEED_CONTENTS_SELECTOR = 'ytd-browse ytd-rich-grid-renderer #contents.ytd-rich-grid-renderer';
@@ -13832,12 +14170,29 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return Boolean(el.closest(EXCLUDED_ANCESTOR_SELECTORS));
         }
 
-        function isMixBadge(el) {
-          return /^mix$/i.test(getText(el));
+        function visibleFilterLabel(el, card) {
+          // The card itself can already be hidden by a filter. Only inspect
+          // the label branch below it, including nested accessibility text.
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          let value = '';
+          nextText: while (walker.nextNode()) {
+            for (let node = walker.currentNode.parentElement; node && node !== card; node = node.parentElement) {
+              if (node.hidden) continue nextText;
+              if (node.parentElement === card && confirmations.has(card)) continue;
+              const style = getComputedStyle(node);
+              if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') continue nextText;
+            }
+            value += walker.currentNode.nodeValue;
+          }
+          return value.replace(/\s+/g, ' ').trim();
         }
 
-        function isFullPodcastLink(el) {
-          return /^view full podcast$/i.test(getText(el));
+        function isMixBadge(el, card) {
+          return /mix/i.test(el.textContent) && /^mix$/i.test(visibleFilterLabel(el, card));
+        }
+
+        function isFullPodcastLink(el, card) {
+          return /podcast/i.test(el.textContent) && /^view full podcast$/i.test(visibleFilterLabel(el, card));
         }
 
         function isMembersOnlyMatch(el, card) {
@@ -14523,7 +14878,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return Boolean(player?.closest('ytd-video-preview'));
         }
 
-        function mutationCanAffectFiltering(mutation, targetScopes, profile) {
+        function mutationCanAffectFiltering(mutation, targetScopes, profile, visibilitySelector, badgeSelector) {
           const element = mutation.target?.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target?.parentElement;
           if (!element) return mutation.type === 'childList';
           // Playback animation/caption changes are not feed metadata. Keep outer
@@ -14537,12 +14892,23 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (mutation.type === 'childList') return true;
 
           const { membersOnly, mixes } = profile;
+          if (visibilitySelector && ['hidden','class','style'].includes(mutation.attributeName)) {
+            // All records in this batch see the same final DOM. Keep checking each
+            // old class below, since an earlier record may have removed a badge.
+            if (scope.affectsVisibility === undefined) {
+              scope.affectsVisibility = Boolean((element.closest(visibilitySelector) ||
+                (element.firstElementChild && element.querySelector(visibilitySelector))) &&
+                element.closest(OUTER_CONTAINER_SELECTORS + ',' + INNER_CONTAINER_SELECTORS));
+            }
+            if (scope.affectsVisibility) return true;
+          }
+          if (mutation.attributeName === 'style') return false;
           if (mutation.attributeName === 'hidden') {
             return Boolean(membersOnly && element.closest(FEED_SURFACE_SELECTOR) &&
               (element.closest(MEMBERS_ONLY_SELECTOR) || element.querySelector(MEMBERS_ONLY_SELECTOR)));
           }
           if (['class', 'title', 'aria-label'].includes(mutation.attributeName)) {
-            scope.inBadge ??= Boolean(membersOnly && element.closest(MEMBERS_ONLY_SELECTOR) || mixes && element.closest(MIX_BADGE_SELECTOR));
+            scope.inBadge ??= Boolean(badgeSelector && element.closest(badgeSelector));
             if (scope.inBadge) return true;
             // A recycled renderer may lose its badge class before delivery.
             return mutation.attributeName === 'class' && (
@@ -14569,6 +14935,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const observer = new MutationObserver((mutations) => {
           const targetScopes = new Map();
           const profile = getFilterProfile();
+          const visibilitySelector = [profile.mixes && MIX_BADGE_SELECTOR, profile.podcasts && PODCAST_LINK_SELECTOR,
+            channelAge?.hasEnabledRules() && MEMBERS_ONLY_CREATOR_LINK_SELECTOR].filter(Boolean).join(',');
+          const badgeSelector = [profile.membersOnly && MEMBERS_ONLY_SELECTOR, profile.mixes && MIX_BADGE_SELECTOR].filter(Boolean).join(',');
           let toggleDirty = false;
           for (const mutation of mutations) {
             if (typeof suite !== 'undefined' && suite.isUnrelatedFeedDecorationMutation?.(mutation)) continue;
@@ -14587,7 +14956,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 scheduleHistoryActions();
               }
             }
-            if (!mutationCanAffectFiltering(mutation, targetScopes, profile)) continue;
+            if (!mutationCanAffectFiltering(mutation, targetScopes, profile, visibilitySelector, badgeSelector)) continue;
 
             if (mutation.type !== 'childList') {
               const cleanUpRoot = getMutationCleanUpRoot(mutation);
@@ -14610,7 +14979,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               if (node.nodeType !== Node.ELEMENT_NODE) continue;
               // Detached feed roots lose their contextual ancestor selectors. Match
               // their native root identity, reusing this check for summary refresh.
-              const feedRoots = 'ytd-rich-grid-renderer,ytd-two-column-search-results-renderer';
+              const feedRoots = 'ytd-rich-grid-renderer,ytd-two-column-search-results-renderer,ytd-search,ytd-section-list-renderer';
               const removedFeed = node.matches(feedRoots) || node.querySelector(feedRoots) ||
                 (mutation.target.closest?.('ytd-two-column-search-results-renderer') &&
                   (node.id === 'contents' || node.querySelector('[id="contents"]')));
@@ -14635,6 +15004,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const OBSERVER_OPTIONS = {
           attributeFilter: [
             'href',
+            'style',
             'class',
             'aria-label',
             'hidden',
@@ -16317,7 +16687,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.152",
+    "Player Preferences Lite v1.153",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -16784,6 +17154,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         let cleanVideoUrlCopyMenu = null;
         let cleanVideoUrlCopyTimer = 0;
         let volumeOverlayHideTimer = 0;
+        const needsTileFocusGuard = CONFIG.hideEndScreenRecommendationGrid &&
+          !window.CSS?.supports?.("interactivity: inert");
         let videoMirrorFrame = 0;
         let videoMirrorVideoId = "";
         let videoMirrorEnabled = false;
@@ -19094,29 +19466,39 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           // Keep end-screen geometry native because YouTube uses it while preparing
           // the autoplay handoff. Hide only the individual recommendation tiles;
           // never hide their fullscreen grid container or remove tiles from layout.
+          // Opacity and pointer-events alone leave invisible links in the tab order.
           return `
-              .html5-video-player .ytp-videowall-still,
-              .html5-video-player .ytp-modern-videowall-still {
+              ${recommendationTiles()} {
+                interactivity: inert;
                 opacity: 0 !important;
                 pointer-events: none !important;
-              }
-
-              .html5-video-player .ytp-ce-element,
-              .html5-video-player .ytp-ce-covering-overlay,
-              .html5-video-player .ytp-ce-expanding-overlay,
-              .html5-video-player .ytp-ce-hide-button-container {
-                opacity: 0 !important;
-                pointer-events: none !important;
-              }
-
-              .html5-video-player .ytp-playlist-menu .ytp-ce-element,
-              .html5-video-player .ytp-playlist-menu .ytp-ce-covering-overlay,
-              .html5-video-player .ytp-playlist-menu .ytp-ce-expanding-overlay,
-              .html5-video-player .ytp-playlist-menu .ytp-ce-hide-button-container {
-                opacity: 1 !important;
-                pointer-events: auto !important;
               }
             `;
+        }
+
+        function recommendationTiles() {
+          return ".html5-video-player :is(.ytp-videowall-still, .ytp-modern-videowall-still, " +
+            ".ytp-ce-element, .ytp-ce-covering-overlay, .ytp-ce-expanding-overlay, " +
+            ".ytp-ce-hide-button-container):not(.ytp-playlist-menu *)";
+        }
+
+        // Firefox lacks CSS interactivity. Reconcile on page updates and just
+        // before keyboard traversal, including after late tile or class changes.
+        // Avoid a document observer for high-frequency player updates.
+        function syncRecommendationFocus() {
+          const selector = recommendationTiles();
+          const marker = "data-ytppl-inert-tile";
+          for (const tile of document.querySelectorAll(selector + ", [" + marker + "]")) {
+            if (tile.matches(selector)) {
+              if (!tile.inert) {
+                tile.setAttribute(marker, "");
+                tile.inert = true;
+              }
+            } else {
+              tile.inert = false;
+              tile.removeAttribute(marker);
+            }
+          }
         }
 
         function buildAutoplayUpNextCss() {
@@ -19744,6 +20126,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             videoMirrorButton?.remove();
             videoMirrorButton = null;
             return;
+          }
+          // Native toolbar clones copy IDs and markup but not click handlers.
+          if (!videoMirrorButton || !controls.contains(videoMirrorButton)) {
+            for (const copy of controls.querySelectorAll('#' + VIDEO_MIRROR_BUTTON_ID)) copy.remove();
           }
           videoMirrorButton ||= createVideoMirrorButton();
           placeVideoMirrorButton(controls);
@@ -21085,6 +21471,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           if (fullPageApply) {
             clearLegacyHiddenWatchActionButtons(root);
+            if (needsTileFocusGuard) syncRecommendationFocus();
           }
           if (rootIntersectsSurface(root, SHORTS_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
             rewriteShortsLinks(root);
@@ -22093,6 +22480,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
         configureDynamicMutationObserver();
 
+        if (needsTileFocusGuard) {
+          document.addEventListener("keydown", event => {
+            if (event.key === "Tab") syncRecommendationFocus();
+          }, true);
+        }
         if (CONFIG.disableTitleHashtagLinks) {
           document.addEventListener("click", handleTitleHashtagActivation, true);
           document.addEventListener("auxclick", handleTitleHashtagActivation, true);
@@ -24429,7 +24821,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "watchLayoutCleaner",
-    "Watch Layout Cleaner v1.127",
+    "Watch Layout Cleaner v1.128",
     "document-start",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -25433,17 +25825,26 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             catch { return null; } // A dismissed native sheet may already be disposed.
           }
 
+          function queueTarget(command) {
+            if (command?.listType !== "PLAYLIST_EDIT_LIST_TYPE_QUEUE") return null;
+            const id = command.videoId ?? command.videoIds?.[0];
+            const matches = target => target && typeof target === 'object' &&
+              ('videoId' in target || 'videoIds' in target) &&
+              (!('videoId' in target) || target.videoId === id) &&
+              (!('videoIds' in target) || (Array.isArray(target.videoIds) && target.videoIds.length === 1 && target.videoIds[0] === id));
+            return validId(id) && matches(command) &&
+              (!('onCreateListCommand' in command) || matches(command.onCreateListCommand?.createPlaylistServiceEndpoint)) ? id : null;
+          }
+
           function queueCommand(item) {
             const data = item?.menuServiceItemRenderer || item?.listItemViewModel;
             const endpoint = data?.serviceEndpoint || data?.rendererContext?.commandContext?.onTap?.innertubeCommand;
             const actions = endpoint?.signalServiceEndpoint?.actions;
             if (!Array.isArray(actions) || actions.length !== 1) return null;
             const command = actions[0]?.addToPlaylistCommand;
-            if (command?.listType !== "PLAYLIST_EDIT_LIST_TYPE_QUEUE") return null;
-            const ids = command.videoIds || [command.videoId];
-            if (!Array.isArray(ids) || ids.length !== 1 || !validId(ids[0]) ||
-                (command.videoId !== undefined && command.videoId !== ids[0])) return null;
-            return { endpoint, command, videoId: ids[0], sourceItem: item, signature: boundedMenuSignature(command) };
+            const videoId = queueTarget(command);
+            if (!videoId) return null;
+            return { endpoint, command, videoId, sourceItem: item, signature: boundedMenuSignature(command) };
           }
 
           function singleQueueCommand(items) {
@@ -26000,31 +26401,39 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             toastTimer = setTimeout(() => { toast?.remove(); toast = null; toastTimer = 0; }, 4000);
           }
 
-          function recoverMove(operation) {
+          function ownsMove(operation, inserted) {
             const move = operation?.move;
             if (!move) return;
             try {
-              const { panel, owner, player, items, rows, rowOwners, row, nodes, expected, entries, currentIndex,
-                listId, playerListId, playerPlaylist, mini, from } = move;
+              const { panel, owner, player, items, rows, rowOwners, nodes, expected, entries, currentIndex,
+                listId, playerListId, playerPlaylist, mini } = move;
               if (!panel.isConnected || !items.isConnected || controller(panel) !== owner ||
                   panel.querySelector('#items') !== items || activeVideoId() !== operation.anchor ||
                   activePlayer(operation.anchor) !== player || player.closest('ytd-miniplayer') !== mini ||
                   player.getPlaylistId?.() !== playerListId) return;
-              // The native player can change before its panel catches up. Restore
+              // The native player can change before its panel catches up. Proceed
               // only if both independent native bindings still describe the old order.
               const playlist = player.getPlaylist?.();
               if (Array.isArray(playerPlaylist) ? !Array.isArray(playlist) || !sameIds(playlist, playerPlaylist)
                 : playerPlaylist != null || playlist !== playerPlaylist) return;
-              const queue = queueState(operation.anchor, operation);
+              const queue = queueState(operation.anchor, operation, null, true);
               if (!queue || queue.panel !== panel || queue.owner !== owner || queue.listId !== listId || queue.currentIndex !== currentIndex ||
                   queue.videos.length !== entries.length || queue.videos.some((video, index) =>
                     video.videoId !== entries[index].videoId || video.playlistSetVideoId !== entries[index].playlistSetVideoId)) return;
               if (queueDragActive(owner)) return;
-              if (!sameIds([...items.childNodes], expected) || rows.some((original, index) => {
+              if (!sameIds([...items.childNodes], inserted ? expected : nodes) || rows.some((original, index) => {
                 const data = controller(original)?.data;
                 return controller(original) !== rowOwners[index] || data?.videoId !== entries[index].videoId ||
                   data?.playlistSetVideoId !== entries[index].playlistSetVideoId;
               })) return;
+              return true;
+            } catch { return false; }
+          }
+
+          function recoverMove(operation) {
+            if (!ownsMove(operation, true)) return;
+            const { items, row, nodes, from } = operation.move;
+            try {
               // Undo our one DOM move, preserving the original nodes and trailing
               // native nodes. Never write native queue data or dispatch another move.
               if (pending || operationGeneration !== operation.generation) return;
@@ -26276,15 +26685,23 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               // This is the same DOM move + controller commit used by native dragging.
               // Never change the queue model, call a private network API or reload playback.
               if (pending !== operation) return;
+              // Both method resolution and inserting a custom element can synchronously
+              // replace a queue. Validate the original and provisional orders separately.
+              const commit = queue.owner.handleDrop;
+              const ready = inserted => pending === operation && ownsMove(operation, inserted) &&
+                !player.matches('.ad-showing,.ad-interrupting') && pending === operation;
+              if (typeof commit !== 'function' || !ready(false)) {
+                if (pending === operation) finish("The queue changed. Please check the queue.");
+                return;
+              }
               items.insertBefore(row, operation.mode === 'tail' ? rows[rows.length - 1].nextSibling : rows[currentIndex].nextSibling);
-              if (pending !== operation) return;
+              if (!ready(true)) {
+                if (pending === operation) finish("The queue changed. Please check the queue.", true);
+                return;
+              }
               operation.committed = true;
               operation.entryId = entryId;
               try {
-                const commit = queue.owner.handleDrop;
-                // Native method accessors can synchronously navigate or suspend the
-                // page. A returned callable cannot revive that cancelled operation.
-                if (pending !== operation) return;
                 commit.call(queue.owner, { currDragItem: row });
                 if (pending === operation) scheduleMove();
               } catch {
@@ -26576,10 +26993,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (!existing) {
               const reservationPlayer = anchor && activePlayer(anchor);
               const reservationListId = restore?.listId || queue?.listId;
-              const command = { ...entry.command };
+              const command = entry.signature && JSON.parse(entry.signature);
               // Resolving a native dispatcher can recycle the source command in
               // place. Validate the materialised copy before changing our one field.
-              if (boundedMenuSignature(command) !== entry.signature) {
+              if (queueTarget(command) !== entry.videoId || boundedMenuSignature(entry.command) !== entry.signature) {
                 if (operationGeneration === generation && (!anchor || pending?.generation === generation)) {
                   finish("This menu changed. Reopen it and choose Play next again.");
                 }
@@ -26787,6 +27204,17 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               }
               if (cached) entries.delete(cached.record);
               menuBindings.delete(popup);
+              // A recycled popup may now have inconsistent outer and creation
+              // targets. Retire only our exact action, leaving native rows intact.
+              if (!entry && cached?.data === data && cached.items === sourceItems &&
+                  cached.record[marker] === true && cached.ownedSignature !== null &&
+                  boundedMenuSignature(cached.record) === cached.ownedSignature &&
+                  (sourceItems[cached.ownedIndex]?.menuServiceItemRenderer || sourceItems[cached.ownedIndex]?.listItemViewModel) === cached.record) {
+                const remaining = sourceItems.filter((_, index) => index !== cached.ownedIndex);
+                if (sheet) popup.data = { ...data, content: { ...data.content, listViewModel: { ...list, listItems: remaining } } };
+                else owner.set("data", { ...data, items: remaining });
+                return;
+              }
               const items = sourceItems.filter(item =>
                 (item?.menuServiceItemRenderer || item?.listItemViewModel)?.[marker] !== true);
               if (items.some(item => {
@@ -27322,9 +27750,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             return true;
           }
           function activePlayer() {
-            const players = [...document.querySelectorAll('#movie_player')].filter(player => {
-              return visiblePlayer(player);
-            });
+            const players = queuePlayers().filter(visiblePlayer);
             if (players.length !== 1 || players[0].classList.contains('ad-showing') || players[0].classList.contains('ad-interrupting')) return null;
             return players[0];
           }
@@ -27522,6 +27948,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           function surfaceChanged(changes) {
             if (changes.some(change => change.attributeName === 'can-reorder' ||
+                (change.type === 'childList' && change.target.matches?.('#items') && change.target.closest(panelSelector)) ||
                 (change.type === 'childList' && [...change.addedNodes,...change.removedNodes].some(node =>
                   node.nodeType === 1 && (node.matches(surfaces) || node.querySelector(surfaces) ||
                     (change.target.closest(panelSelector) && (node.matches(structure) || node.querySelector(structure)))))))) return schedule();
@@ -27535,12 +27962,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           const topology = new MutationObserver(surfaceChanged);
           const visibilityObserver = new MutationObserver(surfaceChanged);
+          function queuePlayers() {
+            return [...document.querySelectorAll('#movie_player')].filter(node =>
+              !node.closest('ytd-video-preview,ytd-reel-video-renderer'));
+          }
           function watchSurfaces(panels) {
             const targets = new Map();
             const previous = new Set(eligibility.keys());
             eligibility.clear();
-            const players = [...document.querySelectorAll('#movie_player')].filter(node =>
-              !node.closest('ytd-video-preview,ytd-reel-video-renderer'));
+            const players = queuePlayers();
             // Watch current paths plus stable insertion points. Never keep detached
             // nodes as anchors, and ignore siblings that cannot carry a queue/player.
             for (const node of previous) if (!players.includes(node)) sizes?.unobserve(node);
@@ -28276,7 +28706,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.90",
+    "Suite Settings v1.91",
     "document-start",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -28455,7 +28885,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           let searchDestination = null;
           let searchDestinationMarks = [];
           let searchDestinationRequest = null;
+          const searchHint = document.createElement('span');
+          searchHint.className = 'description'; searchHint.id = 'ytms-search-prerequisite'; searchHint.setAttribute('role', 'status');
+          function clearSearchHint() {
+            if (!searchHint.parentNode) return;
+            searchHint.remove();
+            searchHint.textContent = '';
+          }
           function clearSearchDestination() {
+            clearSearchHint();
             searchDestination?.classList.remove('settings-search-destination');
             searchDestination = null;
             searchDestinationRequest = null;
@@ -28891,7 +29329,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               $(`${name}-hex`).value = draft[`${name}Colour`];
               $(`${name}-hex`).setAttribute('aria-invalid', 'false'); $(`${name}-error`).hidden = true;
             }
-            if (!selected || [...selected].some(key => key.startsWith('menu'))) menuEditor.refresh();
+            if (!selected || selected.has('menuLayout')) menuEditor.refresh();
             updateColours();
             syncFeatureDependencies();
           }
@@ -28986,6 +29424,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
           });
           function markDraftChanged() {
+            clearSearchHint();
             clearReloadConfirmation();
             if (externalConflict) showConflictNotice();
             else setHidden($('settings-status'), true);
@@ -29101,7 +29540,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             let result;
             try {
               result = await suite.writeSettings(() => {
-                if (!dialog.open || !reconcileStoredPreferences() || baseline !== saved || !samePreferences(confirmed, draft)) {
+                // Invalid text remains in the editor while the model holds its last
+                // valid value. Comparing models alone misses edits during the wait.
+                if (!dialog.open || !reconcileStoredPreferences() || baseline !== saved ||
+                    !samePreferences(confirmed, draft) || primaryActionState().invalid) {
                   return { ok: false, error: 'Settings changed while waiting to save. Review your draft and try again.' };
                 }
                 return settings.save(confirmed);
@@ -29118,14 +29560,21 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (result.ok) { saved = result.values; draft = { ...saved }; }
             const next = updatePrimaryAction();
             $('settings-status').hidden = false;
-            $('settings-status').textContent = !result.ok ? result.error : next.pendingReload
+            $('settings-status').textContent = !result.ok ? result.error
+              : next.dirty ? 'Earlier changes saved. Your newer edits are still unsaved.'
+              : next.pendingReload
               ? 'Saved. Please reload this page.'
               : 'Saved. No reload needed.';
           });
           supportPanel = suite.createSettingsSupportPanel(document, suite, {
             isActive: () => panelSession && dialog.open && !searchActive && currentTab === 'support',
             hasDraft: () => externalConflict || primaryActionState().dirty || channelManager.hasDraft(),
+            onUnconfirmed: () => {
+              $('settings-status').hidden = false;
+              $('settings-status').textContent = 'Backup confirmation pending. Retry confirmation in Support.';
+            },
             onRestored: result => {
+              pendingConfirmation = null;
               clearReloadConfirmation();
               saved = result.values; draft = { ...saved }; externalConflict = false;
               closePicker(false); populate(); renderChannelRules();
@@ -29139,10 +29588,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           // Search is a local index of static setting labels, not a copy of controls,
           // saved channel data, diagnostic reports or current setting values.
           const addSearchEntry = (tab, target, title, description, extras = '') => {
-            searchIndex.push({ tab, target, title, description,
-              text: `${title} ${description} ${extras} ${$(`tab-${tab}`).textContent}`.toLocaleLowerCase() });
+            const section = tab ? $(`tab-${tab}`).textContent : 'Settings';
+            searchIndex.push({ tab, target, title, description, section, titleKey: title.toLocaleLowerCase(),
+              text: `${title} ${description} ${extras} ${section}`.toLocaleLowerCase() });
           };
-          addSearchEntry('comments', 'colour-mode', 'Name colours', 'Viewer names, uploader names and creator/pinned badges.', 'colour color preset palette');
+          addSearchEntry(null, 'restore-defaults', 'Restore all settings', 'Restore defaults in your draft. Saved channel filters are unchanged.', 'reset defaults');
+          addSearchEntry('comments', 'colour-mode', 'Name colours', 'Viewer names, uploader names and creator/pinned badges.', 'colour color mode preset palette');
           addSearchEntry('comments', 'palette', 'Palette', 'Theme-adaptive colours for viewer and uploader names.', 'preset');
           addSearchEntry('comments', 'viewer-hex', 'Viewer name colour', 'Custom colour for viewer names.', 'color hex');
           addSearchEntry('comments', 'owner-hex', 'Uploader and pinned badge colour', 'Custom colour for uploader names and pinned badges.', 'creator owner color hex');
@@ -29171,7 +29622,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             addSearchEntry('extensions', `extension-${extension.id}`, extension.name, extension.description, extension.note);
           }
           addSearchEntry('credits', 'credits-logo', 'YouTube Master Suite credits', 'Author, version and licence.', 'about');
-          addSearchEntry('miniplayer', 'miniplayerSizeMode', 'Custom miniplayer width', sizeHelp.textContent, 'size resize automatic');
+          addSearchEntry('miniplayer', 'miniplayerWidth', 'Custom miniplayer width', sizeHelp.textContent, 'size resize automatic');
           addSearchEntry('player', 'playhead-marker-heading', 'Playback marker image', 'Choose a local image to replace the red playback dot.', 'playhead picture scrubber');
           addSearchEntry('credits', 'updates-heading', 'Check for script updates', 'Check a release source and open Tampermonkey to install an update.', 'latest version install');
           addSearchEntry('javascript', 'custom-js-heading', 'Custom JavaScript',
@@ -29236,7 +29687,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             $('restore-section-defaults').disabled = true;
             if (channelFooterHost) channelFooterHost.hidden = true;
             panelFooter.classList.remove('ytms-channels-active');
-            const matches = searchIndex.filter(entry => terms.every(term => entry.text.includes(term)));
+            const query = terms.join(' ');
+            const rank = entry => entry.titleKey === query ? 0 : terms.every(term => entry.titleKey.includes(term)) ? 1 : 2;
+            const matches = searchIndex.filter(entry => terms.every(term => entry.text.includes(term)))
+              .sort((left, right) => rank(left) - rank(right));
             const highlightPattern = new RegExp([...new Set(terms)].sort((a, b) => b.length - a.length)
               .map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'giu');
             searchStatus.textContent = matches.length === 0 ? 'No settings found' :
@@ -29248,32 +29702,50 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             }
             for (const entry of matches) {
               const result = document.createElement('button'); result.type = 'button'; result.className = 'settings-search-result';
-              result.dataset.tab = entry.tab; result.dataset.target = entry.target;
+              result.dataset.tab = entry.tab || 'settings'; result.dataset.target = entry.target;
               const title = document.createElement('span'); title.className = 'settings-search-title';
               highlightSearchText(title, entry.title, highlightPattern);
               const section = document.createElement('span'); section.className = 'settings-search-section';
-              highlightSearchText(section, $(`tab-${entry.tab}`).textContent, highlightPattern);
+              highlightSearchText(section, entry.section, highlightPattern);
               const description = document.createElement('span'); description.className = 'settings-search-description';
               highlightSearchText(description, entry.description, highlightPattern);
               result.append(title, section, description);
               const activateResult = () => {
-                selectTab(entry.tab);
+                // The Channels footer only shows filter controls. Use a regular
+                // footer for a global result, without invoking its action.
+                selectTab(entry.tab || (currentTab === 'channels' ? 'comments' : currentTab));
                 let target = entry.target === 'channel-age' ? $('channel-search') || ageRow : $(entry.target);
                 if (entry.tab === 'interface' && (entry.target.startsWith('menu') || entry.target === 'menu-order')) menuDetails.open = true;
                 if (entry.target === 'menu-order') target = menuOrderHeading;
                 if (Object.hasOwn(menuSearchActions, entry.target)) target = menuEditor.focusAction(menuSearchActions[entry.target]);
                 if (entry.target === 'credits-logo') target = heading;
                 if (entry.tab === 'extensions') target = target?.querySelector('h4') || target;
-                // Custom colour controls are conditional; do not change the user's
-                // draft just to expose one. Take them to the controlling selector.
-                if (!target || target.closest('[hidden]')) target = entry.tab === 'comments' ? $('colour-mode') : $(`tab-${entry.tab}`);
-                const controller = { snapshotFormat: 'snapshotButton', snapshotQuality: draft.snapshotButton ? 'snapshotFormat' : 'snapshotButton',
-                  lowViewThreshold: 'hideFeedLowViews', theatreHideHeader: 'fullWindowTheatre', shortsHideMetadata: 'redirectShorts',
-                  shortsHideActions: 'redirectShorts', shortsHideRelated: 'redirectShorts', shortsHideMusic: 'redirectShorts', shortsHideRemix: 'redirectShorts' };
-                if (target.disabled && controller[entry.target]) target = $(controller[entry.target]) || target;
+                // Explain how to reach a conditional setting without changing the draft.
+                let hint = '';
+                if (!target || target.closest('[hidden]') || target.disabled) {
+                  const prerequisite = {
+                    palette: ['colour-mode', 'Choose Preset palette'],
+                    'viewer-hex': ['colour-mode', 'Choose Custom'],
+                    'owner-hex': ['colour-mode', 'Choose Custom'],
+                    miniplayerWidth: ['miniplayerSizeMode', 'Choose Custom width'],
+                    snapshotFormat: ['snapshotButton', 'Turn on Show Take snapshot button'],
+                    snapshotQuality: draft.snapshotButton ? ['snapshotFormat', 'Choose JPEG']
+                      : ['snapshotButton', 'Turn on Show Take snapshot button and choose JPEG'],
+                    lowViewThreshold: ['hideFeedLowViews', 'Turn on Hide low-view videos'],
+                    theatreHideHeader: ['fullWindowTheatre', 'Turn on Full-window theatre view'],
+                  }[entry.target] || (entry.target.startsWith('shortsHide') && ['redirectShorts', 'Turn off Redirect Shorts to watch pages']);
+                  if (prerequisite) {
+                    target = $(prerequisite[0]);
+                    hint = `${prerequisite[1]} to access “${entry.title}”.`;
+                  } else target = $(`tab-${currentTab}`);
+                }
                 for (let details = target.closest('details'); details; details = details.parentElement?.closest('details')) details.open = true;
                 if (!target.matches('button, input, select, textarea, a[href], [tabindex]')) target.tabIndex = -1;
                 highlightSearchDestination(target, highlightPattern);
+                if (hint) {
+                  searchHint.textContent = hint;
+                  target.labels?.[0]?.append(searchHint);
+                }
                 target.focus({ preventScroll: true }); searchDestination.scrollIntoView({ block: 'nearest' });
               };
               searchActions.set(result, activateResult);
@@ -29468,6 +29940,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           playerTarget = target;
           const controls = target?.controls;
           if (!controls) { playerButton?.remove(); hidePlayerTooltip(); return; }
+          if (!playerButton || !controls.contains(playerButton)) {
+            for (const copy of controls.querySelectorAll('#' + PLAYER_BUTTON_ID)) copy.remove();
+          }
           if (!playerButton) {
             playerButton = document.createElement('button');
             playerButton.id = PLAYER_BUTTON_ID; playerButton.type = 'button'; playerButton.className = 'ytp-button';

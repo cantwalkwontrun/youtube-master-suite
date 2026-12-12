@@ -65,10 +65,16 @@ export function installVideoMenu(suite) {
     const actions = endpointFor(item)?.signalServiceEndpoint?.actions;
     if (!Array.isArray(actions) || actions.length !== 1) return null;
     const command = actions[0]?.addToPlaylistCommand;
-    const ids = command?.videoIds || [command?.videoId];
-    return command?.listType === 'PLAYLIST_EDIT_LIST_TYPE_QUEUE' && Array.isArray(ids) && ids.length === 1 &&
-      typeof ids[0] === 'string' && /^[\w-]{11}$/.test(ids[0]) &&
-      (command.videoId === undefined || command.videoId === ids[0]) ? ids[0] : null;
+    if (command?.listType !== 'PLAYLIST_EDIT_LIST_TYPE_QUEUE') return null;
+    const id = command.videoId ?? command.videoIds?.[0];
+    const matches = target => target && typeof target === 'object' &&
+      ('videoId' in target || 'videoIds' in target) &&
+      (!('videoId' in target) || target.videoId === id) &&
+      (!('videoIds' in target) || (Array.isArray(target.videoIds) && target.videoIds.length === 1 && target.videoIds[0] === id));
+    // A contradictory queue endpoint vetoes the whole menu, even when a
+    // second recognised queue action points to the expected video.
+    return typeof id === 'string' && /^[\w-]{11}$/.test(id) && matches(command) &&
+      (!('onCreateListCommand' in command) || matches(command.onCreateListCommand?.createPlaylistServiceEndpoint)) ? id : false;
   }
 
   function identify(item, selection) {
@@ -602,7 +608,7 @@ export function installVideoMenu(suite) {
     const items = sheet ? data?.content?.listViewModel?.listItems : data?.items;
     if (!Array.isArray(items) || !items.length) return retry('unsupported-model');
     if (items.length > 60) return diagnostic('unsupported-model');
-    const queueIds = items.map(queuedVideoId).filter(Boolean);
+    const queueIds = items.map(queuedVideoId).filter(id => id !== null);
     if (!queueIds.length && !matchesNativeMenu(items, selection)) return diagnostic('no-queue-action');
     if (queueIds.some(id => id !== selection.videoId)) return diagnostic('queue-target-mismatch');
     // Native Download is an outer action host containing its own list-item row.
@@ -736,7 +742,7 @@ export function installVideoMenu(suite) {
       const data = popup.matches('yt-sheet-view-model') ? popup.componentProps?.data?.() : controller(popup)?.data;
       const items = popup.matches('yt-sheet-view-model') ? data?.content?.listViewModel?.listItems : data?.items;
       if (!Array.isArray(items) || items.length > 60) return null;
-      const queueIds = items.map(queuedVideoId).filter(Boolean);
+      const queueIds = items.map(queuedVideoId).filter(id => id !== null);
       return queueIds.length ? queueIds.every(id => id === selection.videoId) : matchesNativeMenu(items, selection) || null;
     } catch { return null; }
   }

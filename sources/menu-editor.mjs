@@ -30,6 +30,8 @@ export function createMenuEditor(document, layouts, options) {
   const groupHelp = el('p', 'Deleting a submenu moves its contents into its parent menu.', 'section-note');
   groupFields.append(nameLabel, name, remove, groupHelp);
   const status = el('p', '', 'section-note'); status.id = 'ytms-menu-editor-status'; status.setAttribute('role', 'status'); status.hidden = true;
+  const emptyWarning = el('p', 'All customisable actions are hidden. Some video menus may open empty. Show at least one action or reset the menu layout to avoid this.', 'warning');
+  emptyWarning.id = 'ytms-menu-empty-warning'; emptyWarning.setAttribute('role', 'status'); emptyWarning.hidden = true;
   name.setAttribute('aria-describedby', status.id);
   const list = el('ol'); list.id = 'ytms-menu-order'; list.setAttribute('aria-label', 'Video context menu order');
   list.setAttribute('aria-describedby', note.id);
@@ -40,7 +42,7 @@ export function createMenuEditor(document, layouts, options) {
   if (options.getAppliedPreferences) preview.append(appliedPreview);
   preview.append(previewNote);
   const previewList = el('ul'); previewList.setAttribute('aria-label', 'Menu preview'); preview.append(previewList);
-  section.append(heading, note, toolbar, groupFields, status, list, preview);
+  section.append(heading, note, toolbar, groupFields, status, emptyWarning, list, preview);
   let current = 'root', invalid = false, showApplied = false;
   const effective = () => layouts.fromPreferences(options.getPreferences());
   const isGroup = node => !layouts.actionIds.includes(node.id);
@@ -93,6 +95,7 @@ export function createMenuEditor(document, layouts, options) {
   appliedPreview.addEventListener('click', () => { showApplied = !showApplied; drawPreview(); });
   function render(focusId, direction) {
     const layout = effective();
+    emptyWarning.hidden = layout.nodes.some(node => !isGroup(node) && node.visible);
     if (current !== 'root' && !layout.nodes.some(node => node.id === current && isGroup(node))) current = 'root';
     location.replaceChildren();
     for (const id of ['root', ...layout.nodes.filter(isGroup).map(node => node.id)]) {

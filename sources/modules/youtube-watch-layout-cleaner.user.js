@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Watch Layout Cleaner
 // @namespace    Citizen.youtube.watch-layout-cleaner
-// @version      1.127
+// @version      1.128
 // @description  Expands YouTube watch pages, keeps the right rail fixed at SponsorBlock-friendly width, preserves its visible popup, and widens metadata/comments.
 // @author       Citizen
 // @updateURL    none
@@ -1003,17 +1003,26 @@ ${buildQueueCompatibilityCss()}
       catch { return null; } // A dismissed native sheet may already be disposed.
     }
 
+    function queueTarget(command) {
+      if (command?.listType !== "PLAYLIST_EDIT_LIST_TYPE_QUEUE") return null;
+      const id = command.videoId ?? command.videoIds?.[0];
+      const matches = target => target && typeof target === 'object' &&
+        ('videoId' in target || 'videoIds' in target) &&
+        (!('videoId' in target) || target.videoId === id) &&
+        (!('videoIds' in target) || (Array.isArray(target.videoIds) && target.videoIds.length === 1 && target.videoIds[0] === id));
+      return validId(id) && matches(command) &&
+        (!('onCreateListCommand' in command) || matches(command.onCreateListCommand?.createPlaylistServiceEndpoint)) ? id : null;
+    }
+
     function queueCommand(item) {
       const data = item?.menuServiceItemRenderer || item?.listItemViewModel;
       const endpoint = data?.serviceEndpoint || data?.rendererContext?.commandContext?.onTap?.innertubeCommand;
       const actions = endpoint?.signalServiceEndpoint?.actions;
       if (!Array.isArray(actions) || actions.length !== 1) return null;
       const command = actions[0]?.addToPlaylistCommand;
-      if (command?.listType !== "PLAYLIST_EDIT_LIST_TYPE_QUEUE") return null;
-      const ids = command.videoIds || [command.videoId];
-      if (!Array.isArray(ids) || ids.length !== 1 || !validId(ids[0]) ||
-          (command.videoId !== undefined && command.videoId !== ids[0])) return null;
-      return { endpoint, command, videoId: ids[0], sourceItem: item, signature: boundedMenuSignature(command) };
+      const videoId = queueTarget(command);
+      if (!videoId) return null;
+      return { endpoint, command, videoId, sourceItem: item, signature: boundedMenuSignature(command) };
     }
 
     function singleQueueCommand(items) {
@@ -1570,31 +1579,39 @@ ${buildQueueCompatibilityCss()}
       toastTimer = setTimeout(() => { toast?.remove(); toast = null; toastTimer = 0; }, 4000);
     }
 
-    function recoverMove(operation) {
+    function ownsMove(operation, inserted) {
       const move = operation?.move;
       if (!move) return;
       try {
-        const { panel, owner, player, items, rows, rowOwners, row, nodes, expected, entries, currentIndex,
-          listId, playerListId, playerPlaylist, mini, from } = move;
+        const { panel, owner, player, items, rows, rowOwners, nodes, expected, entries, currentIndex,
+          listId, playerListId, playerPlaylist, mini } = move;
         if (!panel.isConnected || !items.isConnected || controller(panel) !== owner ||
             panel.querySelector('#items') !== items || activeVideoId() !== operation.anchor ||
             activePlayer(operation.anchor) !== player || player.closest('ytd-miniplayer') !== mini ||
             player.getPlaylistId?.() !== playerListId) return;
-        // The native player can change before its panel catches up. Restore
+        // The native player can change before its panel catches up. Proceed
         // only if both independent native bindings still describe the old order.
         const playlist = player.getPlaylist?.();
         if (Array.isArray(playerPlaylist) ? !Array.isArray(playlist) || !sameIds(playlist, playerPlaylist)
           : playerPlaylist != null || playlist !== playerPlaylist) return;
-        const queue = queueState(operation.anchor, operation);
+        const queue = queueState(operation.anchor, operation, null, true);
         if (!queue || queue.panel !== panel || queue.owner !== owner || queue.listId !== listId || queue.currentIndex !== currentIndex ||
             queue.videos.length !== entries.length || queue.videos.some((video, index) =>
               video.videoId !== entries[index].videoId || video.playlistSetVideoId !== entries[index].playlistSetVideoId)) return;
         if (queueDragActive(owner)) return;
-        if (!sameIds([...items.childNodes], expected) || rows.some((original, index) => {
+        if (!sameIds([...items.childNodes], inserted ? expected : nodes) || rows.some((original, index) => {
           const data = controller(original)?.data;
           return controller(original) !== rowOwners[index] || data?.videoId !== entries[index].videoId ||
             data?.playlistSetVideoId !== entries[index].playlistSetVideoId;
         })) return;
+        return true;
+      } catch { return false; }
+    }
+
+    function recoverMove(operation) {
+      if (!ownsMove(operation, true)) return;
+      const { items, row, nodes, from } = operation.move;
+      try {
         // Undo our one DOM move, preserving the original nodes and trailing
         // native nodes. Never write native queue data or dispatch another move.
         if (pending || operationGeneration !== operation.generation) return;
@@ -1846,15 +1863,23 @@ ${buildQueueCompatibilityCss()}
         // This is the same DOM move + controller commit used by native dragging.
         // Never change the queue model, call a private network API or reload playback.
         if (pending !== operation) return;
+        // Both method resolution and inserting a custom element can synchronously
+        // replace a queue. Validate the original and provisional orders separately.
+        const commit = queue.owner.handleDrop;
+        const ready = inserted => pending === operation && ownsMove(operation, inserted) &&
+          !player.matches('.ad-showing,.ad-interrupting') && pending === operation;
+        if (typeof commit !== 'function' || !ready(false)) {
+          if (pending === operation) finish("The queue changed. Please check the queue.");
+          return;
+        }
         items.insertBefore(row, operation.mode === 'tail' ? rows[rows.length - 1].nextSibling : rows[currentIndex].nextSibling);
-        if (pending !== operation) return;
+        if (!ready(true)) {
+          if (pending === operation) finish("The queue changed. Please check the queue.", true);
+          return;
+        }
         operation.committed = true;
         operation.entryId = entryId;
         try {
-          const commit = queue.owner.handleDrop;
-          // Native method accessors can synchronously navigate or suspend the
-          // page. A returned callable cannot revive that cancelled operation.
-          if (pending !== operation) return;
           commit.call(queue.owner, { currDragItem: row });
           if (pending === operation) scheduleMove();
         } catch {
@@ -2146,10 +2171,10 @@ ${buildQueueCompatibilityCss()}
       if (!existing) {
         const reservationPlayer = anchor && activePlayer(anchor);
         const reservationListId = restore?.listId || queue?.listId;
-        const command = { ...entry.command };
+        const command = entry.signature && JSON.parse(entry.signature);
         // Resolving a native dispatcher can recycle the source command in
         // place. Validate the materialised copy before changing our one field.
-        if (boundedMenuSignature(command) !== entry.signature) {
+        if (queueTarget(command) !== entry.videoId || boundedMenuSignature(entry.command) !== entry.signature) {
           if (operationGeneration === generation && (!anchor || pending?.generation === generation)) {
             finish("This menu changed. Reopen it and choose Play next again.");
           }
@@ -2357,6 +2382,17 @@ ${buildQueueCompatibilityCss()}
         }
         if (cached) entries.delete(cached.record);
         menuBindings.delete(popup);
+        // A recycled popup may now have inconsistent outer and creation
+        // targets. Retire only our exact action, leaving native rows intact.
+        if (!entry && cached?.data === data && cached.items === sourceItems &&
+            cached.record[marker] === true && cached.ownedSignature !== null &&
+            boundedMenuSignature(cached.record) === cached.ownedSignature &&
+            (sourceItems[cached.ownedIndex]?.menuServiceItemRenderer || sourceItems[cached.ownedIndex]?.listItemViewModel) === cached.record) {
+          const remaining = sourceItems.filter((_, index) => index !== cached.ownedIndex);
+          if (sheet) popup.data = { ...data, content: { ...data.content, listViewModel: { ...list, listItems: remaining } } };
+          else owner.set("data", { ...data, items: remaining });
+          return;
+        }
         const items = sourceItems.filter(item =>
           (item?.menuServiceItemRenderer || item?.listItemViewModel)?.[marker] !== true);
         if (items.some(item => {
@@ -2898,9 +2934,7 @@ ${buildQueueCompatibilityCss()}
       return true;
     }
     function activePlayer() {
-      const players = [...document.querySelectorAll('#movie_player')].filter(player => {
-        return visiblePlayer(player);
-      });
+      const players = queuePlayers().filter(visiblePlayer);
       if (players.length !== 1 || players[0].classList.contains('ad-showing') || players[0].classList.contains('ad-interrupting')) return null;
       return players[0];
     }
@@ -3098,6 +3132,7 @@ ${buildQueueCompatibilityCss()}
     }
     function surfaceChanged(changes) {
       if (changes.some(change => change.attributeName === 'can-reorder' ||
+          (change.type === 'childList' && change.target.matches?.('#items') && change.target.closest(panelSelector)) ||
           (change.type === 'childList' && [...change.addedNodes,...change.removedNodes].some(node =>
             node.nodeType === 1 && (node.matches(surfaces) || node.querySelector(surfaces) ||
               (change.target.closest(panelSelector) && (node.matches(structure) || node.querySelector(structure)))))))) return schedule();
@@ -3111,12 +3146,15 @@ ${buildQueueCompatibilityCss()}
     }
     const topology = new MutationObserver(surfaceChanged);
     const visibilityObserver = new MutationObserver(surfaceChanged);
+    function queuePlayers() {
+      return [...document.querySelectorAll('#movie_player')].filter(node =>
+        !node.closest('ytd-video-preview,ytd-reel-video-renderer'));
+    }
     function watchSurfaces(panels) {
       const targets = new Map();
       const previous = new Set(eligibility.keys());
       eligibility.clear();
-      const players = [...document.querySelectorAll('#movie_player')].filter(node =>
-        !node.closest('ytd-video-preview,ytd-reel-video-renderer'));
+      const players = queuePlayers();
       // Watch current paths plus stable insertion points. Never keep detached
       // nodes as anchors, and ignore siblings that cannot carry a queue/player.
       for (const node of previous) if (!players.includes(node)) sizes?.unobserve(node);

@@ -281,6 +281,8 @@ test('unrelated playback and queue-row churn does not rescan queue headers', asy
     try {
       for (let n = 0; n < 30; n++) {
         document.querySelector('#row-a').textContent = String(n);
+        document.querySelector('.header.ytd-playlist-panel-renderer').append(String(n));
+        document.body.append(document.createElement('aside'));
         fixture.video.setAttribute('data-fixture-frame', String(n));
         await new Promise(requestAnimationFrame);
       }

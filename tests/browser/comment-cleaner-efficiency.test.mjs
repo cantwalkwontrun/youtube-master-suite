@@ -165,8 +165,9 @@ async function styling(page, expression = "document.querySelector('ytd-comments'
   }, expression);
 }
 
-test("confirmed stale comments show a stable notice and recover on fresh provenance", { timeout: 15000 }, async t => {
+for (const hideAllComments of [false,true]) test("confirmed stale comments respect Hide all comments " + hideAllComments, { timeout: 15000 }, async t => {
   const page = await open(t);
+  await page.evaluate(hideAllComments => { window.suite = { settings: { initial: { hideAllComments } } }; }, hideAllComments);
   await page.evaluate(() => {
     const flexy = document.querySelector("ytd-watch-flexy");
     flexy.style.display = "block";
@@ -191,6 +192,11 @@ test("confirmed stale comments show a stable notice and recover on fresh provena
     window.dispatchEvent(new Event("yt-navigate-finish"));
   });
   const notice = page.locator('[data-iow-stale-notice="1"]');
+  if (hideAllComments) {
+    await page.waitForTimeout(480);
+    assert.equal(await notice.count(), 0);
+    return;
+  }
   await notice.waitFor({ state: "visible" });
   assert.equal(await page.locator("ytd-comments").evaluate(node => getComputedStyle(node).visibility), "hidden");
   assert.match(await notice.innerText(), /restarts video/i);

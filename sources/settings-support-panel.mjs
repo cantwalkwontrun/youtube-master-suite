@@ -114,30 +114,54 @@ export function createSettingsSupportPanel(document, suite, hooks) {
     const buttons = node('div', '', { class: 'support-actions' }); buttons.append(restore, cancel);
     preview.append(acknowledgement, buttons);
     const changed = settingChanges.length || filters.added || filters.changed || filters.removed || orderChanged;
+    let retry = !changed && suite.hasPendingRestore?.();
     const update = () => {
       const dirty = hooks.hasDraft();
-      restore.disabled = !check.checked || !changed || dirty;
+      restore.disabled = restoring || !check.checked || (!changed && !retry) || dirty;
+      if (retry) {
+        restore.textContent = 'Retry confirmation';
+        acknowledgement.lastChild.textContent = 'Check the restored data and confirm it without replacing any settings.';
+        cancel.textContent = 'Close preview';
+      }
       if (dirty) setBackupStatus('Save or discard your settings edits before restoring a backup.', true);
+      else if (retry) setBackupStatus('Data written but unconfirmed. Retry confirmation to check the saved settings and channel filters.', true);
       else if (!changed) setBackupStatus('This backup already matches your saved settings and channel filters.');
       else setBackupStatus('Preview only. Nothing has been changed. Restoring will not reload or interrupt playback.');
     };
     updatePreview = update;
     check.addEventListener('change', update);
-    cancel.addEventListener('click', () => { clearPreview(); setBackupStatus('Restore cancelled. Nothing has been changed.'); });
+    cancel.addEventListener('click', () => {
+      if (restoring) return;
+      clearPreview();
+      setBackupStatus(retry ? 'Confirmation pending. Choose the same backup to retry.' : 'Restore cancelled. Nothing has been changed.');
+    });
     restore.addEventListener('click', async event => {
       if (!event.isTrusted || !isActive() || restoring) return;
       if (hooks.hasDraft()) { update(); return; }
       if (!check.checked || restore.disabled || !token) return;
       const confirmed = token;
-      restore.disabled = true;
-      const write = () => isActive() && token === confirmed && check.checked && !hooks.hasDraft()
-        ? suite.backup.restore(confirmed) : { ok: false, error: 'The restore preview changed. Review it and try again.' };
+      restore.disabled = fileInput.disabled = cancel.disabled = true;
+      let applied = false;
+      const write = () => {
+        if (!isActive() || token !== confirmed || !check.checked || hooks.hasDraft()) {
+          return { ok: false, error: 'The restore preview changed. Review it and try again.' };
+        }
+        const result = retry ? suite.backup.confirmRestore(confirmed) : suite.backup.restore(confirmed);
+        applied = result.ok;
+        return result;
+      };
       let restored;
       restoring = true;
       try { restored = suite.writeSettings ? await suite.writeSettings(write, suite.writeChannelFilters) : write(); }
       catch { restored = { ok: false, error: 'The backup could not be restored. Review your saved settings before retrying.' }; }
-      finally { restoring = false; }
+      finally { restoring = fileInput.disabled = cancel.disabled = false; }
       if (token !== confirmed) return;
+      if (restored.unconfirmed && (applied || retry)) {
+        retry = true;
+        update();
+        hooks.onUnconfirmed?.();
+        return;
+      }
       clearPreview();
       if (!restored.ok) { setBackupStatus(restored.error, true); return; }
       hooks.onRestored(restored);

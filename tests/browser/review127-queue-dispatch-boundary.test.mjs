@@ -56,6 +56,10 @@ async function open(t, suite, hasAnchor = true) {
     dropdown.close = () => { popup.style.display = 'none'; }; dropdown.refit = () => {};
     const resolve = endpoint => {
       const command = endpoint.signalServiceEndpoint.actions[0].addToPlaylistCommand;
+      if (f.recycleDuringDispatch) {
+        f.command.videoIds[0] = E;
+        f.command.onCreateListCommand.createPlaylistServiceEndpoint.videoIds[0] = E;
+      }
       f.adds.push(command.videoId); f.commands.push(structuredClone(command)); f.ids.push(command.videoId); f.render(); return true;
     };
     const popupOwner = popup.polymerController = { set(path, data) {
@@ -75,6 +79,7 @@ async function open(t, suite, hasAnchor = true) {
       const command = { videoId: D, videoIds: [D], listType: 'PLAYLIST_EDIT_LIST_TYPE_QUEUE', openMiniplayer: true,
         onCreateListCommand: { createPlaylistServiceEndpoint: { params: 'synthetic-create', videoIds: [D] } } };
       f.command = command;
+      if (f.foreignCreate) command.onCreateListCommand.createPlaylistServiceEndpoint.videoIds = [E];
       Object.defineProperty(command, 'params', { enumerable: true, get() {
         if (interruption && f.armed && !f.interrupted) { f.interrupted = true; dispatchEvent(new Event(interruption)); }
         return 'synthetic';
@@ -149,3 +154,30 @@ for (const suite of [false, true]) for (const hasAnchor of [false, true])
     assert.deepEqual(await page.evaluate(() => dispatchBoundaryFixture.moves), hasAnchor ? [D] : []);
     assert.deepEqual(await page.evaluate(() => dispatchBoundaryFixture.ids), hasAnchor ? [A, D, B, C] : [A, B, C, D]);
   });
+
+for (const suite of [false,true]) test('inconsistent create-list targets cannot offer Play next, suite '+suite, async t => {
+  const page = await open(t, suite, false);
+  await page.evaluate(async () => {
+    dispatchBoundaryFixture.foreignCreate=true;
+    dispatchBoundaryFixture.open(null);
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  await page.getByText('Add to queue',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('menuitem',{name:'Play next in queue',exact:true}).count(),0);
+  assert.deepEqual(await page.evaluate(()=>dispatchBoundaryFixture.adds),[]);
+});
+
+test('native queue creation owns both ID arrays across source recycling', async t => {
+  const page = await open(t, true, false);
+  await page.evaluate(() => {
+    dispatchBoundaryFixture.recycleDuringDispatch = true;
+    dispatchBoundaryFixture.open(null);
+  });
+  await page.getByRole('menuitem', { name: 'Play next in queue', exact: true }).click();
+  const [original, dispatched] = await page.evaluate(() =>
+    [dispatchBoundaryFixture.command.videoIds, dispatchBoundaryFixture.commands[0]]);
+  assert.deepEqual(original, [E]);
+  assert.deepEqual(dispatched.videoIds, [D]);
+  assert.deepEqual(dispatched.onCreateListCommand.createPlaylistServiceEndpoint.videoIds, [D]);
+});
