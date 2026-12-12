@@ -4,7 +4,7 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
   const forms = 'ytd-dismissal-follow-up-renderer,ytd-checkbox-survey-renderer';
   const items = 'yt-lockup-view-model,ytd-rich-item-renderer,ytd-video-renderer,ytd-compact-video-renderer,ytd-grid-video-renderer';
   const fallbackText = 'Got it. We’ll tune your recommendations.';
-  const shown = new Map();
+  const shown = new Map(), pending = new Set();
   let latest = new WeakMap(), dialogs = new WeakMap(), opener = null;
 
   function model(element) {
@@ -21,6 +21,8 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
     if (!actions?.contains(button) || !label) return null;
     let row = button;
     while (row.parentElement !== actions) row = row.parentElement;
+    if ([...row.querySelectorAll('button,[role="button"],a[href]')].some(control =>
+      control !== button && !control.contains(button) && !button.contains(control))) return null;
     const walker = document.createTreeWalker(label, window.NodeFilter.SHOW_TEXT);
     let text;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -39,11 +41,15 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
       [button.getAttribute('aria-label'), button.textContent].some(value => value?.trim().toLowerCase() === 'tell us why');
     const owner = card.closest(items);
     return text && { card, parent: card.parentElement, binding, owner, ownerModel: model(owner),
-      actions, label, text, original: text.data, row, button, isReason };
+      actions, label, text, original: text.data, row, button, isReason, command,
+      name: button.getAttribute('aria-label'), caption: button.textContent };
   }
 
   function sameCard(s) {
-    return s.card.isConnected && s.card.parentElement === s.parent && model(s.card) === s.binding &&
+    const current = s.card.isConnected && cardSource(s.card, s.button);
+    return current && current.command === s.command && current.isReason === s.isReason &&
+      current.name === s.name && current.caption === s.caption &&
+      s.card.parentElement === s.parent && model(s.card) === s.binding &&
       s.card.closest(items) === s.owner && model(s.owner) === s.ownerModel && s.label.parentElement === s.card &&
       s.label.contains(s.text) && s.actions.parentElement === s.card && s.row.parentElement === s.actions && s.row.contains(s.button);
   }
@@ -54,6 +60,7 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
     const button = event.target?.closest?.('button,[role="button"]');
     const card = button?.closest(cards);
     if (!card) return;
+    latest.get(card)?.cancel?.();
     latest.delete(card); // Undo or another opening supersedes this card's pending reply.
     for (const [host, restore] of shown) if (!host.isConnected) restore();
     opener = cardSource(card, button);
@@ -62,6 +69,7 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
 
   function opened(event) {
     if (!event.target?.matches?.(forms)) return;
+    if (opener && sameCard(opener)) track(opener);
     dialogs.set(event.target, { opener });
     opener = null;
   }
@@ -101,32 +109,56 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
     dialogs.set(form, state);
   }
 
+  let presentationId = 0;
   function show(s, confirmationText) {
     if (latest.get(s.card) !== s || !sameCard(s) || s.text.data !== s.original || shown.has(s.card)) return;
-    const display = s.row.style.getPropertyValue('display'), priority = s.row.style.getPropertyPriority('display');
-    const addLive = !s.label.hasAttribute('aria-live');
+    // A normal clone retains the original light DOM text. Only the live
+    // wrapper has the non-clonable shadow root with the acknowledgement.
+    const message = document.createElement('span');
+    const live = message.attachShadow({ mode:'open' });
+    const status = document.createElement('span');
+    status.setAttribute('role','status');
+    live.append(status);
     const hadFocus = s.row.contains(document.activeElement);
-    if (addLive) s.label.setAttribute('aria-live', 'polite');
-    s.text.data = confirmationText;
-    s.row.style.setProperty('display', 'none', 'important');
+    const token = String(++presentationId);
+    const rowKey = 'data-ytms-feedback-reason';
+    const rule = document.createElement('style');
+    rule.textContent = '[' + rowKey + '="' + token + '"] { display:none !important; }';
+    (document.head || document.documentElement).append(rule);
+    s.text.replaceWith(message);
+    message.append(s.text);
+    status.textContent = confirmationText;
+    s.row.setAttribute(rowKey, token);
 
-    // YouTube can restamp either the message or the action in a recycled card.
-    // Observe only this acknowledged card. Native replacements keep their own text.
-    const observer = new MutationObserver(() => {
-      if (!sameCard(s) || s.text.data !== confirmationText) restore();
+    // Watch the card's own content and the direct children of its ancestors.
+    // Moving a whole card or removing its feed does not mutate the card itself.
+    const ancestors = new Set();
+    const observer = new MutationObserver(records => {
+      // The native item can move as a unit and keep the same immediate
+      // parent. Retire its confirmation before a new feed can recycle it.
+      if (records.some(record => [...record.removedNodes].some(node => node === s.card || ancestors.has(node)))) {
+        restore();
+        return;
+      }
+      if (records.some(record => record.target === s.card || s.card.contains(record.target)) &&
+          (!sameCard(s) || s.text.parentNode !== message || s.text.data !== s.original)) restore();
     });
     function restore() {
       observer.disconnect();
       shown.delete(s.card);
-      if (s.label.contains(s.text) && s.text.data === confirmationText) s.text.data = s.original;
-      if (s.row.style.getPropertyValue('display') === 'none' && s.row.style.getPropertyPriority('display') === 'important') {
-        if (display) s.row.style.setProperty('display', display, priority);
-        else s.row.style.removeProperty('display');
-      }
-      if (addLive && s.label.getAttribute('aria-live') === 'polite') s.label.removeAttribute('aria-live');
+      rule.remove();
+      if (s.row.getAttribute(rowKey) === token) s.row.removeAttribute(rowKey);
+      if (message.parentNode && message.contains(s.text)) message.replaceWith(...message.childNodes);
     }
     shown.set(s.card, restore);
-    observer.observe(s.card, { childList: true, characterData: true, subtree: true });
+    const targets = new Map([[s.card, { childList: true, characterData: true, subtree: true,
+      attributes: true, attributeFilter: ['aria-label', 'role', 'href'] }]]);
+    for (let node = s.card.parentElement; node; node = node.parentElement) {
+      ancestors.add(node);
+      targets.set(node, { childList: true });
+    }
+    if (observer.replaceRegistrations) observer.replaceRegistrations(targets);
+    else for (const [target, options] of targets) observer.observe(target, options);
     if (hadFocus) {
       const remaining = [...s.actions.querySelectorAll('button:not(:disabled)')].find(button =>
         !s.row.contains(button) && button.getClientRects().length);
@@ -138,7 +170,7 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
     const form = event.detail?.popupRenderer || event.target;
     const state = dialogs.get(form);
     dialogs.delete(form);
-    if (!state?.receipt || event.detail?.canceled) return;
+    if (!state?.receipt || event.detail?.canceled) { state?.opener?.cancel?.(); return; }
     const origin = event.detail?.context?.openingElement;
     if (origin != null && !(origin instanceof window.Element)) return;
     const card = origin?.closest?.(cards);
@@ -146,13 +178,46 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
     if (!s || (origin && !s.row.contains(origin) && !origin.contains(s.row))) return;
     // A generic survey or a popup opened by a container cannot identify its button on its own.
     if (!s.isReason && !(form.localName === 'ytd-dismissal-follow-up-renderer' && origin && s.row.contains(origin))) return;
-    void state.receipt.then(text => { if (text) show(s, text); });
+    if (!sameCard(s) || latest.get(s.card) !== s) return;
+    if (!s.cancel) track(s);
+    void state.receipt.then(text => {
+      if (!pending.has(s.cancel)) return;
+      s.cancel(true);
+      if (text) show(s, text);
+    }, () => s.cancel());
+  }
+
+  function track(s) {
+    // A native card can be recycled while its request is still in flight,
+    // including a detach and reinsertion under the same parent.
+    const path = new Set();
+    const observer = new MutationObserver(records => {
+      if (records.some(record => [...record.removedNodes].some(node => path.has(node))) || !sameCard(s)) cancel();
+    });
+    function cancel(completed = false) {
+      window.clearTimeout(timeout);
+      observer.disconnect();
+      pending.delete(cancel);
+      if (!completed && latest.get(s.card) === s) latest.delete(s.card);
+    }
+    const timeout = window.setTimeout(cancel, 120000);
+    s.cancel = cancel;
+    pending.add(cancel);
+    const targets = new Map([[s.card, { childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ['aria-label', 'role', 'href'] }]]);
+    for (let node = s.card; node; node = node.parentElement) {
+      path.add(node);
+      if (node.parentElement) targets.set(node.parentElement, { childList: true });
+    }
+    if (observer.replaceRegistrations) observer.replaceRegistrations(targets);
+    else for (const [target, options] of targets) observer.observe(target, options);
   }
 
   function reset() {
     opener = null;
     dialogs = new WeakMap();
     latest = new WeakMap();
+    for (const cancel of pending) cancel();
     for (const restore of shown.values()) restore();
   }
   const listeners = [['click', clicked], ['yt-popup-opened', opened], ['yt-service-request-sent', sent],

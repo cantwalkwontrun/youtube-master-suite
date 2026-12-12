@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Scroll Miniplayer
 // @namespace    Citizen.youtube.scroll-miniplayer
-// @version      5.44
+// @version      5.47
 // @description  Floats the active YouTube player with compact queue context, YouTube-style controls, and synchronised corner selection across open windows.
 // @author       Citizen
 // @updateURL    none
@@ -88,6 +88,11 @@
   const VIDEO_SELECTOR = "video";
   const MASTHEAD_SELECTOR = "ytd-masthead";
   const NATIVE_MINIPLAYER_SELECTOR = "ytd-miniplayer";
+  const PLAYER_LAYOUT_SELECTOR = [
+    WATCH_ROOT_SELECTOR, TRIGGER_ANCHOR_SELECTOR, ...PLAYER_VIEWPORT_ANCHOR_SELECTORS,
+    MOVIE_PLAYER_SELECTOR, HTML5_PLAYER_SELECTOR, NATIVE_MINIPLAYER_SELECTOR,
+    `#${PLACEHOLDER_ID}`, "video.html5-main-video",
+  ].join(",");
   const QUEUE_PANEL_SELECTOR = [
     "ytd-playlist-panel-renderer",
     "yt-playlist-panel-renderer",
@@ -138,6 +143,8 @@
   const PLAYER_ORPHAN_FINALISE_GRACE_MS = 20000;
 
   let scrollSyncFrame = 0;
+  let playerResizeFrame = 0;
+  let notifyingResize = false;
   let routeSyncFrame = 0;
   let queueInfoSyncFrame = 0;
   let fadeOutTimer = 0;
@@ -264,17 +271,15 @@
     );
   }
 
-  function getTriggerAnchor() {
-    const watchRoot = getWatchRoot();
+  function getTriggerAnchor(watchRoot) {
     if (!watchRoot) return null;
 
     return watchRoot.querySelector(TRIGGER_ANCHOR_SELECTOR);
   }
 
-  function getPlayerViewportAnchor() {
+  function getPlayerViewportAnchor(watchRoot) {
     if (playerPlaceholder && document.documentElement.contains(playerPlaceholder)) return playerPlaceholder;
 
-    const watchRoot = getWatchRoot();
     if (!watchRoot) return null;
 
     return queryFirst(PLAYER_VIEWPORT_ANCHOR_SELECTORS, watchRoot);
@@ -287,10 +292,7 @@
     return rect.width > 240 && rect.height > 40;
   }
 
-  function getFilledColumnBox() {
-    const watchRoot = getWatchRoot();
-    if (!watchRoot) return null;
-
+  function getFilledColumnBox(watchRoot) {
     const directBox = Array.from(watchRoot.children)
       .find((el) => el.classList && el.classList.contains(DIRECT_BOX_CLASS));
     if (isUsableBox(directBox)) return directBox;
@@ -302,12 +304,11 @@
       .find(isUsableBox) || null;
   }
 
-  function getRemainingColumnBox() {
-    const watchRoot = getWatchRoot();
+  function getRemainingColumnBox(watchRoot = getWatchRoot()) {
     if (!watchRoot) return null;
 
     const columns = watchRoot.querySelector(COLUMNS_SELECTOR);
-    const filledBox = getFilledColumnBox();
+    const filledBox = getFilledColumnBox(watchRoot);
     if (!columns || !filledBox) return null;
 
     const columnsRect = columns.getBoundingClientRect();
@@ -324,8 +325,7 @@
     };
   }
 
-  function getWatchHostPlayer(excludedPlayer = null) {
-    const watchRoot = getWatchRoot();
+  function getWatchHostPlayer(excludedPlayer = null, watchRoot = getWatchRoot()) {
     if (!watchRoot?.isConnected) return null;
 
     const candidates = [
@@ -346,8 +346,8 @@
     return uniqueCandidates[0] || null;
   }
 
-  function getPlayer() {
-    const hostedPlayer = getWatchHostPlayer();
+  function getPlayer(watchRoot = getWatchRoot()) {
+    const hostedPlayer = getWatchHostPlayer(null, watchRoot);
 
     return (
       hostedPlayer ||
@@ -461,10 +461,7 @@
     return Math.min(max, Math.max(min, value));
   }
 
-  function isFullscreen() {
-    const watchRoot = getWatchRoot();
-    const player = getPlayer();
-
+  function isFullscreen(watchRoot, player) {
     return Boolean(
       document.fullscreenElement ||
       (watchRoot && watchRoot.hasAttribute("fullscreen")) ||
@@ -499,15 +496,14 @@
     );
   }
 
-  function canFloatPlayer() {
-    if (!CONFIG.enabled || !isEligiblePath() || isFullscreen() || isNativeMiniplayerVisible()) return false;
+  function canFloatPlayer(watchRoot = getWatchRoot(), player = getPlayer(watchRoot)) {
+    if (!CONFIG.enabled || !isEligiblePath() || isFullscreen(watchRoot, player) || isNativeMiniplayerVisible()) return false;
     // Connected retained roots remain available to restoration bookkeeping,
     // but cannot donate their hidden player to the visible document body.
     const floatingOwner = floatedPlayer && (playerPlaceholder?.closest(WATCH_ROOT_SELECTOR) ||
       restoreParent?.closest?.(WATCH_ROOT_SELECTOR));
-    if (!isRenderedWatchRoot(floatedPlayer ? floatingOwner : getWatchRoot())) return false;
+    if (!isRenderedWatchRoot(floatedPlayer ? floatingOwner : watchRoot)) return false;
 
-    const player = getPlayer();
     // The native host can be hidden independently of its watch root. Inspect
     // its ancestry without requiring a box: floating may leave an empty host.
     const origin = floatedPlayer ? (playerPlaceholder?.parentElement || restoreParent) : player?.parentElement;
@@ -785,16 +781,17 @@
     return true;
   }
 
-  function setBodyBoxVars() {
+  function setBodyBoxVars(watchRoot) {
     const body = document.body;
     if (!body) return;
 
     const remainingColumnBox = currentCorner.endsWith("right")
-      ? getRemainingColumnBox()
+      ? getRemainingColumnBox(watchRoot)
       : null;
     const availableWidth = Math.max(160, innerWidth - CONFIG.edgeOffsetPx * 2);
+    const mastheadHeight = getMastheadHeight();
     const availableHeight = Math.max(CONFIG.sizeMode === "fixed" ? 1 : 90,
-      innerHeight - getMastheadHeight() - CONFIG.mastheadGapPx - CONFIG.edgeOffsetPx);
+      innerHeight - mastheadHeight - CONFIG.mastheadGapPx - CONFIG.edgeOffsetPx);
     const isPortraitViewport = innerHeight > innerWidth;
     let width;
 
@@ -821,7 +818,7 @@
       width = Math.round(height * CONFIG.aspectRatio);
     }
 
-    const top = getMastheadHeight() + CONFIG.mastheadGapPx;
+    const top = mastheadHeight + CONFIG.mastheadGapPx;
     const bottom = CONFIG.edgeOffsetPx;
     const edge = CONFIG.edgeOffsetPx;
     const vertical = currentCorner.startsWith("bottom") ? "bottom" : "top";
@@ -1687,11 +1684,46 @@
     queueInfoSyncFrame = requestAnimationFrame(syncCompactQueueInfo);
   }
 
-  function dispatchResize() {
-    window.dispatchEvent(new Event("resize"));
+  function playerFitsAfterResize(player) {
+    const bounds = player.getBoundingClientRect();
+    const media = player.querySelector("video.html5-main-video")?.getBoundingClientRect();
+    const controls = player.querySelector(".ytp-chrome-bottom")?.getBoundingClientRect();
+    const progress = player.querySelector(".ytp-progress-bar")?.getBoundingClientRect();
+    if (!(bounds.width > 0 && bounds.height > 0 && media?.width > 0 && media.height > 0 &&
+          controls?.width > bounds.width / 2 && controls.height > 0 && progress?.width > 0 && progress.height > 0)) return false;
+
+    // YouTube may letterbox the video. Both the media and the seek bar must fit
+    // the new player before we can skip notifying every window resize listener.
+    const inset = controls.left - bounds.left;
+    return media.left >= bounds.left - 2 && media.right <= bounds.right + 2 &&
+      media.top >= bounds.top - 2 && media.bottom <= bounds.bottom + 2 &&
+      (Math.abs(media.width - bounds.width) <= 2 || Math.abs(media.height - bounds.height) <= 2) &&
+      controls.top >= bounds.top - 2 && controls.bottom <= bounds.bottom + 2 &&
+      progress.top >= bounds.top - 2 && progress.bottom <= bounds.bottom + 2 &&
+      inset >= -2 && Math.abs(inset - (bounds.right - controls.right)) <= 2 &&
+      Math.abs(progress.left - controls.left) <= 2 && Math.abs(progress.right - controls.right) <= 2;
   }
 
-  function setActive(active) {
+  function dispatchResize(player) {
+    if (playerResizeFrame) cancelAnimationFrame(playerResizeFrame);
+    playerResizeFrame = 0;
+    if (player?.isConnected) {
+      playerResizeFrame = requestAnimationFrame(() => {
+        playerResizeFrame = 0;
+        if (player.isConnected && !playerFitsAfterResize(player)) dispatchResize();
+      });
+      return;
+    }
+    if (notifyingResize) return;
+    notifyingResize = true;
+    try {
+      window.dispatchEvent(new Event("resize"));
+    } finally {
+      notifyingResize = false;
+    }
+  }
+
+  function setActive(active, player, watchRoot) {
     const body = document.body;
     if (!body) return;
     if (!active) stopFloatedWatchObservation();
@@ -1705,21 +1737,19 @@
     }
 
     if (active) {
-      if (!canFloatPlayer()) return;
-
       clearTimeout(fadeOutTimer);
       ensureStyles();
-      if (!movePlayerToTopLevel(getPlayer())) return;
+      if (!movePlayerToTopLevel(player)) return;
       ensureCloseButton();
       ensureCornerButton();
-      setBodyBoxVars();
+      setBodyBoxVars(watchRoot);
       body.classList.remove(EXITING_CLASS);
       body.classList.add(ACTIVE_CLASS);
       syncFloatedWatchObservation();
       scheduleCompactQueueInfoSync();
 
       if (!wasActive) {
-        dispatchResize();
+        dispatchResize(player);
       }
       return;
     }
@@ -1728,6 +1758,7 @@
     body.classList.remove(ACTIVE_CLASS);
 
     if (wasActive) {
+      const restoringPlayer = floatedPlayer;
       if (CONFIG.exitTransitionMs <= 0) {
         body.classList.remove(EXITING_CLASS);
         clearBodyBoxVars();
@@ -1735,7 +1766,7 @@
         removeCornerButton();
         removeCompactQueueInfo();
         restorePlayer();
-        dispatchResize();
+        dispatchResize(restoringPlayer);
         return;
       }
 
@@ -1747,7 +1778,7 @@
         removeCornerButton();
         removeCompactQueueInfo();
         restorePlayer();
-        dispatchResize();
+        dispatchResize(restoringPlayer);
       }, CONFIG.exitTransitionMs);
       dispatchResize();
       return;
@@ -1780,16 +1811,14 @@
     }
   }
 
-  function shouldFloatFromScroll() {
-    if (navigationInProgress || !isEligiblePath() || isFullscreen()) return false;
-
-    const anchor = getTriggerAnchor();
+  function shouldFloatFromScroll(watchRoot) {
+    const anchor = getTriggerAnchor(watchRoot);
     if (!anchor) return false;
 
     const triggerLine = getMastheadHeight() + CONFIG.triggerOffsetPx;
     if (anchor.getBoundingClientRect().top > triggerLine) return false;
 
-    const playerAnchor = getPlayerViewportAnchor();
+    const playerAnchor = getPlayerViewportAnchor(watchRoot);
     if (!playerAnchor) return false;
 
     const playerRect = playerAnchor.getBoundingClientRect();
@@ -1803,14 +1832,16 @@
   function syncScrollState() {
     scrollSyncFrame = 0;
 
-    if (!shouldFloatFromScroll() || !canFloatPlayer()) {
+    const watchRoot = CONFIG.enabled && !navigationInProgress && isEligiblePath() ? getWatchRoot() : null;
+    const player = watchRoot && shouldFloatFromScroll(watchRoot) ? getPlayer(watchRoot) : null;
+    if (!player || !canFloatPlayer(watchRoot, player)) {
       suppressedUntilVisible = false;
       setActive(false);
       return;
     }
 
     if (!suppressedUntilVisible) {
-      setActive(true);
+      setActive(true, player, watchRoot);
     }
   }
 
@@ -1856,6 +1887,8 @@
   }
 
   function cancelScheduledAnimationFrames() {
+    if (playerResizeFrame) cancelAnimationFrame(playerResizeFrame);
+    playerResizeFrame = 0;
     if (scrollSyncFrame) cancelAnimationFrame(scrollSyncFrame);
     if (routeSyncFrame) cancelAnimationFrame(routeSyncFrame);
     if (queueInfoSyncFrame) cancelAnimationFrame(queueInfoSyncFrame);
@@ -1869,37 +1902,25 @@
     return node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
   }
 
-  function nodeContainsQueuePanel(node) {
-    const element = getMutationElement(node);
-    return Boolean(
-      element &&
-      (
-        element.matches(QUEUE_PANEL_SELECTOR) ||
-        element.querySelector?.(QUEUE_PANEL_SELECTOR)
-      )
-    );
+  function changedSubtreeMatches(mutation, selector) {
+    for (const nodes of [mutation.addedNodes, mutation.removedNodes]) {
+      for (const node of nodes) {
+        if (node.nodeType === Node.ELEMENT_NODE &&
+            (node.matches(selector) || (node.firstElementChild && node.querySelector(selector)))) return true;
+      }
+    }
+    return false;
   }
 
   function mutationChangesQueuePanelTopology(mutation) {
-    return [...mutation.addedNodes, ...mutation.removedNodes]
-      .some(nodeContainsQueuePanel);
+    return changedSubtreeMatches(mutation, QUEUE_PANEL_SELECTOR);
   }
 
   function mutationTouchesQueueContent(mutation) {
     const target = getMutationElement(mutation.target);
     if (target?.closest(QUEUE_PANEL_SELECTOR)) return true;
 
-    return [...mutation.addedNodes, ...mutation.removedNodes]
-      .some((node) => {
-        const element = getMutationElement(node);
-        return Boolean(
-          element &&
-          (
-            element.matches(QUEUE_ITEM_SELECTOR) ||
-            element.querySelector?.(QUEUE_ITEM_SELECTOR)
-          )
-        );
-      });
+    return changedSubtreeMatches(mutation, QUEUE_ITEM_SELECTOR);
   }
 
   function isQueuePanelStateMutation(panel, mutation) {
@@ -2047,10 +2068,12 @@
     // Ignore only internal edits to the two body-mounted Suite dialogues.
     // Real player detach/adoption, dialogue mounting and mixed batches still reconcile.
     if (mutations.length && mutations.every(isSuiteDialogContentMutation)) return;
-    if (reconcileTrackedPlayer()) {
-      scheduleRouteSync();
+    const playerLayoutChanged = mutations.some(mutation => changedSubtreeMatches(mutation, PLAYER_LAYOUT_SELECTOR));
+    if (playerLayoutChanged) {
+      reconcileTrackedPlayer();
+      if (floatedPlayer) syncFloatedWatchObservation();
+      if (!navigationInProgress && isEligiblePath()) scheduleRouteSync();
     }
-    if (floatedPlayer) syncFloatedWatchObservation();
     if (navigationInProgress || !isEligiblePath()) return;
 
     const queuePanelTopologyChanged = mutations.some(
@@ -2065,15 +2088,6 @@
       mutations.some(mutationTouchesQueueContent);
     if (queueContentChanged) {
       if (isBodyActive()) scheduleCompactQueueInfoSync();
-    }
-
-    if (getTriggerAnchor()) return;
-
-    for (const mutation of mutations) {
-      if (mutation.addedNodes.length) {
-        scheduleRouteSync();
-        break;
-      }
     }
   });
 
@@ -2097,6 +2111,7 @@
   }
 
   window.addEventListener("resize", () => {
+    if (notifyingResize) return;
     if (isBodyActive()) {
       setBodyBoxVars();
     }

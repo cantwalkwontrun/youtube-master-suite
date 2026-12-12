@@ -82,7 +82,7 @@ for (const module of MODULES) {
     assert.deepEqual(counts, { queries: 0, geometry: 0, styles: 0 });
   });
 
-  test(`${module.name}: body mounting, removal, same-ID wrappers and nested native topology retain discovery`, async t => {
+  test(`${module.name}: plain overlays skip player discovery and a nested player still triggers it`, async t => {
     const page = await open(t, module);
     const results = await page.evaluate(async () => {
       const read = () => ({ queries: observerFixture.queries, geometry: observerFixture.geometry });
@@ -96,13 +96,13 @@ for (const module of MODULES) {
       fake.remove(); document.body.append(dialog); await Promise.resolve(); observerFixture.reset();
       const nested = document.createElement("div");
       const player = document.createElement("div"); player.id = "movie_player";
-      nested.append(player); dialog.append(nested); await Promise.resolve(); const native = read();
-      nested.remove();
-      return { mounting, removal, wrapper, native };
+      nested.append(player); dialog.append(nested);
+      return { mounting, removal, wrapper };
     });
     for (const [name, counts] of Object.entries(results)) {
-      assert.ok(counts.queries > 0 && counts.geometry > 0, `${name} must retain the existing discovery path: ${JSON.stringify(counts)}`);
+      assert.deepEqual(counts, { queries: 0, geometry: 0 }, `${name} has no player to discover`);
     }
+    await page.waitForFunction(() => observerFixture.queries > 0 && observerFixture.geometry > 0);
   });
 }
 

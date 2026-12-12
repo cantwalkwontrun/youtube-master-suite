@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    Citizen.youtube.feed-ui-cleaner
-// @version      2.44
+// @version      2.45
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       Citizen
 // @updateURL    none
@@ -910,6 +910,7 @@
     const profile = getFilterProfile();
     let toggleDirty = false;
     for (const mutation of mutations) {
+      if (typeof suite !== 'undefined' && suite.isUnrelatedFeedDecorationMutation?.(mutation)) continue;
       if (mutation.type === 'attributes' && mutation.attributeName?.startsWith('data-ytms-discovery-')) {
         toggleDirty = true;
         continue; // Summary only: do not feed an owned filter result back into card filtering.

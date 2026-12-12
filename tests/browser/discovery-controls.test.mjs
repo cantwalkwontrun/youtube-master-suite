@@ -688,3 +688,127 @@ test('moved decorations retain their new card owner and release on leaving the f
   await page.evaluate(()=>{history.pushState({},'','/watch?v=aaaaaaaaaaa');window.dispatchEvent(new Event('yt-navigate-finish'));});await settle(page);
   assert.equal(await page.locator('[data-ytms-discovery-badge-hidden],[data-ytms-discovery-view-line]').count(),0);
 });
+
+for (const nested of [false, true]) test(`hidden badge wrappers invalidate filter evidence and film cache (nested ${nested})`, async t => {
+  const page = await open(t, { hideFeedAiContent: true, hideFeedDubbed: true, filmVisibility: 'none' });
+  await page.evaluate(nested => {
+    for (const [id, badge] of [['ai', 'AI'], ['dub', 'Auto-dubbed'], ['film', 'Buy or rent']]) {
+      const card = addCard(id, { badge });
+      const label = card.querySelector('.yt-badge-shape__text');
+      const wrapper = document.createElement('span');
+      wrapper.className = 'evidence'; wrapper.hidden = true;
+      label.replaceWith(wrapper); wrapper.append(label);
+      if (nested) {
+        const outer = document.createElement('ytd-badge-supported-renderer');
+        wrapper.replaceWith(outer); outer.append(wrapper);
+      }
+    }
+  }, nested);
+  for (const visible of [false, true, false]) {
+    await page.evaluate(show => document.querySelectorAll('.evidence').forEach(node => { node.hidden = !show; }), visible);
+    await settle(page);
+    for (const id of ['ai', 'dub', 'film']) await hidden(page, id, visible);
+  }
+});
+
+for (const inert of [false, true]) test(`a late compact navigation guide redirects once (inert full guide ${inert})`, async t => {
+  const page = await open(t, { homeRedirect: true, restoreSubscriptionsLink: true });
+  await page.evaluate(inert => {
+    const full = document.querySelector('ytd-guide-renderer');
+    if (inert) full.inert = true; else full.remove();
+    const avatar = document.createElement('button'); avatar.id = 'avatar-btn';
+    document.querySelector('ytd-masthead').append(avatar);
+    window.redirects = 0;
+  }, inert);
+  await settle(page);
+  await page.evaluate(() => {
+    const mini = document.createElement('ytd-mini-guide-renderer');
+    const row = document.createElement('ytd-mini-guide-entry-renderer');
+    const anchor = document.createElement('a'); anchor.href = '/feed/subscriptions';
+    anchor.onclick = event => { event.preventDefault(); window.redirects++; };
+    row.append(anchor); mini.append(row); document.querySelector('ytd-app').append(mini);
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.redirects), 1);
+  assert.equal(await page.locator('ytd-mini-guide-entry-renderer').getAttribute('data-ytms-subscriptions-restore'), '1');
+});
+
+test('hidden grid reveal reapplies badge filters and respects CSS-hidden text', async t => {
+  const page = await open(t, { hideFeedAiContent: true, hideFeedDubbed: true, filmVisibility: 'none' });
+  await page.evaluate(() => {
+    document.querySelector('#contents').hidden = true;
+    for (const [id, badge] of [['ai','AI'],['dub','Auto-dubbed'],['film','Buy or rent']]) {
+      addCard(id, { badge });
+      const card = addCard(id + 'css', { badge }), label = card.querySelector('.yt-badge-shape__text');
+      const child = document.createElement('span');
+      child.style.display = 'none'; child.textContent = badge;
+      label.replaceChildren(child);
+    }
+  });
+  await settle(page);
+  await page.evaluate(() => { document.querySelector('#contents').hidden = false; });
+  await settle(page);
+  for (const id of ['ai','dub','film']) {
+    await hidden(page, id, true);
+    await hidden(page, id + 'css', false);
+  }
+  await page.evaluate(() => document.querySelectorAll('.yt-badge-shape__text span').forEach(el => { el.style.display = ''; }));
+  await settle(page);
+  for (const id of ['ai','dub','film']) await hidden(page, id + 'css', true);
+});
+
+test('activating an inert navigation guide triggers one redirect', async t => {
+  const page = await open(t, { homeRedirect:true, restoreSubscriptionsLink:true });
+  await page.evaluate(() => {
+    document.querySelector('ytd-guide-renderer').inert = true;
+    const avatar = document.createElement('button'); avatar.id = 'avatar-btn';
+    document.querySelector('ytd-masthead').append(avatar);
+    window.redirects = 0;
+    document.querySelector('#subscriptions').onclick = e => { e.preventDefault(); window.redirects++; };
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.redirects), 0);
+  await page.evaluate(() => { document.querySelector('ytd-guide-renderer').inert = false; });
+  await settle(page);
+  assert.equal(await page.evaluate(() => window.redirects), 1);
+});
+
+for (const viaClass of [true,false]) test('plain badge wrapper can reveal AI, dubbed and film offers, class '+viaClass, async t => {
+  const page = await open(t, {hideFeedAiContent:true, hideFeedDubbed:true, filmVisibility:'none'});
+  await page.addStyleTag({content:'.fixture-hidden{display:none}'});
+  await page.evaluate(viaClass => {
+    for (const [id,badge] of [['ai','AI'],['dub','Auto-dubbed'],['film','Buy or rent']]) {
+      const card=addCard(id,{badge}), label=card.querySelector('.yt-badge-shape__text');
+      const outer=document.createElement('div');
+      outer.className='badge-host';
+      if(viaClass) outer.classList.add('fixture-hidden');
+      else outer.style.display='none';
+      label.replaceWith(outer);
+      outer.append(label);
+    }
+  },viaClass);
+  await settle(page);
+  for (const id of ['ai','dub','film']) await hidden(page,id,false);
+  await page.evaluate(()=>document.querySelectorAll('.badge-host').forEach(el=>{el.style.display='';el.classList.remove('fixture-hidden');}));
+  await settle(page);
+  for (const id of ['ai','dub','film']) await hidden(page,id,true);
+});
+
+for(const mode of ['class','style']) test('inherited grid visibility releases badge filters via '+mode,async t=>{
+  const page=await open(t,{hideFeedAiContent:true,hideFeedDubbed:true,filmVisibility:'none'});
+  await page.addStyleTag({content:'.masked-feed { visibility:hidden }'});
+  await page.evaluate(mode=>{
+    const grid=document.querySelector('ytd-rich-grid-renderer');
+    if(mode==='style') grid.style.visibility='hidden';
+    else grid.classList.add('masked-feed');
+    for(const [id,badge] of [['ai','AI'],['dub','Auto-dubbed'],['film','Buy or rent']]) addCard(id,{badge});
+  },mode);
+  await settle(page);
+  await page.evaluate(mode=>{
+    const grid=document.querySelector('ytd-rich-grid-renderer');
+    if(mode==='style') grid.style.removeProperty('visibility');
+    else grid.classList.remove('masked-feed');
+  },mode);
+  await settle(page);
+  for(const id of ['ai','dub','film']) await hidden(page,id,true);
+});

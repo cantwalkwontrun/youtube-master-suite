@@ -111,6 +111,9 @@ for (const module of MODULES) {
       { display: "none" },
       { visibility: "hidden" },
       { visibility: "collapse" },
+      { opacity: "0" },
+      { parentElement: createWatchRoot({ opacity: "0" }) },
+      { parentElement: createWatchRoot({ inert: true }) },
       { hasRect: false },
       { isConnected: false },
     ]) {

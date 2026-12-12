@@ -138,3 +138,94 @@ for (const changed of ['record', 'revision']) test(`failed writes preserve an in
   assert.equal(record, changed === 'record' ? 'partial write' : 'before');
   assert.equal(revision, changed === 'revision' ? 'newer reservation' : 'own reservation');
 });
+
+for (const change of ['none', 'revision', 'record', 'receipt']) test('partial settings receipt recovery checks ' + change, async () => {
+  let record = 'one', revision = 'old', receipt = JSON.stringify({ revision, value: record });
+  let failures = 2, writes = 0, sequence = 0;
+  const make = () => createSettingsWriteGuard({
+    locks: { request: async (_key, _options, callback) => callback() },
+    getCoordinationStorage: () => ({ getItem: () => revision, setItem: (_key, value) => { revision = value; } }),
+    getValue: () => receipt, getMainRecord: () => record, newRevision: () => 'rev-' + ++sequence,
+    setValue: (_key, value) => { if (failures-- > 0) throw Error('unavailable'); receipt = value; },
+  });
+  const guard = make();
+  const initial = await guard(() => { record = 'two'; return { ok: true }; });
+  assert.equal(initial.unconfirmed, true);
+  const save = () => { writes++; record = 'three'; return { ok: true }; };
+  assert.equal((await make()(save)).conflict, true, 'another tab cannot claim the reservation');
+  if (change === 'revision') revision = 'another';
+  if (change === 'record') record = 'another';
+  if (change === 'receipt') receipt = JSON.stringify({ revision: 'another', value: 'another' });
+  const prior = receipt;
+  const result = await guard(save);
+  assert.equal(result.ok, change === 'none');
+  assert.equal(writes, change === 'none' ? 1 : 0);
+  if (result.ok) assert.deepEqual(JSON.parse(receipt), { revision, value: 'three' });
+  else assert.equal(receipt, prior);
+});
+
+for (const change of ['none','revision','value','receipt','proof']) test('interrupted protected confirmation after reload, change ' + change, async () => {
+  const key = 'main', gm = new Map(), coordination = new Map();
+  let record = 'original', fail = true, serial = 0, writes = 0;
+  const open = () => createSettingsWriteGuard({
+    key, recoverInterrupted: true, locks: { request: async (_, options, cb) => cb() },
+    getCoordinationStorage: () => ({ getItem: k => coordination.get(k) ?? null,
+      setItem: (k,v) => coordination.set(k,v), removeItem: k => coordination.delete(k) }),
+    getValue: k => gm.get(k) ?? null, getMainRecord: () => record,
+    setValue: (k, v) => { if (k === key && fail) throw Error('failure'); gm.set(k,v); },
+    newRevision: () => 'revision-' + ++serial,
+  });
+  const edit = value => () => { record = value; writes++; return { ok:true }; };
+  assert.equal((await open()(edit('first'))).unconfirmed, true);
+  assert.deepEqual([...coordination.values()], ['revision-1']);
+  fail = false;
+  if (change === 'revision') coordination.set(key, 'external');
+  if (change === 'value') record = 'external';
+  if (change === 'receipt') gm.set(key, JSON.stringify({ revision:'external', value:record }));
+  if (change === 'proof') gm.delete(key + '.interrupted');
+  const outcome = await open()(edit('second'));
+  assert.equal(outcome.ok, change === 'none');
+  assert.equal(writes, change === 'none' ? 2 : 1);
+  if (outcome.ok) {
+    assert.equal(gm.get(key + '.interrupted'), null);
+    assert.equal(JSON.parse(gm.get(key)).value, 'second');
+  }
+});
+
+for (const race of [false,true]) test('guard validates prepared values and tolerates damaged journal, race '+race, async ()=>{
+  const key='test', initial=JSON.stringify({revision:'r0',value:'original'});
+  const backend=new Map([[key,initial],[key+'.interrupted','{']]);
+  let main='original', revision='r0', stage;
+  const guard=createSettingsWriteGuard({key,recoverInterrupted:true,
+    locks:{request:async(name,options,callback)=>callback()},
+    getCoordinationStorage:()=>({getItem:()=>revision,setItem:(k,v)=>{revision=v;}}),
+    getValue:k=>backend.get(k)??null,
+    setValue:(k,v)=>{backend.set(k,v);if(race && k===key+'.interrupted')main='intervening';},
+    getMainRecord:()=>main,newRevision:()=>'r1',
+    protectWrite:(prepare,write)=>{stage=prepare;return write();}
+  });
+  const result=await guard(()=>{
+    try { stage('proposed'); main='proposed'; return {ok:true}; }
+    catch { return {ok:false}; }
+  });
+  assert.equal(result.ok,!race);
+  assert.equal(main,race?'intervening':'proposed');
+  assert.equal(backend.get(key),race?initial:JSON.stringify({revision:'r1',value:'proposed'}));
+});
+
+for(const mode of ['record','revision']) test('receipt storage cannot confirm an intervening '+mode,async()=>{
+  let main='original',revision=null;
+  const values=new Map();
+  const guard=createSettingsWriteGuard({key:'test',locks:{request:async(name,options,callback)=>callback()},
+    getCoordinationStorage:()=>({getItem:()=>revision,setItem:(k,v)=>{revision=v;}}),
+    getMainRecord:()=>main,newRevision:()=>'ours',getValue:k=>values.get(k)??null,
+    setValue:(k,v)=>{
+      values.set(k,v);
+      if(mode==='record')main='another write';
+      else revision='another tab';
+    }
+  });
+  const result=await guard(()=>{main='ours';return {ok:true};});
+  assert.equal(result.ok,false);
+  assert.equal(result.unconfirmed,true);
+});

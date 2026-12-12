@@ -602,7 +602,7 @@ assert(
 );
 assert.match(
   userscript,
-  /const mo = new MutationObserver\(\(muts\) => \{[\s\S]{0,1000}?if \(observedControls\?\.isConnected && getPlayerEl\(\)\?\.contains\(observedControls\) &&\s*!muts.some\(mutation => \[\.\.\.mutation.addedNodes, \.\.\.mutation.removedNodes\].some\(node =>\s*node.matches\?\.\(RIGHT_CONTROLS_SELECTOR\) \|\| node.querySelector\?\.\(RIGHT_CONTROLS_SELECTOR\)\)\)\) return;/,
+  /const mo = new MutationObserver\(\(muts\) => \{[\s\S]{0,1000}?if \(observedControls\?\.isConnected &&\s*!muts.some\(mutation => \[\.\.\.mutation.addedNodes, \.\.\.mutation.removedNodes\].some\(node =>\s*node.matches\?\.\(PLAYER_TOPOLOGY_SELECTOR\) \|\| node.querySelector\?\.\(PLAYER_TOPOLOGY_SELECTOR\)\)\)\) return;/,
   "Miniplayer Button Restorer must leave current-toolbar mutations to its narrow observer while discovering replacement toolbars",
 );
 assert.match(
@@ -953,7 +953,8 @@ assert.match(
 for (const navigationRequirement of [
   "let navigationInProgress = false;",
   "let navigationFinishPending = false;",
-  "if (navigationInProgress || !isEligiblePath() || isFullscreen()) return false;",
+  "CONFIG.enabled && !navigationInProgress && isEligiblePath() ? getWatchRoot() : null",
+  "isFullscreen(watchRoot, player) || isNativeMiniplayerVisible()",
   "if (navigationInProgress || !isEligiblePath() || scrollSyncFrame) return;",
   "function beginNavigationLock()",
   "function finishNavigationLock()",
@@ -1336,7 +1337,7 @@ assert.match(
 );
 assert.match(
   playerPreferencesSource,
-  /"yt-page-data-updated",\s+\(\) => \{\s+if \(dynamicNavigationPending \|\| videoMirrorPageSuspended\) return;\s+scheduleVideoMirrorSync\(\);\s+scheduleLiveChatSync\(\);\s+schedulePreferredQualityAttempts\(\);\s+syncFullscreenComments\(\);\s+configureDynamicMutationObserver\(\);\s+scheduleApply\(document\);/,
+  /"yt-page-data-updated",\s+\(\) => \{\s+if \(dynamicNavigationPending \|\| videoMirrorPageSuspended\) return;\s+if \(CONFIG\.convertShortsToWatch && window\.navigation\) confirmShortsWatchResult\(\);\s+scheduleVideoMirrorSync\(\);\s+scheduleLiveChatSync\(\);\s+schedulePreferredQualityAttempts\(\);\s+syncFullscreenComments\(\);\s+configureDynamicMutationObserver\(\);\s+scheduleApply\(document\);/,
   "Player Preferences page-data fallback must reconcile mirroring and live chat, refresh observation roots and apply the full page",
 );
 assert.match(

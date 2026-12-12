@@ -116,6 +116,36 @@ async function openQueue(t, count = 1) {
   return page;
 }
 
+test("app overlays leave existing comments alone and replacing the uploader still rechecks them", async t => {
+  const page = await open(t, 80);
+  await install(page, { queueProbe: true });
+  await page.waitForFunction(() => fixture.traversals === 2);
+  await page.evaluate(() => { fixture.reset(); });
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate(() => document.body.append(document.createElement("aside")));
+    await settle(page);
+    await page.evaluate(() => document.querySelector("aside").remove());
+    await settle(page);
+  }
+  await page.evaluate(() => {
+    fixture.statusText = document.body.appendChild(document.createTextNode("Loading"));
+  });
+  await settle(page);
+  await page.evaluate(() => { fixture.statusText.data = "Ready"; });
+  await settle(page);
+  await page.evaluate(() => { fixture.statusText.remove(); });
+  await settle(page);
+  assert.equal(await page.evaluate(() => fixture.traversals), 0);
+  await page.evaluate(() => {
+    const owner = document.querySelector("ytd-watch-metadata #owner");
+    const link = document.createElement("a");
+    link.href = "/@new-owner";
+    link.textContent = "New owner";
+    owner.replaceChildren(link);
+  });
+  await page.waitForFunction(() => fixture.traversals > 0);
+});
+
 async function styling(page, expression = "document.querySelector('ytd-comments')") {
   return page.evaluate(expression => {
     const root = (0, eval)(expression);

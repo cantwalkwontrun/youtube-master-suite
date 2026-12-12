@@ -15,10 +15,28 @@ ytd-menu-renderer{display:block} [selected] ytd-menu-renderer{display:none}
 tp-yt-iron-dropdown,ytd-menu-popup-renderer,ytd-menu-service-item-renderer{display:block} [hidden]{display:none!important}
 </style><body><ytd-app><ytd-miniplayer><div id="movie_player"><video></video></div>
 <ytd-playlist-panel-renderer></ytd-playlist-panel-renderer></ytd-miniplayer><ytd-popup-container><tp-yt-iron-dropdown hidden></tp-yt-iron-dropdown></ytd-popup-container></ytd-app></body></html>`;
-for (const suite of [false, true]) test(`queue advance invalidates the open popup for the previous video (${suite ? 'Suite' : 'source'})`, async t => {
-  const page = await open(t, { suite });
+for (const cloned of ['none','trigger','popup','tracking','missing','reversed','earlyMissing','earlyReversed']) for (const suite of [false, true]) test(`queue advance invalidates the open popup for the previous video (${cloned}, ${suite ? 'Suite' : 'source'})`, async t => {
+  const page = await open(t, { suite, existing:cloned!=='none' });
+  if (cloned.startsWith('early')) await page.evaluate(mode=>{
+    window.addEventListener('yt-popup-opened',event=>{
+      const popup=event.target;
+      if(mode==='earlyMissing') delete popup.data;
+      else popup.data={...popup.data,items:[...popup.data.items].reverse()};
+    },{capture:true,once:true});
+  },cloned);
+  if (cloned==='trigger') await page.evaluate(()=>{ f.nativeMenu.data=structuredClone(f.nativeMenu.data); });
   const dots = page.locator('[selected] ytd-menu-renderer button');
   await dots.click();
+  if (cloned==='popup') await page.evaluate(()=>{const popup=document.querySelector('#native-popup');popup.data=structuredClone(popup.data);});
+  await page.evaluate(mode=>{
+    const popup=document.querySelector('#native-popup');
+    if (mode==='tracking') {
+      popup.data={...popup.data,trackingParams:'changed'};
+      popup.dispatchEvent(new CustomEvent('iron-overlay-opened',{bubbles:true}));
+    }
+    if (mode==='missing') delete popup.data;
+    if (mode==='reversed') popup.data={...popup.data,items:[...popup.data.items].reverse()};
+  },cloned);
   const oldAction = await page.getByRole('button', { name: 'Save to Watch Later' }).elementHandle();
   await page.evaluate(() => {
     f.panel.data.currentIndex = 1;
@@ -36,7 +54,7 @@ for (const suite of [false, true]) test(`queue advance invalidates the open popu
   await page.getByRole('button', { name: 'Save to Watch Later' }).click();
   assert.deepEqual(await page.evaluate(() => f.calls.map(call => call.videoId)), ['bbbbbbbbbbb']);
 });
-async function open(t, { suite = false, enabled = true, existing = false, define = true, fault = '', nativeSyntheticKey = false, modelVariant = '' } = {}) {
+async function open(t, { suite = false, enabled = true, existing = false, define = true, fault = '', nativeSyntheticKey = false, modelVariant = '', transformSuite = source => source } = {}) {
   const context = await browser.newContext({ viewport: { width: 1000, height: 900 }, serviceWorkers: 'block' });
   await context.route('**/*', route => route.request().isNavigationRequest() ? route.fulfill({ contentType: 'text/html', body: HTML }) : route.abort());
   const page = await context.newPage(), errors = [];
@@ -46,13 +64,18 @@ async function open(t, { suite = false, enabled = true, existing = false, define
   await page.evaluate(({ enabled, existing, define, fault, nativeSyntheticKey, modelVariant, suite }) => {
     const panel = document.querySelector('ytd-playlist-panel-renderer'), player = document.querySelector('#movie_player');
     window.f = { panel, player, calls: [], rows: [], extraNext: 0, media: 0 };
-    localStorage.setItem('yt-master-suite.settings.v1', JSON.stringify({ version: 1, values: { currentQueueMenu: enabled, theatreMode: false, miniplayerEnabled: suite && modelVariant==='diagnostic-floating' } }));
+    localStorage.setItem('yt-master-suite.settings.v1', JSON.stringify({ version: 1, values: { currentQueueMenu: enabled, ...(modelVariant==='download'?{menuShowDownload:true}:{}), theatreMode: false, miniplayerEnabled: suite && modelVariant==='diagnostic-floating' } }));
     function menu(id) { return { menuRenderer: { items: [
       { menuServiceItemRenderer: { text: { simpleText: 'Save to Watch Later' }, icon: { iconType: 'WATCH_LATER' }, serviceEndpoint: { fixtureAction: 'watchLater', videoId: id } } },
       { menuServiceItemRenderer: { text: { simpleText: 'Save to playlist' }, icon: { iconType: 'PLAYLIST_ADD' }, serviceEndpoint: { fixtureAction: 'savePlaylist', videoId: id } } },
       { menuServiceItemRenderer: { text: { simpleText: 'Remove from playlist' }, icon: { iconType: 'REMOVE' }, serviceEndpoint: { fixtureAction: 'remove', videoId: id } } },
     ] } }; }
     const entries = ['aaaaaaaaaaa', 'bbbbbbbbbbb', 'ccccccccccc'].map((videoId, i) => ({ videoId, playlistSetVideoId: 'set' + i, selected: i === 0, menu: menu(videoId) }));
+    if (modelVariant==='download') entries[0].menu.menuRenderer.items.push({
+      menuServiceItemDownloadRenderer:{
+        text:{simpleText:'Download'}, serviceEndpoint:{offlineVideoEndpoint:{videoId:entries[0].videoId}}
+      }
+    });
     panel.data = { playlistId: 'TLPQfixture', currentIndex: 0, contents: entries.map(playlistPanelVideoRenderer => ({ playlistPanelVideoRenderer })) };
     function stamp() {
       panel.replaceChildren(); f.rows = [];
@@ -75,7 +98,8 @@ async function open(t, { suite = false, enabled = true, existing = false, define
         if (nativeSyntheticKey) button.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); button.click(); } });
         button.addEventListener('click', () => {
           document.querySelector('#native-popup')?.remove(); const popup = document.createElement('ytd-menu-popup-renderer'); popup.id = 'native-popup'; popup.data = value;
-          for (const item of value.items) { const record = item.menuServiceItemRenderer; const row = document.createElement('ytd-menu-service-item-renderer'); row.data = record; row.setAttribute('role', 'menuitem'); const action = document.createElement('button'); action.textContent = record.text.simpleText; row.append(action);
+          for (const item of value.items) { const record = item.menuServiceItemRenderer || item.menuServiceItemDownloadRenderer;
+            const row = document.createElement(item.menuServiceItemRenderer ? 'ytd-menu-service-item-renderer' : 'ytd-menu-service-item-download-renderer'); row.data = record; row.setAttribute('role', 'menuitem'); const action = document.createElement('button'); action.textContent = record.text.simpleText; row.append(action);
             action.addEventListener('click', () => { f.calls.push(record.serviceEndpoint); popup.remove();
               if (record.serviceEndpoint.fixtureAction === 'remove' || record.serviceEndpoint.playlistEditEndpoint?.actions?.[0]?.action === 'ACTION_REMOVE_VIDEO') { const i = panel.data.currentIndex; panel.data.contents.splice(i, 1); panel.data.currentIndex = Math.min(i, panel.data.contents.length - 1);
                 panel.data.contents.forEach((entry, n) => { entry.playlistPanelVideoRenderer.selected = n === panel.data.currentIndex; }); stamp(); window.dispatchEvent(new Event('yt-playlist-data-updated')); }
@@ -135,13 +159,46 @@ async function open(t, { suite = false, enabled = true, existing = false, define
     }
   }, { enabled, existing, define, fault, nativeSyntheticKey, modelVariant, suite });
   if (suite) {
-    await page.addScriptTag({ content: readFileSync(new URL('../../youtube-master-suite.user.js', import.meta.url), 'utf8') });
+    await page.addScriptTag({ content: transformSuite(readFileSync(new URL('../../youtube-master-suite.user.js', import.meta.url), 'utf8')) });
     const manifest = JSON.parse(readFileSync(new URL('../../release-manifest.json', import.meta.url), 'utf8'));
     await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
   } else await page.evaluate(({ installer, enabled }) => { window.disposeMenu = (0, eval)('(' + installer + ')')({ document, window, preferences: { currentQueueMenu: enabled } }); }, { installer: installCurrentQueueMenu.toString(), enabled });
   await page.evaluate(async () => { for (let n = 0; n < 4; n++) await new Promise(requestAnimationFrame); });
   return page;
 }
+
+test('a stable queue row reuses its observers and replacement rows acquire working menus', async t => {
+  const page = await open(t, { suite: true, transformSuite(source) {
+    const start = source.indexOf('function installCurrentQueueMenu(');
+    const refresh = source.indexOf('function refresh() {', start);
+    const broker = 'function refreshNativeMutationObserver() {';
+    assert.ok(start >= 0 && refresh > start && source.includes(broker));
+    const traced = source.slice(0, refresh) + source.slice(refresh).replace('function refresh() {', `function refresh() {
+      f.queueRefreshes = (f.queueRefreshes || 0) + 1;
+      f.refreshingMenu = true;
+      try { refreshMenu(); } finally { f.refreshingMenu = false; }
+    }
+    function refreshMenu() {`);
+    return traced.replace(broker, broker + ' if (f.refreshingMenu) f.queueRebuilds = (f.queueRebuilds || 0) + 1;');
+  } });
+  const counts = await page.evaluate(async () => {
+    f.queueRebuilds = f.queueRefreshes = 0;
+    for (let i = 0; i < 8; i++) {
+      f.rows[1].classList.toggle('pointer-over');
+      f.rows[0].classList.toggle('pointer-over');
+      document.body.style.setProperty('--unrelated', String(i));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }
+    return { refreshes: f.queueRefreshes, rebuilds: f.queueRebuilds };
+  });
+  assert.equal(counts.refreshes, 0, 'hover and unrelated styles must not rescan every queue row');
+  assert.equal(counts.rebuilds, 0);
+  await page.evaluate(() => f.stamp());
+  await page.locator('[selected] ytd-menu-renderer button').click();
+  await page.getByRole('button', { name: 'Save to Watch Later' }).click();
+  assert.equal(await page.evaluate(() => f.calls[0]?.videoId), 'aaaaaaaaaaa');
+  assert.ok(await page.evaluate(() => f.queueRebuilds > 0));
+});
 for (const suite of [false, true]) for (const existing of [false, true]) test(`playing row uses its own native menu and native removal advances exactly once (${suite ? 'Suite' : 'source'}, existing ${existing})`, async t => {
   const page = await open(t, { suite, existing });
   const button = page.locator('[selected] ytd-menu-renderer button');
@@ -353,4 +410,180 @@ for (const suite of [false,true]) for (const [start,finish] of [['yt-navigate-st
   await page.evaluate(async()=>{for(let i=0;i<4;i++)await new Promise(requestAnimationFrame);});
   await page.locator('[selected] ytd-menu-renderer button').click();
   assert.equal(await page.locator('#native-popup').count(),1,'a fresh activation after restoration still opens the native menu');
+});
+
+test('a nested panel can disappear and return without playlist notifications', async t => {
+  const page = await open(t, { suite: true });
+  await page.evaluate(async () => {
+    const parent = document.createElement('div');
+    f.panel.replaceWith(parent); parent.append(f.panel);
+    window.wrapper = parent;
+    for (let i=0; i<4; i++) await new Promise(requestAnimationFrame);
+  });
+  await page.locator('[selected] ytd-menu-renderer button').waitFor();
+  await page.evaluate(() => f.panel.remove());
+  await page.waitForFunction(() => !f.panel.querySelector('[data-ytms-current-queue-menu]'));
+  await page.evaluate(() => window.wrapper.append(f.panel));
+  await page.locator('[selected] ytd-menu-renderer button').waitFor();
+});
+
+test('a copied current row gets one bound native menu and responds to a click', async t => {
+  const page = await open(t, { suite: true });
+  await page.evaluate(() => {
+    const old = f.rows[0], copy = old.cloneNode(true);
+    copy.data = old.data; old.replaceWith(copy); f.rows[0] = copy;
+    dispatchEvent(new Event('yt-playlist-data-updated'));
+  });
+  await page.waitForFunction(() => !!document.querySelector('[selected] ytd-menu-renderer')?.data);
+  await page.locator('[selected] ytd-menu-renderer button').click();
+  await page.locator('tp-yt-iron-dropdown').waitFor();
+});
+
+test('selected list visibility and a delayed move to another wrapper restore the menu', async t => {
+  const page = await open(t, { suite: true });
+  const button = page.locator('[selected] ytd-menu-renderer button');
+  await page.evaluate(() => {
+    const list = document.createElement('div');
+    f.panel.append(list); list.append(...f.rows); list.style.display = 'none';
+  });
+  await button.waitFor({state:'detached'});
+  await page.evaluate(() => { f.rows[0].parentElement.style.display = ''; });
+  await button.waitFor();
+  await page.evaluate(() => {
+    window.newHost = document.createElement('section');
+    f.panel.after(window.newHost); f.panel.remove();
+  });
+  await page.waitForFunction(() => !f.panel.querySelector('[data-ytms-current-queue-menu]'));
+  await page.evaluate(() => window.newHost.append(f.panel));
+  await button.waitFor();
+});
+
+test('hidden queue and retired wrapper churn do not reread queue models', async t => {
+  const page = await open(t, { suite: true });
+  const count = await page.evaluate(async () => {
+    const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame); };
+    const empty = document.createElement('ytd-playlist-panel-renderer');
+    empty.hidden = true;
+    const retired = document.createElement('div');
+    f.panel.after(empty, retired); retired.append(f.panel);
+    await settle();
+    retired.after(f.panel);
+    await settle();
+    let count = 0;
+    for (const row of f.rows) {
+      const data = row.data;
+      Object.defineProperty(row, 'data', { get() { count++; return data; } });
+    }
+    for (let i = 0; i < 4; i++) {
+      document.body.style.setProperty('--unrelated', String(i));
+      retired.append(document.createElement('span'));
+      await settle();
+    }
+    return count;
+  });
+  assert.equal(count, 0);
+});
+
+test('copied menu with a different video model cannot dispatch for the wrong row', async t => {
+  const page = await open(t, {suite:true});
+  await page.evaluate(() => {
+    const old = f.rows[0], copy = old.cloneNode(true);
+    copy.data = old.data;
+    copy.querySelector('ytd-menu-renderer').data = f.rows[1].data.menu.menuRenderer;
+    old.replaceWith(copy); f.rows[0] = copy;
+    dispatchEvent(new Event('yt-playlist-data-updated'));
+  });
+  await page.waitForFunction(() => document.querySelector('[selected] ytd-menu-renderer')?.data === f.rows[0].data.menu.menuRenderer);
+  await page.evaluate(() => {
+    const menu = document.querySelector('[selected] ytd-menu-renderer');
+    menu.after(menu.cloneNode(true));
+  });
+  await page.waitForFunction(() => document.querySelectorAll('[selected] ytd-menu-renderer').length === 1);
+  await page.locator('[selected] ytd-menu-renderer button').click();
+  await page.getByRole('button',{name:'Save to Watch Later'}).click();
+  assert.equal(await page.evaluate(() => f.calls.at(-1).videoId), 'aaaaaaaaaaa');
+});
+
+test('player opacity reveal restores the selected queue row menu', async t => {
+  const page = await open(t, {suite:true});
+  await page.evaluate(() => { f.player.style.opacity = '0'; dispatchEvent(new Event('yt-playlist-data-updated')); });
+  const menu = page.locator('[selected] ytd-menu-renderer button');
+  await menu.waitFor({state:'detached'});
+  await page.evaluate(() => { f.player.style.opacity = '1'; });
+  await menu.waitFor();
+});
+
+for (const suite of [false,true]) test('rejects a service row from another video, suite ' + suite, async t => {
+  const page=await open(t,{suite});
+  await page.evaluate(()=>{
+    const menu=document.createElement('ytd-menu-renderer');
+    menu.data=f.rows[1].data.menu.menuRenderer;
+    document.body.append(menu);
+    menu.querySelector('button').click();
+    window.otherRow=document.querySelector('#native-popup ytd-menu-service-item-renderer');
+    document.querySelector('#native-popup').remove();
+    menu.remove();
+  });
+  await page.locator('[selected] ytd-menu-renderer button').click();
+  await page.evaluate(()=>{
+    document.querySelector('#native-popup ytd-menu-service-item-renderer').replaceWith(window.otherRow);
+    dispatchEvent(new Event('yt-playlist-data-updated'));
+  });
+  await page.getByRole('button',{name:'Save to Watch Later'}).click({timeout:3000});
+  assert.deepEqual(await page.evaluate(()=>f.calls),[]);
+});
+
+for (const suite of [false,true]) test('rejects a foreign Download row, suite ' + suite, async t=>{
+  const page=await open(t,{suite});
+  await page.locator('[selected] ytd-menu-renderer button').click();
+  await page.evaluate(()=>{
+    const popup=document.querySelector('#native-popup');
+    const row=document.createElement('ytd-menu-service-item-download-renderer');
+    row.data={serviceEndpoint:{offlineVideoEndpoint:{videoId:'bbbbbbbbbbb'}}};
+    row.setAttribute('role','menuitem');
+    const button=document.createElement('button');
+    button.textContent='Download';
+    button.onclick=()=>f.calls.push(row.data.serviceEndpoint);
+    row.append(button);
+    popup.firstElementChild.replaceWith(row);
+  });
+  await page.getByRole('button',{name:'Download'}).click();
+  assert.deepEqual(await page.evaluate(()=>f.calls),[]);
+});
+
+for (const suite of [false,true]) test('allows a verified native Download row, suite '+suite,async t=>{
+  const page=await open(t,{suite,modelVariant:'download'});
+  await page.locator('[selected] ytd-menu-renderer button').click({timeout:3000});
+  await page.getByRole('button',{name:'Download'}).click({timeout:3000});
+  assert.deepEqual(await page.evaluate(()=>f.calls.map(call=>call.offlineVideoEndpoint.videoId)),['aaaaaaaaaaa']);
+});
+
+test('an initially missing popup model can settle before activation',async t=>{
+  const page=await open(t,{suite:true});
+  await page.evaluate(()=>{
+    window.addEventListener('yt-popup-opened',e=>{
+      const popup=e.target, model=popup.data;
+      delete popup.data;
+      queueMicrotask(()=>{popup.data=model;});
+    },{once:true,capture:true});
+  });
+  await page.locator('[selected] ytd-menu-renderer button').click();
+  await page.getByRole('button',{name:'Save to Watch Later'}).click();
+  assert.deepEqual(await page.evaluate(()=>f.calls.map(c=>c.videoId)),['aaaaaaaaaaa']);
+});
+
+test('current menu follows nested player replacement without a playlist event',async t=>{
+  const page=await open(t,{suite:true});
+  await page.evaluate(()=>{
+    const host=document.createElement('div');
+    host.id='player';
+    f.wrap=document.createElement('div');
+    f.player.before(host); host.append(f.wrap); f.wrap.append(f.player);
+  });
+  const menu=page.locator('[selected] ytd-menu-renderer button');
+  await menu.waitFor();
+  await page.evaluate(()=>f.player.remove());
+  await menu.waitFor({state:'hidden',timeout:3500});
+  await page.evaluate(()=>f.wrap.append(f.player));
+  await menu.waitFor({timeout:3500});
 });

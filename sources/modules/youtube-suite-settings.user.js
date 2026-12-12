@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    Citizen.youtube.suite-settings
-// @version      1.88
+// @version      1.90
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      GNU GPLv3
@@ -148,7 +148,7 @@
       DESCRIPTIONS[feature.key] = feature.description;
     }
     let saved = settings.read();
-    let savingPreferences = false;
+    let savingPreferences = false, pendingConfirmation = null;
     let draft = { ...saved };
     let menuEditor = null;
     let lastValidMiniplayerWidth = draft.miniplayerWidth;
@@ -444,6 +444,11 @@
     function samePreferences(left, right) {
       return preferenceKeys.every(key => samePreference(key, left[key], right[key]));
     }
+    // The live player corner has a separate record and lock. A change there
+    // must not invalidate an otherwise identical main settings receipt.
+    function matchesMain(left, right) {
+      return preferenceKeys.every(key => key === 'corner' || samePreference(key, left[key], right[key]));
+    }
     function primaryActionState() {
       const invalid = (menuEditor && !menuEditor.isValid()) || (draft.colourMode === 'custom' && ['viewer', 'owner'].some(name => !normaliseHex($(`${name}-hex`).value))) ||
         (draft.miniplayerSizeMode === 'custom' && !validSizeWidth(draft.miniplayerWidth));
@@ -512,10 +517,10 @@
     }
     function updatePrimaryAction() {
       const state = primaryActionState();
-      const reload = !externalConflict && !state.dirty && state.pendingReload;
+      const reload = !pendingConfirmation && !externalConflict && !state.dirty && state.pendingReload;
       if (!reload) clearReloadConfirmation();
-      const button = $('save-preview'), label = reload ? 'Reload now' : 'Save', action = reload ? 'reload' : 'save';
-      const disabled = externalConflict || state.invalid || state.inaccessible || (!state.dirty && !state.pendingReload);
+      const button = $('save-preview'), label = pendingConfirmation ? 'Retry save' : reload ? 'Reload now' : 'Save', action = reload ? 'reload' : 'save';
+      const disabled = externalConflict || (!pendingConfirmation && (state.invalid || state.inaccessible || (!state.dirty && !state.pendingReload)));
       if (button.textContent !== label) button.textContent = label;
       if (button.dataset.action !== action) button.dataset.action = action;
       if (button.disabled !== disabled) button.disabled = disabled;
@@ -531,6 +536,7 @@
     function reconcileStoredPreferences() {
       if (!panelSession || !dialog.open) return true;
       const current = settings.read();
+      if (pendingConfirmation && matchesMain(current, pendingConfirmation)) return true;
       if (samePreferences(current, saved)) {
         // The corner storage event can arrive after a settings event already
         // adopted the new saved values. The miniplayer applies that corner on
@@ -779,6 +785,39 @@
     });
     $('save-preview').addEventListener('click', async event => {
       if (!event.isTrusted || !panelSession || !dialog.open || savingPreferences) return;
+      if (pendingConfirmation) {
+        // Finish the protected receipt before comparing drafts. Never replay
+        // the main write, and keep edits made since the failed confirmation.
+        const expected = pendingConfirmation;
+        savingPreferences = true;
+        let retry;
+        try {
+          retry = await suite.writeSettings(() => ({ ok: matchesMain(settings.read(), expected) }));
+        } finally { savingPreferences = false; }
+        const current = settings.read();
+        if (retry.ok && matchesMain(current, expected)) {
+          pendingConfirmation = null;
+          saved = current;
+          if (draft.corner === expected.corner && draft.corner !== current.corner) {
+            draft.corner = current.corner;
+            if (panelSession && dialog.open) populate();
+          }
+          externalConflict = false;
+        } else if (!matchesMain(current, expected)) {
+          pendingConfirmation = null;
+          externalConflict = true;
+          if (panelSession && dialog.open) { updatePrimaryAction(); showConflictNotice(); }
+          return;
+        }
+        if (!panelSession || !dialog.open) return;
+        const state = updatePrimaryAction();
+        $('settings-status').hidden = false;
+        $('settings-status').textContent = pendingConfirmation
+          ? retry.error || 'Settings changed. Review the current settings before saving.'
+          : state.dirty ? 'Save confirmed. Your newer changes are still unsaved.'
+            : state.pendingReload ? 'Saved. Please reload this page.' : 'Saved. No reload needed.';
+        return;
+      }
       if (!reconcileStoredPreferences()) return;
       const state = updatePrimaryAction();
       if ($('save-preview').disabled) return;
@@ -800,6 +839,10 @@
       } finally {
         savingPreferences = false;
         $('save-preview').removeAttribute('aria-busy');
+      }
+      if (result.unconfirmed && matchesMain(settings.read(), confirmed)) {
+        pendingConfirmation = confirmed;
+        externalConflict = false;
       }
       if (!dialog.open || baseline !== saved) return;
       if (result.ok) { saved = result.values; draft = { ...saved }; }

@@ -147,6 +147,8 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
         else style.removeProperty(property);
       }
     }
+    group.clear.header.removeAttribute('data-ytms-queue-spacing');
+    group.clear.header.removeAttribute('data-ytms-queue-height');
     group.layout = new Map();
   }
   function layout(group) {
@@ -169,8 +171,10 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
     if (count) {
       const box = header.getBoundingClientRect(), css = window.getComputedStyle(header);
       const extra = Math.max(0,16 - (box.bottom - (parseFloat(css.borderBottomWidth)||0) - count.bottom));
-      const set = (property,value) => { group.layout.set(property,{original:header.style.getPropertyValue(property),priority:header.style.getPropertyPriority(property),applied:value}); header.style.setProperty(property,value,'important'); };
+      const set = (property,value) => { property = '--ytms-queue-' + property; group.layout.set(property,{original:header.style.getPropertyValue(property),priority:header.style.getPropertyPriority(property),applied:value}); header.style.setProperty(property,value,'important'); };
       if (extra > .5) {
+        header.setAttribute('data-ytms-queue-spacing','');
+        if (css.boxSizing === 'border-box') header.setAttribute('data-ytms-queue-height','');
         set('padding-bottom',`${(parseFloat(css.paddingBottom)||0)+extra}px`);
         if (css.boxSizing === 'border-box') set('min-height',`${Math.max(parseFloat(css.minHeight)||0,box.height+extra)}px`);
       }
@@ -249,17 +253,54 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
     else { if(group.open)close(group); for (const source of group.sources) source.menu.removeAttribute(sourceMarker); panel.removeAttribute(marker); }
   }
   function refresh() {
-    frame=0; if(paused())return; const request=generation; observer.disconnect();
-    for(const root of [document.documentElement,document.body,...document.querySelectorAll('ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-miniplayer,#secondary,#secondary-inner,#panels,.ytdMiniplayerComponentContent,.ytdMiniplayerComponentContent > yt-draggable')])if(root)observer.observe(root,{childList:true});
+    frame=0; if(paused())return; const request=generation;
+    const targets = new Map();
+    for(const root of [document.documentElement,document.body,...document.querySelectorAll('ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-miniplayer,#secondary,#secondary-inner,#panels,.ytdMiniplayerComponentContent,.ytdMiniplayerComponentContent > yt-draggable')])if(root)targets.set(root,{childList:true});
     for(const bar of document.querySelectorAll('ytd-miniplayer ytd-miniplayer-info-bar')) {
-      observer.observe(bar,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-expanded']});
+      targets.set(bar,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-expanded']});
     }
-    const seen=new Set();
-    for(const panel of document.querySelectorAll(panels)){
-      if(paused()||request!==generation)return; observer.observe(panel,{childList:true,attributes:true,attributeFilter:['within-miniplayer','hidden','collapsed','inert','aria-hidden']});
-      for(const root of panel.querySelectorAll(':scope > #container'))observer.observe(root,{childList:true});
-      for(const header of panel.querySelectorAll('.header.ytd-playlist-panel-renderer'))if(header.closest(panels)===panel)observer.observe(header,{childList:true,subtree:true,characterData:true});
-      const current=findActions(panel); if(paused()||request!==generation)return; if(current){seen.add(panel);install(panel,current);const group=groups.get(panel);if(group)observer.observe(group.popup,{childList:true,subtree:true,characterData:true});}
+    const seen=new Set(), observedPanels=document.querySelectorAll(panels);
+    const liveWraps = new Set([...groups.values()].map(group => group.wrap));
+    for (const wrap of document.querySelectorAll('[data-ytms-queue-menu-wrap]')) {
+      if (!liveWraps.has(wrap)) wrap.remove();
+    }
+    // Only currently owned paths need direct listeners. Detect a later
+    // insertion into an unknown sibling within the queue region itself.
+    for (const panel of observedPanels) {
+      for (let parent = panel.parentElement; parent && !targets.has(parent); parent = parent.parentElement) {
+        targets.set(parent, { childList: true });
+      }
+    }
+    for (const region of document.querySelectorAll('#secondary, #secondary-inner, #panels, ytd-miniplayer')) {
+      targets.set(region, { ...targets.get(region), childList: true, subtree: true });
+    }
+    for(const panel of observedPanels){
+      if(paused()||request!==generation)return;
+      const existing = groups.get(panel);
+      for (const header of panel.querySelectorAll('[data-ytms-queue-spacing],[data-ytms-queue-height]')) {
+        if (existing?.clear.header === header) continue;
+        header.removeAttribute('data-ytms-queue-spacing');
+        header.removeAttribute('data-ytms-queue-height');
+        header.style.removeProperty('--ytms-queue-min-height');
+        header.style.removeProperty('--ytms-queue-padding-bottom');
+      }
+      if (!existing) {
+        panel.removeAttribute(marker);
+        panel.removeAttribute('data-ytms-queue-menu-in-info-bar');
+      }
+      for (const source of panel.querySelectorAll('[' + sourceMarker + ']')) {
+        if (!existing?.sources.some(item => item.menu === source)) source.removeAttribute(sourceMarker);
+      }
+      targets.set(panel,{childList:true,attributes:true,attributeFilter:['within-miniplayer','hidden','collapsed','inert','aria-hidden']});
+      for(const root of panel.querySelectorAll(':scope > #container'))targets.set(root,{childList:true});
+      for(const header of panel.querySelectorAll('.header.ytd-playlist-panel-renderer'))if(header.closest(panels)===panel)targets.set(header,{childList:true,subtree:true,characterData:true});
+      const current=findActions(panel); if(paused()||request!==generation)return; if(current){seen.add(panel);install(panel,current);const group=groups.get(panel);if(group)targets.set(group.popup,{childList:true,subtree:true,characterData:true});}
+    }
+    if(paused()||request!==generation)return;
+    if (observer.replaceRegistrations) observer.replaceRegistrations(targets);
+    else {
+      observer.disconnect();
+      for (const [target, options] of targets) observer.observe(target, options);
     }
     for(const panel of [...groups.keys()])if(!seen.has(panel))release(panel);
   }
@@ -294,10 +335,21 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
   const themeObserver=new MutationObserver(schedule);
   themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['dark']});
   const observer=new MutationObserver(records=>{
+    const region = '#secondary, #secondary-inner, #panels, ytd-miniplayer';
+    if (!records.some(change => change.type !== 'childList' || !change.target.closest?.(region) ||
+        change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') || change.target.closest('.header.ytd-playlist-panel-renderer, ytd-miniplayer-info-bar, [data-ytms-queue-menu-popup]') ||
+        [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 &&
+          (node.matches(panels + ', ytd-miniplayer-info-bar') || node.querySelector(panels + ', ytd-miniplayer-info-bar'))))) return;
     for(const group of groups.values())if(records.some(record=>group.clear.header.contains(record.target)&&!group.wrap.contains(record.target)))group.layoutDirty=true;
     schedule();
   }), style=document.createElement('style');
   style.textContent=`
+    ytd-playlist-panel-renderer[${marker}] .header.ytd-playlist-panel-renderer[data-ytms-queue-spacing] {
+      padding-bottom:var(--ytms-queue-padding-bottom) !important;
+    }
+    ytd-playlist-panel-renderer[${marker}] .header.ytd-playlist-panel-renderer[data-ytms-queue-height] {
+      min-height:var(--ytms-queue-min-height) !important;
+    }
     ytd-menu-renderer[${sourceMarker}] { display:none !important; }
     [data-ytms-queue-menu-wrap] { display:inline-flex;align-items:center;vertical-align:middle;flex:none;--ytms-queue-trigger-ink:#0f0f0f; }
     html[dark] [data-ytms-queue-menu-wrap] { --ytms-queue-trigger-ink:#f1f1f1; }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Comment Cleaner
 // @namespace    Citizen.youtube.comment-cleaner
-// @version      1.33
+// @version      1.35
 // @description  Cleans YouTube comments, prevents stale comments across SPA navigation, preserves replies, compacts spacing, and colours commenter/uploader names.
 // @author       Citizen
 // @license      GNU GPLv3
@@ -1152,7 +1152,7 @@ yt-comment-view-model #header-author-badges {
     if (!element) return null;
 
     if (element.closest(COMMENT_MUTATION_SURFACE_SELECTOR)) return element;
-    if (element.querySelector(COMMENT_MUTATION_SURFACE_SELECTOR)) return element;
+    if (node.nodeType === Node.ELEMENT_NODE && element.querySelector(COMMENT_MUTATION_SURFACE_SELECTOR)) return element;
     return null;
   };
 
@@ -1162,7 +1162,7 @@ yt-comment-view-model #header-author-badges {
 
     return Boolean(
       element.closest(UPLOADER_SOURCE_SELECTOR) ||
-        element.querySelector(UPLOADER_SOURCE_SELECTOR),
+        (node.nodeType === Node.ELEMENT_NODE && element.querySelector(UPLOADER_SOURCE_SELECTOR)),
     );
   };
 
@@ -1223,7 +1223,10 @@ yt-comment-view-model #header-author-badges {
         continue;
       }
 
-      collectCommentsVideoGuardRoots(commentsVideoGuardRoots, mutation.target);
+      // A child-list change can affect its enclosing comments and any newly
+      // mounted containers. Sibling comments under the same app are unrelated.
+      const enclosingComments = getMutationElement(mutation.target)?.closest("ytd-comments");
+      if (enclosingComments) commentsVideoGuardRoots.add(enclosingComments);
       if (CONFIG.colourCommenters && mutation.removedNodes.length) {
         const link = mutation.target.closest?.('a');
         if (link && ownedLinkStyles.has(link)) for (const removed of mutation.removedNodes) {
@@ -1234,7 +1237,7 @@ yt-comment-view-model #header-author-badges {
           }
         }
       }
-      if (containsUploaderSource(mutation.target) ||
+      if (getMutationElement(mutation.target)?.closest(UPLOADER_SOURCE_SELECTOR) ||
           Array.from(mutation.removedNodes).some(containsUploaderSource)) {
         invalidateCachedUploaderPaths();
         scheduleApply(getActiveCommentApplyRoot());

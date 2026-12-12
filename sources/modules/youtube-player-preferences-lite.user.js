@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    Citizen.youtube.player-preferences-lite
-// @version      1.149
+// @version      1.152
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
 // @author       Citizen
 // @updateURL    none
@@ -699,6 +699,8 @@
   }
 
   function confirmShortsWatchResult() {
+    clearTimeout(shortsWatchConfirmation);
+    shortsWatchConfirmation = 0;
     const watchEntry = window.navigation?.currentEntry?.key;
     const watchId = getShortsWatchId();
     if (!watchEntry || !watchId) return;
@@ -751,8 +753,7 @@
       const now = Date.now();
       const previous = getRecentShortsNavigation(storage, now);
       const entry = window.navigation?.currentEntry?.key;
-      const freshVisit = entry && previous?.watchEntry && entry !== previous.watchEntry &&
-        !document.referrer;
+      const freshVisit = entry && previous?.watchEntry && entry !== previous.watchEntry;
       // A redirect to a different Short in the same history entry has not
       // started another visit. Stop before opening a new pair of watch routes.
       if (previous && previous.id !== shortId && entry &&
@@ -2973,22 +2974,14 @@
   }
 
   function isRenderedWatchFlexy(flexy) {
-    if (
-      !flexy?.isConnected ||
-      flexy.hidden ||
-      flexy.getAttribute("aria-hidden") === "true"
-    ) {
-      return false;
-    }
-
+    if (!flexy?.isConnected) return false;
     try {
-      const style = getComputedStyle(flexy);
-      if (
-        style.display === "none" ||
-        style.visibility === "hidden" ||
-        style.visibility === "collapse"
-      ) {
-        return false;
+      for (let node = flexy; node; node = node.parentElement) {
+        if (node.hidden || node.hasAttribute("inert") ||
+            node.getAttribute("aria-hidden") === "true") return false;
+        const style = getComputedStyle(node);
+        if (style.display === "none" || style.visibility === "hidden" ||
+            style.visibility === "collapse" || Number(style.opacity) === 0) return false;
       }
     } catch {
       return false;
@@ -3027,15 +3020,10 @@
   }
 
   function isAvailableVideoMirrorOwner(element) {
-    if (!isRenderedWatchFlexy(element) || element.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    if (!isRenderedWatchFlexy(element)) return false;
     // Floating can leave a zero-height owner; a zero-width transformed retained
     // owner is still ineligible even though it has a client rect.
     if (!(element.getBoundingClientRect().width > 0)) return false;
-    for (let current = element; current; current = current.parentElement) {
-      const style = getComputedStyle(current);
-      if (style.display === "none" || style.visibility === "hidden" ||
-          style.visibility === "collapse" || Number(style.opacity) === 0) return false;
-    }
     return true;
   }
 
@@ -5186,6 +5174,9 @@
   // corners, timestamp and chapter labels keep their original geometry. Never
   // resize the sprite sheet, replace media, or interfere with seeking events.
   function installTimelinePreviewSizing() {
+    // Sizing disconnects during its own writes on every preview frame. Keep
+    // that short-lived observation independent of the page-wide registry.
+    const MutationObserver = window.MutationObserver;
     const mode = CONFIG.timelinePreviewSize;
     if (!['auto', 'small', 'medium', 'large'].includes(mode)) return;
     const trackSelector = '.ytp-progress-bar-container, .ytp-progress-bar';
@@ -5767,6 +5758,7 @@
     const routedTargets = new Set();
 
     for (const mutation of mutations) {
+      if (typeof suite !== 'undefined' && suite.isUnrelatedFeedDecorationMutation?.(mutation)) continue;
       videoMirrorChanged ||= mutationAffectsVideoMirror(mutation);
       liveChatChanged ||= mutationAffectsLiveChat(mutation);
       if (
@@ -5818,11 +5810,11 @@
   document.addEventListener("click", handleCleanVideoUrlSelection, true);
   document.addEventListener("keydown", handleCleanVideoUrlSelection, true);
   document.addEventListener("copy", handleCleanVideoUrlCopy, true);
-  document.addEventListener("wheel", handleFullscreenCommentsWheel, {
+  if (CONFIG.enableFullscreenComments) document.addEventListener("wheel", handleFullscreenCommentsWheel, {
     capture: true,
     passive: false,
   });
-  document.addEventListener("wheel", handleWheelVolume, {
+  if (CONFIG.enablePlayerWheelVolume) document.addEventListener("wheel", handleWheelVolume, {
     capture: true,
     passive: false,
   });
@@ -5844,11 +5836,15 @@
   if (CONFIG.convertShortsToWatch && window.navigation) {
     window.navigation.addEventListener("navigate", trackScriptedReturnToShorts);
     window.addEventListener("pagehide", () => clearTimeout(shortsWatchConfirmation), true);
+    document.addEventListener("loadedmetadata", event => {
+      if (event.target?.localName === "video" && event.target.closest("#movie_player")) confirmShortsWatchResult();
+    }, true);
   }
   window.addEventListener(
     "yt-page-data-updated",
     () => {
       if (dynamicNavigationPending || videoMirrorPageSuspended) return;
+      if (CONFIG.convertShortsToWatch && window.navigation) confirmShortsWatchResult();
       scheduleVideoMirrorSync();
       scheduleLiveChatSync();
       schedulePreferredQualityAttempts();
