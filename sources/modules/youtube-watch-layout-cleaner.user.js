@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Watch Layout Cleaner
 // @namespace    Citizen.youtube.watch-layout-cleaner
-// @version      1.118
+// @version      1.127
 // @description  Expands YouTube watch pages, keeps the right rail fixed at SponsorBlock-friendly width, preserves its visible popup, and widens metadata/comments.
 // @author       Citizen
 // @updateURL    none
@@ -1227,10 +1227,11 @@ ${buildQueueCompatibilityCss()}
       return matchesContext(append) && isAppendOrder(entries, append, pending.videoId) && Boolean(reorderRows(queue));
     }
 
-    function queueState(anchor, recovery = null) {
+    function queueState(anchor, recovery = null, observed = null, inspectOnly = false) {
       const queues = [];
       const player = activePlayer(anchor);
       const activeListId = player?.getPlaylistId?.();
+      if (observed) { observed.player = player; observed.id = activeListId; }
       const missingListId = activeListId == null || activeListId === "";
       if (!missingListId && typeof activeListId !== "string") return { unavailable: true };
       const mini = player?.closest("ytd-miniplayer");
@@ -1276,6 +1277,9 @@ ${buildQueueCompatibilityCss()}
           if ((routeList && routeList !== data.playlistId) || !Array.isArray(nativePlaylist) || !nativePlaylist.length ||
               nativePlaylist.length > 1000 || !nativePlaylist.every(validId)) return { unavailable: true };
         }
+        // The player can temporarily omit its ID even though the panel
+        // already identifies a queue. Pin it before checking row readiness.
+        if (observed && !observed.binding) observed.binding = { panel, owner, listId: data.playlistId, mini: ownedMini ? mini : null };
         if (!Array.isArray(data.contents) || data.contents.length > 1000 || owner.canReorder === false) {
           return { unavailable: true };
         }
@@ -1297,8 +1301,21 @@ ${buildQueueCompatibilityCss()}
           if (selected.length !== 1 || selected[0].videoId !== anchor) return { unavailable: true };
           currentIndex = videos.indexOf(selected[0]);
         }
-        if (!Number.isInteger(currentIndex) || videos[currentIndex]?.videoId !== anchor ||
-            (Number.isInteger(data.totalVideos) && data.totalVideos > videos.length)) return { unavailable: true };
+        if (!Number.isInteger(currentIndex) || videos[currentIndex]?.videoId !== anchor) return { unavailable: true };
+        if (Number.isInteger(data.totalVideos) && data.totalVideos > videos.length) {
+          // A partially loaded native miniplayer may expose a continuation.
+          // Only inspect it when the visible panel and player agree exactly.
+          const visiblePanels = candidates.filter(candidate => !candidate.foreignSurface &&
+            candidate.panel.closest("ytd-miniplayer") === mini && isVisibleQueuePlayer(candidate.panel));
+          if (ownedMini && !candidates.some(candidate => candidate.foreignSurface) &&
+              visiblePanels.length === 1 && visiblePanels[0].panel === panel &&
+              data.totalVideos <= 1000 && Array.isArray(nativePlaylist) &&
+              sameIds(videos.map(video => video.videoId), nativePlaylist) &&
+              videos.filter(video => video.videoId === anchor).length === 1) {
+            return { unavailable: true, partial: { panel, owner, mini, listId: data.playlistId, total: data.totalVideos, count: videos.length } };
+          }
+          return { unavailable: true };
+        }
         const queue = { panel, owner, data, videos, currentIndex, listId: data.playlistId, playerListId: activeListId, mini: ownedMini ? mini : null,
           watchBinding: ownedWatch ? { watch, host: watchHost, player, panel, owner } : null };
         if (ownedWatch && (player.getPlaylistIndex?.() !== currentIndex ||
@@ -1322,7 +1339,7 @@ ${buildQueueCompatibilityCss()}
             !sameIds(videos.map(video => video.videoId), nativePlaylist) &&
             !allowsLaggingPlayerOrder(queue, player, anchor, nativePlaylist, recovery)) return { unavailable: true };
         queues.push(queue);
-        if (uniqueVideos) {
+        if (uniqueVideos && !inspectOnly) {
           const reservations = appendReservations.get(player);
           for (const video of videos) {
             reservations?.get(queue.listId)?.delete(video.videoId);
@@ -1592,6 +1609,13 @@ ${buildQueueCompatibilityCss()}
         operation.observer.disconnect();
         clearTimeout(operation.timer);
         if (operation.frame) cancelAnimationFrame(operation.frame);
+        if (operation.scroll) {
+          const scroll = operation.scroll;
+          for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+            scroll.node.removeEventListener(type, scroll.interrupt, true);
+          }
+          if (scroll.node.isConnected && !scroll.interrupted) scroll.node.scrollTop = scroll.original;
+        }
         if (recover) recoverMove(operation);
       }
       if (uniqueVideos && operation && message) {
@@ -1656,20 +1680,58 @@ ${buildQueueCompatibilityCss()}
             return;
           }
         }
-        const queue = queueState(operation.anchor);
+        const observed = {};
+        const queue = queueState(operation.anchor, null, observed);
         if (pending !== operation) return;
+        if (operation.waitingForQueue || operation.preparing) {
+          // Expansion can expose a queue ID before the panel exists.
+          for (const id of [operation.listId, activeListId, observed.id, observed.binding?.listId]) {
+            if (id == null || id === '') continue;
+            if (typeof id !== 'string' || !id.startsWith('TLPQ') || (operation.pinnedId && operation.pinnedId !== id)) {
+              finish('The queue changed while loading. Nothing was added.'); return;
+            }
+            operation.pinnedId = id;
+          }
+          operation.binding ||= observed.binding;
+          if (operation.binding && observed.binding && !matchesQueueBinding(operation.binding, observed.binding)) {
+            finish('The queue changed while loading. Nothing was added.'); return;
+          }
+        }
         if (operation.waitingForQueue) {
           if (menuActivation !== operation.activation) {
             finish('The menu changed while waiting. Nothing was added; choose Play next again.'); return;
           }
           const ids = player?.getPlaylist?.();
+          const sameOrder = Array.isArray(ids) && (operation.partial
+            ? ids.length >= operation.ids.length && operation.ids.every((id, index) => ids[index] === id)
+            : sameIds(ids, operation.ids));
+          const absentId = id => id == null || id === '';
+          const confirmedLateId = absentId(operation.listId) &&
+            (absentId(activeListId) || (operation.binding && activeListId === operation.binding.listId));
           if (player !== operation.player || player?.closest('ytd-miniplayer') !== operation.mini ||
-              activeListId !== operation.listId || !Array.isArray(ids) || !sameIds(ids, operation.ids)) {
+              (activeListId !== operation.listId && !confirmedLateId) || !sameOrder) {
             finish('The queue changed while waiting. Nothing was added; please try again.'); return;
           }
+          if (operation.partial && queue?.partial) {
+            const next = queue.partial;
+            if (next.panel !== operation.partial.panel || next.owner !== operation.partial.owner ||
+                next.mini !== operation.partial.mini || next.listId !== operation.partial.listId || next.total !== operation.partial.total) {
+              finish('The queue changed while loading. Nothing was added; please try again.'); return;
+            }
+            operation.ids = [...ids];
+            if (next.count > operation.partial.count) {
+              operation.partial = next;
+              advanceQueueContinuation(operation);
+            }
+            return;
+          }
           if (!queue || queue.unavailable) return;
+          if (operation.partial && (queue.panel !== operation.partial.panel || queue.owner !== operation.partial.owner ||
+              queue.mini !== operation.partial.mini || queue.listId !== operation.partial.listId || queue.videos.length !== operation.partial.total)) {
+            finish('The queue changed while loading. Nothing was added; please try again.'); return;
+          }
           const { entry, popup, activation, mode } = operation;
-          finish(); begin(entry, popup, activation, mode, true); return;
+          finish(); begin(entry, popup, activation, mode, true, null, operation.binding); return;
         }
         if (operation.preparing) {
           if (menuActivation !== operation.activation) {
@@ -1687,7 +1749,7 @@ ${buildQueueCompatibilityCss()}
           }
           const { entry, popup, activation, mode } = operation;
           finish();
-          begin(entry, popup, activation, mode);
+          begin(entry, popup, activation, mode, false, null, operation.binding);
           return;
         }
         if (!queue || queue.unavailable || queue.awaitingPanel) return;
@@ -1886,6 +1948,29 @@ ${buildQueueCompatibilityCss()}
       return toggles.length === 1 && ['true', 'false'].includes(toggles[0].getAttribute('aria-expanded')) ? toggles[0] : null;
     }
 
+    function advanceQueueContinuation(operation) {
+      const panel = operation.partial?.panel;
+      if (!panel?.isConnected) return false;
+      const continuations = [...panel.querySelectorAll('ytd-continuation-item-renderer')]
+        .filter(node => node.closest(panelSelector) === panel && node.getClientRects().length);
+      if (continuations.length !== 1) return false;
+      for (let node = continuations[0].parentElement; node && panel.contains(node); node = node.parentElement) {
+        if (!/^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY) ||
+            node.scrollHeight <= node.clientHeight) continue;
+        if (operation.scroll && (operation.scroll.node !== node || operation.scroll.interrupted)) return false;
+        if (!operation.scroll) {
+          const scroll = operation.scroll = { node, original: node.scrollTop, interrupted: false };
+          scroll.interrupt = event => { if (event.isTrusted) scroll.interrupted = true; };
+          for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+            node.addEventListener(type, scroll.interrupt, { capture: true, passive: true });
+          }
+        }
+        node.scrollTop = node.scrollHeight;
+        return true;
+      }
+      return false;
+    }
+
     function queueRestorationProof(queue, entry, anchor) {
       const player = activePlayer(anchor);
       const listId = player?.getPlaylistId?.();
@@ -1896,7 +1981,12 @@ ${buildQueueCompatibilityCss()}
       return { player, mini: queue.mini, listId, ids: [...queue.ids], currentIndex: queue.ids.indexOf(anchor) };
     }
 
-    function prepareMiniplayer(entry, popup, anchor, activation, startingGeneration, mode) {
+    function matchesQueueBinding(expected, actual) {
+      return actual?.listId === expected.listId && actual.panel === expected.panel &&
+        actual.owner === expected.owner && actual.mini === expected.mini;
+    }
+
+    function prepareMiniplayer(entry, popup, anchor, activation, startingGeneration, mode, binding) {
       const player = activePlayer(anchor);
       const queue = miniplayerQueue(player, anchor);
       const toggle = queueExpansionControl(queue);
@@ -1908,7 +1998,7 @@ ${buildQueueCompatibilityCss()}
       // identify a replacement player or another queue created meanwhile.
       const listId = player.getPlaylistId?.();
       if (operationGeneration !== startingGeneration) return;
-      const operation = pending = { anchor, player, listId, videoId: entry.videoId, entry, popup, activation, mode, preparing: true, generation: ++operationGeneration,
+      const operation = pending = { anchor, player, listId, videoId: entry.videoId, entry, popup, activation, mode, binding, preparing: true, generation: ++operationGeneration,
         mini: queue.mini, ids: queue.ids, observer: observeQueue(), moveQueued: false, frame: 0, timer: 0 };
       operation.timer = setTimeout(() => {
         if (pending === operation) finish("Could not prepare Play next. Nothing was added; please try again.");
@@ -1918,7 +2008,7 @@ ${buildQueueCompatibilityCss()}
       scheduleMove();
     }
 
-    function begin(entry, popup, activation = menuActivation, mode = 'next', retried = false, nativeTailRow = null) {
+    function begin(entry, popup, activation = menuActivation, mode = 'next', retried = false, nativeTailRow = null, loadedFrom = null) {
       if (entry.used === activation) return;
       if (navigating || pageSuspended) {
         notify("YouTube is changing pages. Reopen the menu once it finishes.");
@@ -1940,7 +2030,13 @@ ${buildQueueCompatibilityCss()}
       if (pending) { notify("Please wait for the queue to update, then try again."); return; }
       const anchor = activeVideoId();
       if (anchor === undefined) { notify("Could not identify the playing video. Please try again."); return; }
-      const queue = anchor ? queueState(anchor) : null;
+      const observed = {};
+      const queue = anchor ? queueState(anchor, null, observed) : null;
+      // The player can omit its list ID. Keep the original panel identity
+      // across the retry, even if YouTube recycles the same panel and owner.
+      if (loadedFrom && !matchesQueueBinding(loadedFrom, queue)) {
+        notify('The queue changed while loading. Nothing was added.'); return;
+      }
       if (uniqueVideos && anchor && (activePlayer(anchor)?.classList.contains('ad-showing') ||
           activePlayer(anchor)?.classList.contains('ad-interrupting'))) {
         notify('The native player is busy. Nothing was changed; please try again.'); return;
@@ -1950,14 +2046,18 @@ ${buildQueueCompatibilityCss()}
         if (!retried && player && Array.isArray(ids) && ids.length > 0 && ids.length <= 1000 && ids.every(validId) &&
             (listId == null || listId === '' || typeof listId === 'string' && listId.startsWith('TLPQ')) && operationGeneration === startingGeneration) {
           const operation = pending = { anchor, player, listId, ids:[...ids], mini:player.closest('ytd-miniplayer'),
-            entry, popup, activation, mode, waitingForQueue:true, generation:++operationGeneration,
-            observer:observeQueue(), moveQueued:false, frame:0, timer:0 };
+            entry, popup, activation, mode, waitingForQueue:true, binding:observed.binding, generation:++operationGeneration,
+            observer:observeQueue(), moveQueued:false, frame:0, timer:0, partial:queue.partial || null };
+          const loading = operation.partial && advanceQueueContinuation(operation);
           operation.timer = setTimeout(() => {
             if (pending !== operation) return;
             tryMoveNext(); // A native getter may settle without a DOM event.
-            if (pending === operation) finish('The queue is still updating. Nothing was added; please try again.');
-          },2000);
-          notify('The queue is still updating. Waiting briefly for YouTube…'); scheduleMove(); return;
+            if (pending === operation) finish(operation.partial
+              ? 'YouTube has not loaded the complete queue. Nothing was added; load the remaining queue and try again.'
+              : 'The queue is still updating. Nothing was added; please try again.');
+          }, loading ? 10000 : 2000);
+          notify(loading ? 'Loading the rest of the queue…' : 'The queue is still updating. Waiting briefly for YouTube…');
+          scheduleMove(); return;
         }
         notify("The queue is still updating. Please try again."); return;
       }
@@ -2002,7 +2102,7 @@ ${buildQueueCompatibilityCss()}
         // exact old queue plus this one addition before attempting any move.
         if (!queueExpansionControl(queue)) restore = queueRestorationProof(queue, entry, anchor);
         if (!restore) {
-          prepareMiniplayer(entry, popup, anchor, activation, startingGeneration, mode);
+          prepareMiniplayer(entry, popup, anchor, activation, startingGeneration, mode, loadedFrom || observed.binding);
           return;
         }
       }
@@ -2017,6 +2117,11 @@ ${buildQueueCompatibilityCss()}
         notify("The queue is still updating. Nothing was added; please try again.");
         return;
       }
+      const dispatchOrder = Array.isArray(playlist) ? [...playlist] : null;
+      const modelOrder = queue?.videos?.map(video => [video.videoId, video.playlistSetVideoId]);
+      const originalPlayer = observed.player;
+      const originalMini = originalPlayer?.closest('ytd-miniplayer');
+      const originalWatch = originalPlayer?.closest('ytd-watch-flexy,ytd-watch-grid');
       const dispatch = existing ? null : queueDispatcher(popup);
       if (!existing && !dispatch) { notify("Play next is unavailable in this menu."); return; }
       if (operationGeneration !== startingGeneration) return;
@@ -2059,6 +2164,38 @@ ${buildQueueCompatibilityCss()}
         // Native metadata getters can synchronously navigate or suspend while
         // the dispatch copy is built. Recheck its generation at the final
         // side-effect boundary, including queue creation without a player.
+        const identity = loadedFrom || observed.binding;
+        const finalOrder = dispatchOrder && originalPlayer?.getPlaylist?.();
+        const finalRows = identity?.owner.data?.contents;
+        const finalId = originalPlayer?.getPlaylistId?.();
+        if (anchor && (originalPlayer !== reservationPlayer || originalPlayer !== activePlayer(anchor) ||
+            (dispatchOrder && (!Array.isArray(finalOrder) || !sameIds(dispatchOrder, finalOrder))) ||
+            (modelOrder && (!Array.isArray(finalRows) || finalRows.length !== modelOrder.length ||
+              modelOrder.some(([id, setId], index) => {
+                const item = finalRows[index]?.playlistPanelVideoRenderer;
+                return item?.videoId !== id || item.playlistSetVideoId !== setId;
+              }))) ||
+            originalPlayer?.closest('ytd-miniplayer') !== originalMini ||
+            originalPlayer?.closest('ytd-watch-flexy,ytd-watch-grid') !== originalWatch ||
+            (finalId && finalId !== (identity?.listId || restore?.listId || observed.id)) ||
+            (identity && (!identity.panel.isConnected || controller(identity.panel) !== identity.owner ||
+              identity.owner.data?.playlistId !== identity.listId ||
+              (identity.mini && identity.panel.closest('ytd-miniplayer') !== identity.mini))))) {
+          if (pending?.generation === generation) finish('The queue changed while loading. Nothing was added.');
+          return;
+        }
+        if (operationGeneration !== generation || (anchor && pending?.generation !== generation)) return;
+        // A native resolver can change drag, advert or reorder state during
+        // dispatch preparation. Do not append when the move is already blocked.
+        const verified = {};
+        const fresh = queue?.videos && !restore ? queueState(anchor, null, verified, true) : null;
+        if (queue?.videos && !restore && (!matchesQueueBinding(queue, fresh) ||
+            verified.player !== originalPlayer || fresh.currentIndex !== queue.currentIndex ||
+            fresh.videos.length !== modelOrder.length || fresh.videos.some((item,i) =>
+              item.videoId !== modelOrder[i][0] || item.playlistSetVideoId !== modelOrder[i][1]) ||
+            !reorderRows(fresh) || originalPlayer?.matches('.ad-showing,.ad-interrupting'))) {
+          finish('The queue is busy. Nothing was added.'); return;
+        }
         if (operationGeneration !== generation || (anchor && pending?.generation !== generation)) return;
         if (!reserveAppend(reservationPlayer, reservationListId, entry.videoId)) {
           finish('An earlier queue addition is still unconfirmed. Nothing was added.'); return;
@@ -2458,6 +2595,8 @@ ${buildQueueCompatibilityCss()}
     const panelSelector = "ytd-playlist-panel-renderer, yt-playlist-panel-renderer";
     const rowSelector = "ytd-playlist-panel-video-renderer, yt-playlist-panel-video-renderer";
     const controlSelector = 'button[data-ywlc-queue-step]';
+    // Native rendering and title extensions can replace just the title or its wrapper.
+    const rowStructure = rowSelector + ',.playlist-drag-handle,#video-title,' + controlSelector;
     const arrowPaths = { up: 'M0 16 8 0l8 16z', down: 'M0 0l8 16 8-16z' };
     const records = new Map();
     const listeners = [];
@@ -2760,9 +2899,7 @@ ${buildQueueCompatibilityCss()}
     }
     function activePlayer() {
       const players = [...document.querySelectorAll('#movie_player')].filter(player => {
-        if (!visible(player)) return false;
-        const box = player.getBoundingClientRect();
-        return box.width > 0 && box.height > 0;
+        return visiblePlayer(player);
       });
       if (players.length !== 1 || players[0].classList.contains('ad-showing') || players[0].classList.contains('ad-interrupting')) return null;
       return players[0];
@@ -2896,20 +3033,30 @@ ${buildQueueCompatibilityCss()}
     function ensureRecord(state) {
       let record = records.get(state.panel);
       const groups = nativeGroups(state.owner);
-      if (record && (record.items !== state.items || record.owner !== state.owner || !same(record.groupRefs, groups))) {
+      if (record && (record.parent !== state.panel.parentElement || record.items !== state.items || record.owner !== state.owner || !same(record.groupRefs, groups))) {
         clearRecord(state.panel); record = null;
       }
       if (record) return record;
-      record = { items: state.items, owner: state.owner, controls: new Map(), groups: [], groupRefs: groups, nativeDragging: false, observer: null };
+      record = { parent: state.panel.parentElement, items: state.items, owner: state.owner, controls: new Map(), groups: [], groupRefs: groups, nativeDragging: false, observer: null };
       record.observer = new MutationObserver(mutations => {
         // Native Like/Dislike SVG animations are unrelated to our two glyphs.
-        if (!record.nativeDragging && mutations.some(mutation => mutation.attributeName !== 'd' ||
-            mutation.target.closest?.(controlSelector))) schedule();
+        if (!record.nativeDragging && mutations.some(mutation => {
+          const row = mutation.target.closest?.(rowSelector);
+          if (!row && mutation.target !== state.panel && !mutation.target.contains(state.items) &&
+              !state.items.contains(mutation.target)) return false;
+          if (row && mutation.type === 'childList' && !mutation.target.closest('.playlist-drag-handle') &&
+              ![...mutation.addedNodes, ...mutation.removedNodes].some(node => node.nodeType === 1 &&
+                (node.matches(rowStructure) || node.querySelector(rowStructure)))) return false;
+          if (row && mutation.target !== row && ['hidden','aria-hidden'].includes(mutation.attributeName) &&
+              !mutation.target.closest('.playlist-drag-handle') &&
+              !mutation.target.querySelector('.playlist-drag-handle,' + controlSelector)) return false;
+          return mutation.attributeName !== 'd' || mutation.target.closest?.(controlSelector);
+        })) schedule();
       });
       record.observer.observe(state.panel, { childList: true, subtree: true, attributes: true,
         attributeFilter: ['selected', 'can-reorder', 'hidden', 'aria-hidden',
           'data-ywlc-queue-step-controls', 'data-ywlc-queue-step', 'd'] });
-      if (state.panel.parentElement) record.observer.observe(state.panel.parentElement, { childList: true });
+
       for (const group of groups) {
         const start = () => { titlePresentation.dismiss(); record.nativeDragging = true; disableAll(); };
         const end = () => { record.nativeDragging = false; schedule(); };
@@ -2930,15 +3077,99 @@ ${buildQueueCompatibilityCss()}
       path.setAttribute('d', arrowPaths[direction]);
       svg.append(path); button.append(svg); return button;
     }
+    const hosts = 'ytd-app,ytd-page-manager,ytd-watch-flexy,ytd-watch-grid,ytd-miniplayer,#secondary,#secondary-inner,#panels,#player,#player-container';
+    const surfaces = panelSelector + ',#movie_player,' + hosts;
+    const structure = rowSelector + ',#items';
+    const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
+      if (!disposed && !navigating && entries.some(({target}) =>
+          eligibility.has(target) && eligibility.get(target) !== available(target))) schedule();
+    }) : null;
+    const lastAttempt = new WeakMap();
+    const eligibility = new Map();
+    let checkFrame = 0;
+    function visiblePlayer(node) {
+      if (!visible(node)) return false;
+      const rect = node.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    }
+    function available(node) {
+      return node.id === 'movie_player' ?
+        visiblePlayer(node) && !node.matches('.ad-showing,.ad-interrupting') : visible(node);
+    }
+    function surfaceChanged(changes) {
+      if (changes.some(change => change.attributeName === 'can-reorder' ||
+          (change.type === 'childList' && [...change.addedNodes,...change.removedNodes].some(node =>
+            node.nodeType === 1 && (node.matches(surfaces) || node.querySelector(surfaces) ||
+              (change.target.closest(panelSelector) && (node.matches(structure) || node.querySelector(structure)))))))) return schedule();
+      if (frame || checkFrame || !changes.some(change => change.type === 'attributes')) return;
+      checkFrame = requestAnimationFrame(() => {
+        checkFrame = 0;
+        for (const [node, before] of eligibility) if (available(node) !== before) {
+          schedule(); break;
+        }
+      });
+    }
+    const topology = new MutationObserver(surfaceChanged);
+    const visibilityObserver = new MutationObserver(surfaceChanged);
+    function watchSurfaces(panels) {
+      const targets = new Map();
+      const previous = new Set(eligibility.keys());
+      eligibility.clear();
+      const players = [...document.querySelectorAll('#movie_player')].filter(node =>
+        !node.closest('ytd-video-preview,ytd-reel-video-renderer'));
+      // Watch current paths plus stable insertion points. Never keep detached
+      // nodes as anchors, and ignore siblings that cannot carry a queue/player.
+      for (const node of previous) if (!players.includes(node)) sizes?.unobserve(node);
+      for (const player of players) if (!previous.has(player)) sizes?.observe(player);
+      for (const node of [...panels, ...players, ...document.querySelectorAll(hosts)]) {
+        for (let current = node; current && !targets.has(current); current = current.parentElement) {
+          targets.set(current, { childList:true });
+        }
+      }
+      // A replacement may be mounted inside an otherwise anonymous wrapper.
+      // Widen observation only inside the region missing its native surface.
+      for (const panel of panels) {
+        // Missing rows invalidate a snapshot and retire the record observer.
+        // Keep observing the list itself until native stamping completes.
+        targets.set(panel,{childList:true,subtree:true});
+        eligibility.set(panel, available(panel));
+      }
+      for (const [node, options] of targets) {
+        if ((node.matches('#secondary,#secondary-inner,#panels,ytd-miniplayer') && !panels.some(panel => node.contains(panel) && eligibility.get(panel))) ||
+            (node.matches('#player,#player-container,ytd-miniplayer') && !players.some(player => node.contains(player)))) options.subtree = true;
+      }
+      // Keep path visibility subscriptions even while no controls are eligible.
+      // Subtree child watchers must not observe every descendant's attributes.
+      const path = new Map();
+      for (const surface of [...players,...panels]) {
+        if (!eligibility.has(surface)) eligibility.set(surface, available(surface));
+        for (let node=surface; node && !path.has(node); node=node.parentElement) {
+          path.set(node, { attributes:true, attributeFilter:['hidden','aria-hidden','inert','style','class','can-reorder'] });
+        }
+      }
+      if (visibilityObserver.replaceRegistrations) visibilityObserver.replaceRegistrations(path);
+      else {
+        visibilityObserver.disconnect();
+        for (const [node, options] of path) visibilityObserver.observe(node, options);
+      }
+      if (topology.replaceRegistrations) topology.replaceRegistrations(targets);
+      else {
+        topology.disconnect();
+        for (const [node, options] of targets) topology.observe(node, options);
+      }
+    }
     function reconcile() {
       frame = 0; if (disposed || navigating) return;
+      const panels = [...document.querySelectorAll(panelSelector)];
+      watchSurfaces(panels);
       confirmPending();
       if (pending) { disableAll(); return; }
       // Keep the native handle and listeners stable throughout native dragging.
       if ([...records.keys()].some(panel => {
         try { return panel.isConnected && dragging(controller(panel)); } catch { return false; }
       })) { disableAll(); return; }
-      const states = [...document.querySelectorAll(panelSelector)].map(snapshot).filter(Boolean);
+      for (const panel of panels) lastAttempt.set(panel, performance.now());
+      const states = panels.map(snapshot).filter(Boolean);
       // Two native panels for the active queue are ambiguous during transitions.
       const state = states.length === 1 ? states[0] : null;
       for (const panel of records.keys()) if (!state || panel !== state.panel) clearRecord(panel);
@@ -2987,7 +3218,8 @@ ${buildQueueCompatibilityCss()}
       if (!event.isTrusted || button.disabled || pending || navigating || disposed) return;
       const panel = button.closest(panelSelector), row = button.closest(rowSelector);
       const entry = records.get(panel)?.controls.get(row), state = panel && snapshot(panel);
-      if (!entry || !state || !currentControls(row, entry) || (button !== entry.up && button !== entry.down)) { schedule(); return; }
+      if (!entry || !state || !currentControls(row, entry) || (button !== entry.up && button !== entry.down) ||
+          [...document.querySelectorAll(panelSelector)].some(other => other !== panel && snapshot(other))) { schedule(); return; }
       const from = state.rows.indexOf(row), direction = button === entry.up ? 'up' : 'down';
       const to = from + (direction === 'up' ? -1 : 1);
       if (from < 0 || to < 0 || to >= state.rows.length) { schedule(); return; }
@@ -3022,6 +3254,9 @@ ${buildQueueCompatibilityCss()}
     }
     function suspend() {
       navigating = true;
+      topology.disconnect(); visibilityObserver.disconnect(); sizes?.disconnect(); eligibility.clear();
+      if (checkFrame) cancelAnimationFrame(checkFrame);
+      checkFrame = 0;
       titlePresentation.dismiss();
       if (frame) cancelAnimationFrame(frame); frame = 0;
       if (pending) { rollbackOwned(pending); clearTimeout(pending.timer); }
@@ -3048,7 +3283,10 @@ ${buildQueueCompatibilityCss()}
       // only the hovered/focused row if native stamping invalidated its owned
       // controls without an observed event; ordinary hover does no queue scan.
       const record = panel && records.get(panel), row = event.target?.closest?.(rowSelector);
-      if (panel && (!record || (row && !currentControls(row, record.controls.get(row))))) schedule();
+      if (panel && ((!record && (event.type === 'focusin' ||
+          performance.now() - (lastAttempt.get(panel) ?? -Infinity) >= 1000)) ||
+          (record && row && !currentControls(row, record.controls.get(row)) &&
+          (record.controls.has(row) || row.querySelector('.playlist-drag-handle:not(button *)'))))) schedule();
       if (panel && records.has(panel)) {
         if (event.type === 'pointerover') titlePresentation.hover(event);
         else titlePresentation.focus(event);

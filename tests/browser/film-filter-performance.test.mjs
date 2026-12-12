@@ -52,16 +52,28 @@ test('compiled shared observers ignore animation churn and invalidate recycled f
     }
   });
   assert.ok(lookups <= 16, `One unrelated node needed ${lookups} ownership lookups in a single batch`);
-  await page.evaluate(async()=>{
+  const decorationLookups = await page.evaluate(async()=>{
     filmWork=0;
-    for(let round=0;round<6;round++) {
-      for(const card of document.querySelectorAll('[id^="stress-"]')) {
-        card.querySelector('img').className='cbCustomThumbnail frame-'+round;
-        card.querySelector('.return-youtube-dislike').textContent=String(round);
+    const closest = Element.prototype.closest;
+    let calls = 0;
+    Element.prototype.closest = function(selector) {
+      if (this.matches('img.cbCustomThumbnail,.return-youtube-dislike')) calls++;
+      return closest.call(this, selector);
+    };
+    try {
+      for(let round=0;round<6;round++) {
+        for(const card of document.querySelectorAll('[id^="stress-"]')) {
+          card.querySelector('img').className='cbCustomThumbnail frame-'+round;
+          card.querySelector('.return-youtube-dislike').textContent=String(round);
+        }
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       }
-      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return calls;
+    } finally {
+      Element.prototype.closest = closest;
     }
   });await settle();phase('animationChurn');
+  assert.ok(decorationLookups <= 55000, `Decoration churn needed ${decorationLookups} ancestry lookups`);
   assert.equal(await page.evaluate(()=>filmWork),0);
   await page.evaluate(()=>{
     const card=document.getElementById('stress-20');
@@ -72,7 +84,18 @@ test('compiled shared observers ignore animation churn and invalidate recycled f
   await page.evaluate(()=>document.querySelector('#stress-20 > span:last-child').className='ordinary');
   await page.waitForFunction(()=>!document.getElementById('stress-20').hasAttribute('data-ytms-discovery-hidden'));
   assert.equal(await page.evaluate(()=>filmWork),2);
-  phase('priceAndRecycling');t.diagnostic(JSON.stringify({lookups,timings,totalMs:Date.now()-started}));
+  // A third-party-looking node inside a real native badge remains relevant.
+  await page.evaluate(()=>{
+    const card=document.getElementById('stress-21');
+    const badge=document.createElement('span');badge.className='ytBadgeShapeBadgeText';
+    const child=document.createElement('span');child.className='return-youtube-dislike';child.textContent='Rent £3.49';badge.append(child);
+    const rating=document.createElement('span');rating.className='ytBadgeShapeBadgeText';rating.textContent='PG';
+    card.append(badge,rating);
+  });
+  await page.waitForFunction(()=>document.getElementById('stress-21').getAttribute('data-ytms-discovery-hidden')==='1');
+  await page.evaluate(()=>document.querySelector('#stress-21 .ytBadgeShapeBadgeText .return-youtube-dislike').textContent='Free');
+  await page.waitForFunction(()=>!document.getElementById('stress-21').hasAttribute('data-ytms-discovery-hidden'));
+  phase('priceAndRecycling');t.diagnostic(JSON.stringify({lookups,decorationLookups,timings,totalMs:Date.now()-started}));
   assert.deepEqual(errors,[]);
   assert.ok([null,'[]'].includes(await page.getAttribute('html','data-yt-master-runtime-errors')));
 });

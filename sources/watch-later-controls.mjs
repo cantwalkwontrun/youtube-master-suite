@@ -488,27 +488,46 @@ export function installWatchLaterControls({
     return normalise(value).slice(0, 16384);
   }
 
-  function applySearch(record) {
+  function applySearch(record, changedRows = null) {
     if (!record || searchRecord !== record || !record.ui.isConnected || !active() || !sameLibraryRoute(record.route)) return;
     const query = normalise(record.input.value);
-    let noMatches = false;
-    if (query) {
+    if (query) record.searchUsed = true;
+    if (!changedRows) {
+      // A full pass supersedes any cancelled or outstanding incremental work.
+      record.changedRows.clear();
+      record.fullSearch = false;
       const loaded = rows(record);
-      const hidden = new Set();
-      for (const row of loaded) {
-        if (rowSearchText(row).includes(query)) continue;
-        hidden.add(row);
-        if (row.getAttribute(searchHiddenAttribute) !== '1') row.setAttribute(searchHiddenAttribute, '1');
+      const current = new Set(loaded);
+      // Clones carry markers even when their link now identifies a channel
+      // or playlist and the node is no longer returned by rows().
+      for (const node of record.contents.querySelectorAll('[' + searchHiddenAttribute + ']')) {
+        if (!current.has(node) && node.closest(record.modern ? modernList : legacyList) === record.list &&
+            !node.closest(excludedPlaylist)) node.removeAttribute(searchHiddenAttribute);
       }
       // YouTube can move a row out of the playlist while retaining its node.
       for (const row of record.hiddenRows) {
-        if (!hidden.has(row)) row.removeAttribute(searchHiddenAttribute);
+        if (!current.has(row)) {
+          row.removeAttribute(searchHiddenAttribute);
+          record.hiddenRows.delete(row);
+        }
       }
-      record.hiddenRows = hidden;
-      noMatches = loaded.length > 0 && hidden.size === loaded.length;
-    } else {
-      clearRows(record);
+      if (query) record.loadedRows = current;
+      else record.loadedRows.clear();
+      changedRows = loaded;
     }
+    for (const row of changedRows) {
+      if (!record.contents.contains(row)) continue;
+      const hide = Boolean(query) && !rowSearchText(row).includes(query);
+      if (hide) {
+        record.hiddenRows.add(row);
+        if (row.getAttribute(searchHiddenAttribute) !== '1') row.setAttribute(searchHiddenAttribute, '1');
+      } else {
+        record.hiddenRows.delete(row);
+        // A native restamp can clone a marker without cloning our ownership set.
+        if (row.getAttribute(searchHiddenAttribute) === '1') row.removeAttribute(searchHiddenAttribute);
+      }
+    }
+    const noMatches = Boolean(query) && record.loadedRows.size > 0 && record.hiddenRows.size === record.loadedRows.size;
     const statusHidden = !noMatches;
     if (record.status.hidden !== statusHidden) {
       record.status.textContent = noMatches ? `No loaded ${record.route.label} videos match your search.` : '';
@@ -517,16 +536,25 @@ export function installWatchLaterControls({
     record.clear.hidden = !query;
   }
 
-  function scheduleSearch() {
-    if (!active() || !searchRecord || searchFrame) return;
+  function scheduleSearch(changedRows = null) {
+    if (!active() || !searchRecord) return;
+    const record = searchRecord;
+    if (changedRows) for (const row of changedRows) record.changedRows.add(row);
+    else record.fullSearch = true;
+    if (searchFrame) return;
     searchFrame = window.requestAnimationFrame(() => {
       searchFrame = 0;
-      applySearch(searchRecord);
+      if (searchRecord !== record) return;
+      const pending = record.fullSearch ? null : [...record.changedRows];
+      record.fullSearch = false;
+      record.changedRows.clear();
+      applySearch(record, pending);
     });
   }
 
   function clearRows(record) {
     for (const row of record.hiddenRows) row.removeAttribute(searchHiddenAttribute);
+    for (const row of record.contents.querySelectorAll(`[${searchHiddenAttribute}="1"]`)) row.removeAttribute(searchHiddenAttribute);
     record.hiddenRows.clear();
   }
 
@@ -591,6 +619,11 @@ export function installWatchLaterControls({
   }
 
   function createSearch(root, route, target, initialQuery = '', restoreFocus = null) {
+    // Cached browse columns can include a clone of our inert previous UI.
+    for (const copy of target.host.querySelectorAll(
+        ':scope > form.' + searchClass + '[' + searchAttribute + '="1"],:scope > p.' + searchStatusClass)) {
+      if (/^ytms-(?:watch-later|liked-videos)-search(?:-status)?$/.test(copy.id)) copy.remove();
+    }
     const ui = document.createElement('form');
     ui.id = route.searchId;
     ui.className = searchClass;
@@ -629,12 +662,18 @@ export function installWatchLaterControls({
     }
     const record = {
       ...root, ...target, route, ui, input, clear, status,
-      hiddenRows: new Set(),
+      hiddenRows: new Set(), loadedRows: new Set(), changedRows: new Set(), fullSearch: false, searchUsed: false,
       observer: null, columns: null, secondary: null, surfaceObserver: null,
       secondaryObserver: null, secondaryResizeObserver: null,
     };
+    // A cached section can be mounted with markers copied from an older search.
+    for (const row of record.contents.querySelectorAll('[' + searchHiddenAttribute + '="1"]')) {
+      if (row.closest(record.modern ? modernList : legacyList) === record.list && !row.closest(excludedPlaylist)) {
+        row.removeAttribute(searchHiddenAttribute);
+      }
+    }
     ui.addEventListener('submit', event => event.preventDefault());
-    input.addEventListener('input', scheduleSearch);
+    input.addEventListener('input', () => scheduleSearch());
     input.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !input.value) return;
       event.preventDefault();
@@ -649,22 +688,46 @@ export function installWatchLaterControls({
     if (typeof MutationObserver === 'function') {
       record.observer = new MutationObserver(records => {
         if (!active() || searchRecord !== record || !sameLibraryRoute(record.route)) return;
-        if (record.input.value && records.some(change => change.type !== 'childList' ||
-            change.addedNodes.length || change.removedNodes.length)) scheduleSearch();
+        if (record.searchUsed) for (const change of records) for (const node of change.removedNodes) {
+          if (node.nodeType !== 1 || record.contents.contains(node)) continue;
+          if (node.getAttribute(searchHiddenAttribute) === '1') node.removeAttribute(searchHiddenAttribute);
+          if (node.firstElementChild) for (const marked of node.querySelectorAll(`[${searchHiddenAttribute}="1"]`)) marked.removeAttribute(searchHiddenAttribute);
+        }
+        if (!record.input.value) {
+          // Native virtualisation can later reuse a clone made while a search
+          // was active. Release copied markers even after the query is cleared.
+          if (records.some(change => [...change.addedNodes].some(node =>
+            node.nodeType === 1 && (node.hasAttribute(searchHiddenAttribute) ||
+              node.firstElementChild && node.querySelector(`[${searchHiddenAttribute}]`))))) scheduleSearch();
+          return;
+        }
+        const changedRows = new Set();
+        for (const change of records) {
+          if (change.type === 'childList' && !change.addedNodes.length && !change.removedNodes.length) continue;
+          const target = change.target.nodeType === 1 ? change.target : change.target.parentElement;
+          let row = target?.closest(rowSelector);
+          if (row && !record.loadedRows.has(row)) row = row.closest('ytd-playlist-video-renderer');
+          if (!row || !record.loadedRows.has(row) || !record.contents.contains(row) ||
+              (record.modern && !isVideoLockup(row))) {
+            scheduleSearch();
+            return;
+          }
+          changedRows.add(row);
+        }
+        if (changedRows.size) scheduleSearch(changedRows);
       });
       record.observer.observe(root.contents, { childList: true, subtree: true, characterData: true,
         attributes: true, attributeFilter: ['aria-label', 'href'] });
     }
-    if (restoreFocus) {
-      window.requestAnimationFrame(() => {
-        if (!active() || searchRecord !== record || !sameLibraryRoute(record.route) || !input.isConnected) return;
-        input.focus({ preventScroll: true });
-        try {
-          input.setSelectionRange(restoreFocus.start, restoreFocus.end, restoreFocus.direction);
-        } catch {
-          // Search inputs may reject a selection while the native page is restoring focus.
-        }
-      });
+    // Restore during the mount. Waiting another frame can replace a newer
+    // selection just as the user tries to clear or edit the query.
+    if (restoreFocus && input.isConnected && sameLibraryRoute(record.route)) {
+      input.focus({ preventScroll: true });
+      try {
+        input.setSelectionRange(restoreFocus.start, restoreFocus.end, restoreFocus.direction);
+      } catch {
+        // Search inputs may reject a selection while the native page is restoring focus.
+      }
     }
     return record;
   }
@@ -765,6 +828,10 @@ export function installWatchLaterControls({
       if (searchFrame) window.cancelAnimationFrame(searchFrame);
       if (reconcileFrame) window.cancelAnimationFrame(reconcileFrame);
       searchFrame = reconcileFrame = 0;
+      if (searchRecord) {
+        searchRecord.changedRows.clear();
+        searchRecord.fullSearch = false;
+      }
       cancelRetry();
     } else scheduleReconcile();
   }

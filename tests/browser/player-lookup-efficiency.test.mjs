@@ -108,7 +108,15 @@ test(`source skips player discovery and layout reads for 2000 ordinary ${surface
     node.remove();
     return counts;
   });
-  assert.ok(unknown.queries > 0 && unknown.rectReads > 0, "Unknown batches retain the existing discovery path");
+  assert.deepEqual(unknown, { queries: 0, rectReads: 0 }, "A plain sibling cannot replace a connected toolbar");
+  // A real topology change still starts the debounced discovery pass.
+  await page.evaluate(() => {
+    fixture.reset();
+    const wrapper = document.createElement("div");
+    wrapper.innerHTML = "<ytd-watch-flexy hidden></ytd-watch-flexy>";
+    document.body.append(wrapper);
+  });
+  await page.waitForFunction(() => fixture.documentQueries > 0 && fixture.rectReads > 0);
 });
 
 for (const hiddenBy of ['hidden', 'opacity', 'inert', 'scale'])

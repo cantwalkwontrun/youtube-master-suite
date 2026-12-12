@@ -237,6 +237,64 @@ const snapshot = page => page.evaluate(() => ({ ids: queueFixture.ids, adds: que
   playing: fixture.playerId, title: document.querySelector("h1").textContent,
   url: location.href, comments: document.querySelector("ytd-comments").textContent }));
 
+test('Play next remains usable while the Watch queue is collapsed', async t => {
+  const page = await open(t, { sheet:true, suite:true });
+  await page.evaluate(() => {
+    const panel = document.querySelector('ytd-watch-flexy ytd-playlist-panel-renderer');
+    const items = panel.querySelector('#items'); items.className = 'playlist-items';
+    const container = document.createElement('div'); container.id = 'container';
+    const header = document.createElement('div'); header.className = 'header ytd-playlist-panel-renderer';
+    header.innerHTML = '<span>Queue</span><yt-icon-button id="close-button"><button aria-label="Close queue">×</button></yt-icon-button>';
+    header.style.cssText = 'display:flex;align-items:center;height:40px';
+    header.querySelector('#close-button').style.cssText = 'display:block;width:32px;height:32px';
+    queueFixture.closes = 0; header.querySelector('button').addEventListener('click', () => queueFixture.closes++);
+    container.append(header,items); panel.append(container);
+    window.dispatchEvent(new Event('yt-playlist-data-updated'));
+  });
+  await page.getByRole('button', { name:'Collapse queue' }).click();
+  assert.equal(await page.locator('.playlist-items').isVisible(), false);
+  await choose(page, D);
+  await page.waitForFunction(() => queueFixture.moves.length === 1);
+  assert.deepEqual((await snapshot(page)).ids, [A,D,B,C]);
+  assert.equal((await snapshot(page)).playing, A);
+  assert.equal(await page.evaluate(() => queueFixture.closes), 0);
+  assert.equal(await page.locator('.playlist-items').isVisible(), false);
+  await page.getByRole('button', { name:'Expand queue' }).click();
+  assert.equal(await page.locator('.playlist-items').isVisible(), true);
+});
+
+test('Play next preserves a natively collapsed Watch queue', async t => {
+  const page = await open(t, { sheet:true, suite:true });
+  await page.evaluate(() => {
+    const panel = document.querySelector('ytd-watch-flexy ytd-playlist-panel-renderer');
+    const items = panel.querySelector('#items'); items.className = 'playlist-items';
+    const container = document.createElement('div'); container.id = 'container';
+    const header = document.createElement('div'); header.className = 'header ytd-playlist-panel-renderer';
+    header.innerHTML = '<span>Queue</span><yt-icon-button id="trailing-button"><button aria-label="Collapse"><yt-icon id="trailing-icon" style="display:block;width:24px;height:24px"><span>×</span></yt-icon></button></yt-icon-button>';
+    header.style.cssText = 'display:flex;align-items:center;height:40px';
+    header.querySelector('#trailing-button').style.cssText = 'display:block;width:32px;height:32px';
+    const button = header.querySelector('button'); queueFixture.nativeToggles = 0;
+    button.addEventListener('click', () => {
+      queueFixture.nativeToggles++;
+      items.hidden = !items.hidden;
+      button.setAttribute('aria-label', items.hidden ? 'Expand' : 'Collapse');
+    });
+    container.append(header,items); panel.append(container);
+    window.dispatchEvent(new Event('yt-playlist-data-updated'));
+  });
+  await page.locator('#trailing-icon [data-ytms-native-queue-chevron-svg]').waitFor();
+  await page.getByRole('button', { name:'Collapse', exact:true }).click();
+  assert.equal(await page.locator('.playlist-items').isVisible(), false);
+  await choose(page, D);
+  await page.waitForFunction(() => queueFixture.moves.length === 1);
+  assert.deepEqual((await snapshot(page)).ids, [A,D,B,C]);
+  assert.equal((await snapshot(page)).playing, A);
+  assert.equal(await page.locator('.playlist-items').isVisible(), false);
+  await page.getByRole('button', { name:'Expand', exact:true }).click();
+  assert.equal(await page.locator('.playlist-items').isVisible(), true);
+  assert.equal(await page.evaluate(() => queueFixture.nativeToggles), 2);
+});
+
 for (const fault of ['none', 'scroll player', 'two spacers', 'wrong spacer', 'hidden spacer', 'wrong index', 'wrong order', 'foreign watch', 'different URL playlist', 'missing panel']) {
   test('watch queue with missing player playlist ID requires matching ownership and order: ' + fault, async t => {
     const page = await open(t, { sheet: true });
@@ -872,6 +930,130 @@ for (const fault of ['wrong-index', 'negative-index', 'out-of-range-index', 'inv
   assert.deepEqual(await snapshot(page), before);
 });
 
+for (const replaced of [false, true]) for (const suite of [false, true]) test(`Play next ${replaced ? 'rejects a changed queue ID during' : 'loads'} a recognised miniplayer continuation (${suite ? 'compiled suite' : 'source'})`, { timeout: 20000 }, async t => {
+  const page = await open(t, { sheet: true, homeMiniplayer: true, suite });
+  await page.evaluate(() => {
+    const panel = queueFixture.mini.querySelector('ytd-playlist-panel-renderer');
+    panel.style.cssText = 'display:block;height:70px;overflow-y:auto';
+    for (const row of panel.querySelectorAll('ytd-playlist-panel-video-renderer')) row.style.height = '50px';
+    const continuation = document.createElement('ytd-continuation-item-renderer');
+    continuation.style.cssText = 'display:block;height:20px';
+    panel.append(continuation);
+    queueFixture.owner.data.totalVideos = 4;
+    panel.addEventListener('scroll', () => {
+      if (!panel.scrollTop || queueFixture.continuationRequested) return;
+      queueFixture.continuationRequested = true;
+      setTimeout(() => {
+        queueFixture.ids.push('eeeeeeeeeee');
+        queueFixture.render();
+        continuation.remove();
+      }, 80);
+    });
+  });
+  if (replaced) await page.evaluate(() => {
+    const render = queueFixture.render;
+    queueFixture.render = () => { render(); queueFixture.owner.data.playlistId = 'TLPQdifferent'; };
+  });
+  await choose(page, D);
+  if (replaced) {
+    await page.waitForFunction(() => document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('queue changed'));
+    const result = await snapshot(page);
+    assert.deepEqual(result.adds, []);
+    assert.deepEqual(result.moves, []);
+    assert.equal(result.playing, A);
+    return;
+  }
+  await page.waitForFunction(() => queueFixture.moves.length === 1, { timeout: 10000 });
+  assert.deepEqual((await snapshot(page)).ids, [A, D, B, C, 'eeeeeeeeeee']);
+  assert.equal((await snapshot(page)).adds.length, 1);
+  assert.equal((await snapshot(page)).playing, A);
+  assert.equal(await page.evaluate(() => queueFixture.mini.querySelector('ytd-playlist-panel-renderer').scrollTop), 0);
+});
+
+test('Play next loads multiple continuation pages without changing playback', { timeout: 20000 }, async t => {
+  const page = await open(t, { sheet: true, homeMiniplayer: true });
+  await page.evaluate(() => {
+    const panel = queueFixture.mini.querySelector('ytd-playlist-panel-renderer');
+    panel.style.cssText = 'display:block;height:70px;overflow-y:auto';
+    for (const row of panel.querySelectorAll('ytd-playlist-panel-video-renderer')) row.style.height = '50px';
+    const continuation = document.createElement('ytd-continuation-item-renderer');
+    continuation.style.cssText = 'display:block;height:20px'; panel.append(continuation);
+    queueFixture.owner.data.totalVideos = 5;
+    let busy = false, step = 0;
+    panel.addEventListener('scroll', () => {
+      if (!panel.scrollTop || busy || step >= 2) return;
+      busy = true;
+      setTimeout(() => {
+        queueFixture.ids.push(step++ ? 'fffffffffff' : 'eeeeeeeeeee');
+        queueFixture.render();
+        if (step < 2) queueFixture.owner.data.totalVideos = 5;
+        else continuation.remove();
+        busy = false;
+      }, 80);
+    });
+  });
+  await choose(page, D);
+  await page.waitForFunction(() => queueFixture.moves.length === 1, { timeout: 10000 });
+  assert.deepEqual((await snapshot(page)).ids, [A, D, B, C, 'eeeeeeeeeee', 'fffffffffff']);
+  assert.equal((await snapshot(page)).playing, A);
+});
+
+test('a queue order change while its continuation loads cancels Play next', { timeout: 20000 }, async t => {
+  const page = await open(t, { sheet: true, homeMiniplayer: true });
+  await page.evaluate(() => {
+    const panel = queueFixture.mini.querySelector('ytd-playlist-panel-renderer');
+    panel.style.cssText = 'display:block;height:70px;overflow-y:auto';
+    for (const row of panel.querySelectorAll('ytd-playlist-panel-video-renderer')) row.style.height = '50px';
+    const continuation = document.createElement('ytd-continuation-item-renderer');
+    continuation.style.cssText = 'display:block;height:20px';
+    panel.append(continuation);
+    queueFixture.owner.data.totalVideos = 4;
+    panel.addEventListener('scroll', () => {
+      if (!panel.scrollTop || queueFixture.continuationRequested) return;
+      queueFixture.continuationRequested = true;
+      setTimeout(() => {
+        queueFixture.ids = ['aaaaaaaaaaa', 'ccccccccccc', 'bbbbbbbbbbb', 'eeeeeeeeeee'];
+        queueFixture.render();
+        continuation.remove();
+      }, 80);
+    });
+  });
+  await choose(page, D);
+  await page.waitForFunction(() =>
+    document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('queue changed'));
+  assert.equal((await snapshot(page)).adds.length, 0);
+  assert.equal((await snapshot(page)).moves.length, 0);
+  assert.equal((await snapshot(page)).playing, A);
+});
+
+test('an incomplete queue without a native continuation explains why Play next cannot proceed', async t => {
+  const page = await open(t, { sheet: true, homeMiniplayer: true });
+  await page.evaluate(() => { queueFixture.owner.data.totalVideos++; });
+  await choose(page, D);
+  await page.waitForFunction(() =>
+    document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('not loaded the complete queue'));
+  assert.equal((await snapshot(page)).adds.length, 0);
+});
+
+test('a foreign visible queue prevents continuing a partially loaded miniplayer queue', async t => {
+  const page = await open(t, { sheet: true, homeMiniplayer: true });
+  await page.evaluate(() => {
+    const panel = queueFixture.mini.querySelector('ytd-playlist-panel-renderer');
+    panel.style.cssText = 'display:block;height:70px;overflow-y:auto';
+    for (const row of panel.querySelectorAll('ytd-playlist-panel-video-renderer')) row.style.height = '50px';
+    const continuation = document.createElement('ytd-continuation-item-renderer');
+    continuation.style.cssText = 'display:block;height:20px'; panel.append(continuation);
+    queueFixture.owner.data.totalVideos = 4;
+    const foreign = panel.cloneNode(true);
+    foreign.polymerController = queueFixture.owner;
+    document.querySelector('ytd-app').append(foreign);
+  });
+  await choose(page, D);
+  assert.match(await page.locator('[data-yt-master-queue-status]').textContent(), /still updating/);
+  assert.equal(await page.evaluate(() => queueFixture.mini.querySelector('ytd-playlist-panel-renderer').scrollTop), 0);
+  assert.equal((await snapshot(page)).adds.length, 0);
+});
+
 for (const sheet of [false, true]) for (const state of ['accepted', 'rejected', 'already-playing', 'preparing']) test(`${sheet ? 'current sheet' : 'legacy menu'} dismisses Play next for an ${state} selection`, async t => {
   const page = await open(t, { sheet, homeMiniplayer: true, collapsed: state === 'preparing', stampDelay: 120 });
   if (state === 'rejected') await page.evaluate(() => { queueFixture.owner.canReorder = false; });
@@ -1155,10 +1337,11 @@ test('a Home warning followed by a collapsed-queue retry adds and moves only onc
   await choose(page, D);
   assert.match(await page.locator('[data-yt-master-queue-status]').textContent(), /still updating/);
   assert.equal((await snapshot(page)).adds.length, 0);
-  await page.evaluate(() => {
-    queueFixture.owner.canReorder = true;
-    queueFixture.queueToggle.click();
-  });
+  await page.evaluate(() => { queueFixture.owner.canReorder = true; });
+  // A real collapse gesture starts a new activation. A synthetic click leaves
+  // the retry in the first activation, which is guarded against duplicates.
+  await page.locator('ytd-miniplayer-info-bar button').click();
+  assert.equal(await page.evaluate(() => queueFixture.queueToggle.getAttribute('aria-expanded')), 'false');
   await choose(page, D);
   await page.waitForFunction(() => queueFixture.moves.length === 1);
   assert.deepEqual((await snapshot(page)).ids, [A, D, B, C]);
@@ -3145,3 +3328,103 @@ for (const suite of [false, true]) {
     assert.equal(result.playing, A);
   });
 }
+
+for (const suite of [false, true]) for (const mode of ['ready','rows']) test(`Play next retains the model ID during a ${mode} wait (${suite?'Suite':'source'})`, async t => {
+  const page = await open(t, { suite, homeMiniplayer: true, sheet: true });
+  await page.evaluate(mode => {
+    const f = queueFixture;
+    if (mode === 'ready') f.owner.canReorder = false;
+    else f.mini.querySelector('ytd-playlist-panel-renderer #items').replaceChildren();
+  }, mode);
+  await choose(page, D);
+  await page.evaluate(() => {
+    const f = queueFixture, render = f.render;
+    f.render = () => { render(); f.owner.data.playlistId = 'TLPQdifferent'; };
+    f.owner.canReorder = true;
+    f.render();
+  });
+  await page.waitForFunction(() => document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('queue changed'));
+  const state = await snapshot(page);
+  assert.deepEqual(state.moves, []);
+  assert.deepEqual(state.adds, []);
+  assert.deepEqual(state.ids, [A,B,C]);
+});
+
+for (const swap of [true,false]) test('first ID during miniplayer expansion stays pinned, swap ' + swap, async t => {
+  const page = await open(t, {suite:true,homeMiniplayer:true,sheet:true,collapsed:true,stampDelay:850});
+  await page.evaluate(() => {
+    const f = queueFixture;
+    f.reads = 0;
+    document.querySelector('#movie_player').getPlaylistId = () => {
+      if (f.liveId) f.reads++;
+      return f.liveId || null;
+    };
+    f.queueToggle.addEventListener('click', () => {
+      f.liveId = 'TLPQfirst';
+      dispatchEvent(new Event('yt-playlist-data-updated'));
+    });
+    const render = f.render;
+    f.render = () => { render(); f.owner.data.playlistId = f.liveId; };
+  });
+  await choose(page,D);
+  await page.waitForFunction(() => queueFixture.reads >= 2);
+  if (swap) await page.evaluate(() => { queueFixture.liveId = 'TLPQreplacement'; });
+  await page.waitForFunction(swap => swap ? document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('queue changed') : queueFixture.moves.length, swap);
+  const state = await snapshot(page);
+  assert.equal(state.adds.length, swap ? 0 : 1);
+  assert.equal(state.moves.length, swap ? 0 : 1);
+});
+
+for (const change of ['player','model','order']) test('native dispatch rejects late ' + change + ' replacement', async t => {
+  const page = await open(t, {suite:true,homeMiniplayer:true,sheet:true});
+  await page.evaluate(change => {
+    const app = document.querySelector('ytd-app'), original = app.resolveCommand;
+    Object.defineProperty(app, 'resolveCommand', { get() {
+      if (change === 'player') document.querySelector('#movie_player').getPlaylistId = () => 'TLPQother';
+      else if (change==='order') document.querySelector('#movie_player').getPlaylist=()=>[...queueFixture.ids].reverse();
+      else queueFixture.owner.data.playlistId = 'TLPQother';
+      return original;
+    }});
+  }, change);
+  await choose(page,D);
+  await page.waitForFunction(() => document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('queue changed'));
+  assert.deepEqual((await snapshot(page)).adds, []);
+});
+
+for (const mode of ['matching','empty','undefined']) test('matching model ID can arrive while waiting for reorder, '+mode, async t => {
+  const page = await open(t,{suite:true,homeMiniplayer:true,sheet:true});
+  await page.evaluate(() => { queueFixture.owner.canReorder=false; });
+  await choose(page,D);
+  await page.evaluate(mode => {
+    const f=queueFixture;
+    f.owner.canReorder=true;
+    document.querySelector('#movie_player').getPlaylistId=()=>mode==='matching'?f.owner.data.playlistId:mode==='empty'?'':undefined;
+    f.render();
+    dispatchEvent(new Event('yt-playlist-data-updated'));
+  },mode);
+  await page.waitForFunction(()=>queueFixture.moves.length===1);
+  assert.deepEqual((await snapshot(page)).ids,[A,D,B,C]);
+});
+
+for (const mode of ['reorder','drag','advert','duplicate']) test('rechecks queue readiness after resolving the command, '+mode, async t=>{
+  const page=await open(t,{suite:true,homeMiniplayer:true,sheet:true});
+  await page.evaluate(mode=>{
+    const app=document.querySelector('ytd-app'), original=app.resolveCommand;
+    Object.defineProperty(app,'resolveCommand',{get(){
+      const owner=queueFixture.owner;
+      if (mode==='duplicate') {
+        const panel=queueFixture.mini.querySelector('ytd-playlist-panel-renderer');
+        const second=panel.cloneNode(true);
+        second.polymerController=owner;
+        panel.after(second);
+      }
+      if (mode==='reorder') owner.canReorder=false;
+      if (mode==='drag') owner.ytReorderableController={dragListGroup:{isDragging:()=>true}};
+      if (mode==='advert') document.querySelector('#movie_player').classList.add('ad-showing');
+      return original;
+    }});
+  },mode);
+  await choose(page,D);
+  await page.waitForFunction(()=>document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('Nothing was added'),null,{timeout:4000});
+  assert.deepEqual((await snapshot(page)).adds,[]);
+});

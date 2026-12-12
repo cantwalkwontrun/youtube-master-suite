@@ -8,14 +8,14 @@ let browser;
 before(async () => { browser = await launchFixtureBrowser(); });
 after(async () => { await browser?.close(); });
 
-async function open(t, { modern = true, survey = false } = {}) {
+async function open(t, { modern = true, survey = false, script = suite } = {}) {
   const context = await browser.newContext({ serviceWorkers: 'block' });
   const errors = [];
   t.after(async () => { try { assert.deepEqual(errors, []); } finally { await context.close(); } });
   await context.route('**/*', route => route.request().isNavigationRequest()
     ? route.fulfill({ contentType: 'text/html', body: '<html lang="en-GB"><body><ytd-app><ytd-browse></ytd-browse><ytd-popup-container></ytd-popup-container></ytd-app></body></html>' })
     : route.abort());
-  await context.addInitScript({ content: suite });
+  await context.addInitScript({ content: script });
   const page = await context.newPage();
   page.setDefaultTimeout(3500);
   page.on('pageerror', error => errors.push(error.message));
@@ -75,6 +75,37 @@ const receipt = { data: { feedbackResponses: [{ isProcessed: true }] } };
 const confirmation = 'Got it. We’ll tune your recommendations.';
 const message = (page, id = 'first') => page.locator('#' + id + ' > span');
 const why = (page, id = 'first') => page.locator('#' + id).getByRole('button', { name: 'Tell us why' });
+
+test('moving an acknowledged card to a different owner restores its original actions', async t => {
+  const page = await open(t);
+  await submit(page);
+  await page.evaluate(value => feedback.requests[0].resolve(value), receipt);
+  await page.getByText(confirmation, { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const replacement = document.createElement('ytd-rich-item-renderer');
+    document.querySelector('ytd-browse').append(replacement);
+    replacement.append(document.querySelector('#first'));
+  });
+  await page.waitForFunction(() => document.querySelector('#first > span')?.textContent === 'Video removed');
+  assert.equal(await why(page).isVisible(), true);
+  assert.equal(await page.locator('#first').getByRole('button', { name: 'Undo' }).isVisible(), true);
+});
+
+test('removing an ancestor restores an acknowledged card before native reuse', async t => {
+  const page = await open(t);
+  await submit(page);
+  await page.evaluate(value => feedback.requests[0].resolve(value), receipt);
+  await page.getByText(confirmation, { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.removedFeedbackOwner = document.querySelector('#first').closest('ytd-rich-item-renderer');
+    window.removedFeedbackOwner.remove();
+  });
+  await page.waitForFunction(() =>
+    window.removedFeedbackOwner.querySelector('#first > span')?.textContent === 'Video removed');
+  await page.evaluate(() => document.querySelector('ytd-browse').append(window.removedFeedbackOwner));
+  assert.equal(await why(page).isVisible(), true);
+  assert.equal(await message(page).innerText(), 'Video removed');
+});
 
 for (const [layout, modern, survey] of [['modern card and survey', true, true], ['legacy card and follow-up', false, false]]) {
   test(layout + ' shows the recommendation confirmation only after YouTube processes the reason and keeps native Undo', async t => {
@@ -257,4 +288,110 @@ test('translated native feedback signals work with a container opener; a generic
     if (name === 'Undo') assert.equal(await message(page).innerText(), 'Video removed');
   }
   await page.getByText(confirmation, { exact: true }).waitFor();
+});
+
+test('a confirmed item moved to a new section loses its receipt before reuse', async t => {
+  const page = await open(t);
+  await submit(page);
+  await page.evaluate(value => feedback.requests[0].resolve(value), receipt);
+  await page.getByText(confirmation, { exact: true }).waitFor();
+  await page.evaluate(async () => {
+    const owner = document.querySelector('#first').closest('ytd-rich-item-renderer');
+    const wrapper = document.createElement('section');
+    document.querySelector('ytd-browse').append(wrapper); wrapper.append(owner);
+    await new Promise(requestAnimationFrame);
+    owner.remove();
+    await new Promise(requestAnimationFrame);
+    wrapper.append(owner);
+  });
+  assert.equal(await why(page).isVisible(), true);
+  assert.equal(await message(page).innerText(), 'Video removed');
+});
+
+for (const move of [true, false]) test(`late receipt keeps a reused Share action visible (move ${move})`, async t => {
+  const page = await open(t);
+  await submit(page);
+  await page.evaluate(move => {
+    const item = document.querySelector('#first').closest('ytd-rich-item-renderer');
+    if (move) {
+      const parent = document.createElement('section');
+      document.querySelector('ytd-browse').append(parent);
+      parent.append(item);
+    } else {
+      const action = item.querySelectorAll('button')[1];
+      action.textContent = 'Share'; action.setAttribute('aria-label', 'Share');
+    }
+  }, move);
+  await page.evaluate(value => feedback.requests[0].resolve(value), receipt);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.locator('#first > span').first().textContent(), 'Video removed');
+  assert.equal(await page.locator('#first button').nth(1).isVisible(), true);
+});
+
+test('moving an item before Submit cancels its confirmation', async t => {
+  const page = await open(t);
+  await why(page).click();
+  await page.evaluate(() => {
+    const parent = document.createElement('section');
+    document.querySelector('ytd-browse').append(parent);
+    parent.append(document.querySelector('#first').closest('ytd-rich-item-renderer'));
+  });
+  await page.getByRole('checkbox').check();
+  await page.getByRole('button',{name:'Submit'}).click();
+  await page.evaluate(value => feedback.requests[0].resolve(value), receipt);
+  assert.equal(await message(page).textContent(), 'Video removed');
+  assert.equal(await why(page).isVisible(), true);
+});
+
+test('an extra action in a confirmed row stays usable', async t => {
+  const page = await open(t);
+  await submit(page);
+  await page.evaluate(value => feedback.requests[0].resolve(value), receipt);
+  await page.getByText(confirmation, {exact:true}).waitFor();
+  await page.evaluate(() => {
+    const button = document.createElement('button'); button.textContent = 'Share';
+    document.querySelectorAll('#first button')[1].after(button);
+  });
+  await page.getByRole('button',{name:'Share'}).waitFor();
+});
+
+test('only the latest unresolved response keeps a feedback observer', async t => {
+  const script = suite.replace('pending.add(cancel);', 'pending.add(cancel); window.pendingFeedback = pending;');
+  const page = await open(t, {script});
+  for (let i = 0; i < 5; i++) await submit(page);
+  assert.equal(await page.evaluate(() => window.pendingFeedback.size), 1);
+  await page.evaluate(value => feedback.requests[4].resolve(value), receipt);
+  await page.getByText(confirmation, {exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => window.pendingFeedback.size), 0);
+});
+
+for (const attr of ['role','href']) test('confirmed feedback reveals a late interactive control with ' + attr, async t => {
+  const page=await open(t);
+  await submit(page);
+  await page.evaluate(value=>feedback.requests[0].resolve(value),receipt);
+  await page.getByText(confirmation,{exact:true}).waitFor();
+  await page.evaluate(async attr=>{
+    const node=document.createElement(attr==='role'?'span':'a');
+    node.textContent='Share';
+    document.querySelectorAll('#first button')[1].after(node);
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    node.setAttribute(attr,attr==='role'?'button':'#share');
+  },attr);
+  await page.getByText('Share',{exact:true}).waitFor({timeout:3500});
+});
+
+for(const delay of [0,8]) test('a cloned confirmation releases the reason and message after frames '+delay,async t=>{
+  const page=await open(t);
+  await submit(page);
+  await page.evaluate(value=>feedback.requests[0].resolve(value),receipt);
+  await page.getByText(confirmation,{exact:true}).waitFor();
+  await page.evaluate(async frames=>{
+    const card=document.querySelector('#first'), copy=card.cloneNode(true), anchor=document.createElement('div');
+    card.replaceWith(anchor);
+    for(let i=0;i<frames;i++) await new Promise(requestAnimationFrame);
+    anchor.replaceWith(copy);
+  },delay);
+  await why(page).waitFor({state:'visible',timeout:3500});
+  assert.equal(await message(page).innerText(),'Video removed');
 });

@@ -432,18 +432,23 @@ for (const view of ['desktop', 'miniplayer']) {
   }
 }
 
-test('fixed CSS spacing adds no resize observer or idle animation-frame loop', async t => {
+test('fixed CSS spacing observes only player size and adds no idle animation-frame loop', async t => {
   const page = await open(t, { configure: () => {
     const NativeResizeObserver = window.ResizeObserver;
     fixture.resizeObserverConstructions = 0; fixture.scheduledFrames = 0;
+    fixture.sizeTargets = new Set();
     window.ResizeObserver = class extends NativeResizeObserver {
       constructor(callback) { super(callback); fixture.resizeObserverConstructions++; }
+      observe(target) { fixture.sizeTargets.add(target); super.observe(target); }
+      unobserve(target) { fixture.sizeTargets.delete(target); super.unobserve(target); }
+      disconnect() { fixture.sizeTargets.clear(); super.disconnect(); }
     };
     const nativeFrame = window.requestAnimationFrame.bind(window);
     window.requestAnimationFrame = callback => { fixture.scheduledFrames++; return nativeFrame(callback); };
   } }); await ready(page);
   await page.waitForTimeout(150);
-  assert.equal(await page.evaluate(() => fixture.resizeObserverConstructions), 0);
+  assert.equal(await page.evaluate(() => fixture.resizeObserverConstructions), 1);
+  assert.deepEqual(await page.evaluate(() => [...fixture.sizeTargets].map(el=>el.id)), ['movie_player']);
   const before = await page.evaluate(() => fixture.scheduledFrames);
   await page.waitForTimeout(250);
   assert.equal(await page.evaluate(() => fixture.scheduledFrames), before, 'Unchanged geometry must not schedule frames continuously');
@@ -454,12 +459,14 @@ test('fixed CSS spacing adds no resize observer or idle animation-frame loop', a
   await page.evaluate(() => fixture.restamp(true));
   await page.waitForTimeout(150);
   assert.equal(await page.locator('#items [data-ywlc-queue-step]').count(), 36);
-  assert.equal(await page.evaluate(() => fixture.resizeObserverConstructions), 0);
+  assert.equal(await page.evaluate(() => fixture.resizeObserverConstructions), 1);
+  assert.deepEqual(await page.evaluate(() => [...fixture.sizeTargets].map(el=>el.id)), ['movie_player']);
   const restampedFrames = await page.evaluate(() => fixture.scheduledFrames);
   await page.waitForTimeout(150);
   assert.equal(await page.evaluate(() => fixture.scheduledFrames), restampedFrames, 'Native restamping must settle without a frame loop');
   await page.evaluate(() => fixture.disposeSteps());
   assert.equal(await page.locator('#items [data-ywlc-queue-step]').count(), 0);
+  assert.equal(await page.evaluate(()=>fixture.sizeTargets.size),0);
   const disposedFrames = await page.evaluate(() => fixture.scheduledFrames);
   await page.evaluate(() => { fixture.items.children[0].style.height = '96px'; window.dispatchEvent(new Event('resize')); });
   await page.waitForTimeout(150);
@@ -856,3 +863,148 @@ for (const suite of [false, true]) {
     await unchangedPlayback(page);
   });
 }
+
+test('a retired parent, missing handle and inserted thumbnails do not reread the queue', async t => {
+  const page = await open(t, {suite:true}); await ready(page);
+  const results = await page.evaluate(async () => {
+    const { panel, items } = fixture;
+    const settle = async () => { for (let i=0;i<5;i++) await new Promise(requestAnimationFrame); };
+    const old = document.createElement('div'), next = document.createElement('div');
+    panel.after(old, next); old.append(panel); await settle();
+    next.append(panel); await settle();
+    const row = items.querySelector('[data-video-id="queue000001"]');
+    row.querySelector('.playlist-drag-handle').remove();
+    await settle();
+    let reads = 0;
+    for (const node of items.children) {
+      const value = node.data;
+      Object.defineProperty(node,'data',{configurable:true,get(){reads++; return value;}});
+    }
+    const title=document.createElement('span');
+    panel.prepend(title);
+    await settle();
+    const counts = [];
+    for (const mutate of [() => title.append(document.createElement('span')),
+        () => {title.hidden=!title.hidden;},
+        () => {title.textContent+='a';},
+        () => old.append(document.createElement('div')),
+        () => row.dispatchEvent(new PointerEvent('pointerover',{bubbles:true})),
+        () => row.append(document.createElement('img')),
+        () => { const image=document.createElement('yt-img-shadow'); image.append(document.createElement('img')); row.append(image); },
+        () => next.append(document.createElement('span'))]) {
+      reads = 0;
+      for (let i=0;i<3;i++) { mutate(); await settle(); }
+      counts.push(reads);
+    }
+    panel.remove(); await settle();
+    return {counts, retained: items.querySelectorAll('[data-ywlc-queue-step]').length};
+  });
+  assert.deepEqual(results, {counts:[0,0,0,0,0,0,0,0], retained:0});
+});
+
+test('wrapper and player detach and return without queue events', async t => {
+  const page = await open(t,{suite:true});
+  await ready(page);
+  await page.evaluate(() => {
+    const wrapper = document.createElement('div');
+    fixture.panel.after(wrapper);
+    wrapper.append(fixture.panel);
+    fixture.wrapper = wrapper;
+    fixture.playerNode = document.querySelector('#movie_player');
+  });
+  for (const name of ['wrapper','playerNode']) {
+    await page.evaluate(async name => {
+      for(let i=0;i<4;i++) await new Promise(requestAnimationFrame);
+      fixture.anchor=document.createElement('div');
+      fixture[name].replaceWith(fixture.anchor);
+    },name);
+    await page.waitForFunction(()=>!fixture.items.querySelector('[data-ywlc-queue-step]'),null,{timeout:3500});
+    await page.evaluate(name=>fixture.anchor.replaceWith(fixture[name]),name);
+    await ready(page);
+  }
+});
+
+test('step controls recover from panel, host and advert visibility transitions', async t=>{
+  const page=await open(t,{suite:true});
+  await ready(page);
+  for (const reason of ['panel','host','advert']) {
+    for (const hide of [true,false]) {
+      await page.evaluate(({reason,hide})=>{
+        if(reason==='panel') fixture.panel.hidden=hide;
+        if(reason==='host') document.querySelector('#player').hidden=hide;
+        if(reason==='advert') document.querySelector('#movie_player').classList.toggle('ad-showing',hide);
+      },{reason,hide});
+      await page.waitForFunction(n=>fixture.items.querySelectorAll('[data-ywlc-queue-step]').length===n,hide?0:36,{timeout:3500});
+    }
+  }
+  await unchangedPlayback(page);
+});
+
+test('step controls detect late nested miniplayer queue beside a hidden panel', async t=>{
+  const page=await open(t,{suite:true});
+  await ready(page);
+  await page.evaluate(async()=>{
+    const panel=fixture.panel, mini=document.createElement('ytd-miniplayer'), wrap=document.createElement('div');
+    panel.hidden=true;
+    document.querySelector('ytd-app').append(mini);
+    mini.append(document.querySelector('#movie_player'),wrap);
+    for(let i=0;i<6;i++) await new Promise(requestAnimationFrame);
+    const copy=panel.cloneNode(true);
+    copy.hidden=false;
+    copy.polymerController=fixture.owner;
+    [...copy.querySelector('#items').children].forEach((node,i)=>{node.data=fixture.items.children[i].data;});
+    wrap.append(copy);
+  });
+  await page.waitForFunction(()=>document.querySelectorAll('ytd-miniplayer [data-ywlc-queue-step]').length===36,null,{timeout:3500});
+  assert.equal(await page.evaluate(()=>fixture.items.querySelectorAll('[data-ywlc-queue-step]').length),0);
+});
+
+test('step controls reject a second matching panel appearing during Enter',async t=>{
+  const page=await open(t,{suite:true});
+  await ready(page);
+  await page.evaluate(()=>{
+    const panel=fixture.panel, copy=panel.cloneNode(true);
+    copy.querySelectorAll('[data-ywlc-queue-step]').forEach(node=>node.remove());
+    copy.polymerController=fixture.owner;
+    [...copy.querySelector('#items').children].forEach((node,i)=>{node.data=fixture.items.children[i].data;});
+    copy.hidden=true;
+    panel.after(copy);
+    fixture.items.children[1].querySelector('[data-ywlc-queue-step="up"]').focus();
+    window.addEventListener('keydown',()=>{ copy.hidden=false; },{capture:true,once:true});
+  });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>!fixture.items.querySelector('[data-ywlc-queue-step]'),null,{timeout:3500});
+  assert.equal(await page.evaluate(()=>fixture.dropCalls.length),0);
+});
+
+for(const mode of ['last row','player width','hidden sibling']) test('step recovery after replacing '+mode,async t=>{
+  const page=await open(t,{suite:true,view:mode==='hidden sibling'?'miniplayer':'desktop'});
+  await ready(page);
+  await page.evaluate(mode=>{
+    const {items,panel}=fixture;
+    if(mode==='last row') {
+      fixture.last=items.lastElementChild;
+      fixture.last.remove();
+    } else if(mode==='player width') {
+      document.querySelector('#movie_player').style.setProperty('max-width','0','important');
+    } else {
+      fixture.extra=document.createElement('div');
+      panel.after(fixture.extra);
+      panel.hidden=true;
+    }
+  },mode);
+  await page.waitForFunction(()=>!fixture.items.querySelector('[data-ywlc-queue-step]'),null,{timeout:3500});
+  await page.evaluate(mode=>{
+    if(mode==='last row') fixture.items.append(fixture.last);
+    else if(mode==='player width') document.querySelector('#movie_player').style.removeProperty('max-width');
+    else {
+      const copy=fixture.panel.cloneNode(true);
+      copy.hidden=false;
+      copy.polymerController=fixture.owner;
+      [...copy.querySelector('#items').children].forEach((node,i)=>{node.data=fixture.items.children[i].data;});
+      fixture.extra.append(copy);
+    }
+  },mode);
+  await page.waitForFunction(()=>document.querySelectorAll('[data-ywlc-queue-step]').length===36,null,{timeout:3500});
+  assert.equal(await page.evaluate(()=>fixture.dropCalls.length),0);
+});

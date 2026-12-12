@@ -459,7 +459,7 @@ test("two thousand unrelated comment batches perform no player discovery or layo
   assert.equal(harness.timers.size, 0);
 });
 
-test("unknown and player-containing comment batches retain native player discovery", () => {
+test("a new player schedules discovery while a plain overlay leaves the toolbar alone", () => {
   for (const structural of [false, true]) {
     const harness = createHarness();
     const container = harness.document.body.appendChild(
@@ -476,7 +476,10 @@ test("unknown and player-containing comment batches retain native player discove
     }
     container.appendChild(wrapper);
     harness.flushMutations();
-    assert.ok(queries > 0, structural ? "nested player topology" : "unknown layout");
+    assert.equal(queries, 0, "checking changed nodes must not read the active player's layout");
+    assert.equal(harness.timers.size > 0, structural, "only a change in player topology schedules discovery");
+    harness.settle();
+    assert.equal(queries > 0, structural, "deferred discovery checks the new player");
   }
 });
 

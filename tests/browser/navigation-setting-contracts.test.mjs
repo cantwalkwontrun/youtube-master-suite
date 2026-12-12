@@ -29,7 +29,7 @@ async function open(t, preferences, path = '/watch?v=aaaaaaaaaaa', navigation) {
         body: `<!doctype html><script>location.replace(${JSON.stringify(destination)})</script>`,
       });
       const watchId = url.pathname === '/watch' ? url.searchParams.get('v') : url.pathname.split('/')[2];
-      const body = /^\/watch(?:\/|$)/.test(url.pathname) && /^[\w-]{11}$/.test(watchId ?? '')
+      const body = !navigation.holdPlayerId && /^\/watch(?:\/|$)/.test(url.pathname) && /^[\w-]{11}$/.test(watchId ?? '')
         ? routeHtml.replace("playerId: 'aaaaaaaaaaa'", `playerId: '${watchId}'`)
         : routeHtml;
       return route.fulfill({ contentType: 'text/html', headers: { 'referrer-policy': 'no-referrer' }, body });
@@ -101,6 +101,42 @@ test('reopening the same shared Short in one tab tries the regular player each t
     await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
   }
   assert.deepEqual(navigation.visits, [short, regular, short, regular, short, regular]);
+});
+
+test('reopening the same Short from an external referrer starts a fresh conversion', async t => {
+  const short = '/shorts/bbbbbbbbbbb?si=synthetic-share';
+  const regular = '/watch?v=bbbbbbbbbbb';
+  const navigation = { visits: [], redirects: new Map() };
+  const page = await open(t, { redirectShorts: true }, short, navigation);
+  await page.waitForURL('https://www.youtube.com' + regular, { timeout: 5000 });
+  await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  await page.waitForFunction(() => Boolean(JSON.parse(sessionStorage.getItem('ytppl-shorts-navigation'))?.watchEntry));
+  for (let visit = 0; visit < 2; visit++) {
+    await page.goto('https://www.youtube.com' + short, { waitUntil: 'commit', referer: 'https://example.com/' });
+    await page.waitForURL('https://www.youtube.com' + regular, { timeout: 5000 });
+    await page.waitForFunction(() => Boolean(JSON.parse(sessionStorage.getItem('ytppl-shorts-navigation'))?.watchEntry));
+  }
+  assert.deepEqual(navigation.visits, [short, regular, short, regular, short, regular]);
+});
+
+test('late player metadata confirms the watch page for a later Short visit', { timeout: 20000 }, async t => {
+  const short = '/shorts/bbbbbbbbbbb?si=synthetic-share';
+  const regular = '/watch?v=bbbbbbbbbbb';
+  const navigation = { visits: [], redirects: new Map(), holdPlayerId: true };
+  const page = await open(t, { redirectShorts: true }, short, navigation);
+  await page.waitForURL('https://www.youtube.com' + regular, { timeout: 5000 });
+  await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  await page.waitForTimeout(3500);
+  assert.equal(await page.evaluate(() => Boolean(JSON.parse(sessionStorage.getItem('ytppl-shorts-navigation'))?.watchEntry)), false);
+  await page.evaluate(() => {
+    fixture.playerId = 'bbbbbbbbbbb';
+    document.querySelector('video').dispatchEvent(new Event('loadedmetadata', { bubbles: true }));
+  });
+  await page.waitForFunction(() => Boolean(JSON.parse(sessionStorage.getItem('ytppl-shorts-navigation'))?.watchEntry));
+  navigation.holdPlayerId = false;
+  await page.goto('https://www.youtube.com' + short, { waitUntil: 'commit' });
+  await page.waitForURL('https://www.youtube.com' + regular, { timeout: 5000 });
+  assert.deepEqual(navigation.visits, [short, regular, short, regular]);
 });
 
 test('a scripted return after loading the watch player keeps the redirect bound', async t => {

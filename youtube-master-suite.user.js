@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.174
+// @version      1.2.185
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      GNU GPLv3
@@ -92,7 +92,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.174";
+  const MASTER_VERSION = "1.2.185";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -481,19 +481,28 @@
       return false;
     }
 
-    for (const [target, options] of registrations) {
-      // Reject irrelevant types/attributes before asking the DOM about scope.
-      // Shared delivery includes records requested only by other modules.
-      const matchesType =
-        (mutation.type === "childList" && options.childList) ||
+    function matchesType(options) {
+      return (mutation.type === "childList" && options.childList) ||
         (mutation.type === "characterData" && options.characterData) ||
         (mutation.type === "attributes" && options.attributes &&
           (!options.attributeFilter || options.attributeFilter.includes(mutation.attributeName)));
-      if (!matchesType) continue;
-      if (
-        mutation.target === target ||
-        (options.subtree && target.contains(mutation.target))
-      ) {
+    }
+
+    // A queue can register hundreds of individual rows. Only the record's
+    // target and its DOM ancestors can match. parentNode stops at a shadow root,
+    // just as contains() does, and follows the live tree if nodes were moved.
+    if (registrations.size > 16) {
+      for (let node = mutation.target; node; node = node.parentNode) {
+        const options = registrations.get(node);
+        if (options && (node === mutation.target || options.subtree) && matchesType(options)) return true;
+      }
+      return false;
+    }
+
+    // Small observers can reject unrelated record types without walking the DOM.
+    for (const [target, options] of registrations) {
+      if (matchesType(options) &&
+          (mutation.target === target || (options.subtree && target.contains(mutation.target)))) {
         return true;
       }
     }
@@ -3148,9 +3157,21 @@
   return { key, normaliseChannelId, validateRules, read, save, getRules, hasEnabledRules, channelFromCard, channelCandidatesFromCard, handleCandidatesFromCard, channelIdentityFromCard, rememberResolvedChannel, rememberLookup:rememberResolvedChannel, isResolvedChannel, videoIdFromCard, compareAgeLimits, cardFilterReason, isCardTooOld };
 };
   const createSettingsWriteGuard = function createSettingsWriteGuard({ locks, getCoordinationStorage, getValue, setValue, getMainRecord, newRevision,
-  key = 'yt-master-suite.settings-write.v1' }) {
+  recoverInterrupted = false, protectWrite, key = 'yt-master-suite.settings-write.v1' }) {
   const conflict = () => ({ ok: false, conflict: true,
     error: 'Saved settings are still synchronising or changed in another tab. Keep your draft and try again.' });
+  // Never expose recovery data to the page. A new instance can finish a
+  // failed confirmation only with the exact proof saved in protected storage.
+  const recoveryKey = key.replace(/(:recovered)?$/, '.interrupted$1');
+  let pendingReceipt = null;
+  function rememberFailure() {
+    if (recoverInterrupted && !protectWrite && pendingReceipt) {
+      try { setValue(recoveryKey, JSON.stringify(pendingReceipt)); } catch { /* Same-tab retry still works. */ }
+    }
+    return unconfirmed();
+  }
+  const unconfirmed = () => ({ ok: false, conflict: true, unconfirmed: true,
+    error: 'The settings were written but could not be confirmed. Keep this tab open and retry here to finish the save.' });
   let recoveryReceipt = null;
   try {
     // After clearing site data, a newly opened tab can re-establish the opaque
@@ -3173,27 +3194,55 @@
           return true;
         };
         const confirmReceipt = (after, receipt) => {
+          const confirmed = () => getValue(key, null) === receipt &&
+            getMainRecord() === after && coordination.getItem(key) === next;
           for (let attempt = 0; attempt < 2; attempt++) {
             try {
               if (coordination.getItem(key) !== next || getMainRecord() !== after) return false;
               const current = getValue(key, null);
-              if (current === receipt) return true;
+              if (current === receipt) return confirmed();
               if (current !== rawReceipt) return false;
               setValue(key, receipt);
-              if (getValue(key, null) === receipt) return true;
+              if (confirmed()) return true;
             } catch {
               // A synchronous storage error can occur just before or after
               // writing the receipt. Recheck our reservation before retrying.
             }
           }
-          return coordination.getItem(key) === next && getMainRecord() === after && getValue(key, null) === receipt;
+          return confirmed();
         };
         try {
           coordination = getCoordinationStorage();
           revision = coordination.getItem(key);
           rawReceipt = getValue(key, null);
-          const committed = JSON.parse(rawReceipt);
           before = getMainRecord();
+          if (recoverInterrupted && !pendingReceipt) {
+            const proof = getValue(recoveryKey, null);
+            if (typeof proof === 'string' && proof) {
+              let saved;
+              try { saved = JSON.parse(proof); }
+              catch { /* An unusable journal cannot override the committed record checks below. */ }
+              if (typeof revision === 'string' && revision && saved?.revision === revision &&
+                  saved.value === before && saved.previous === rawReceipt &&
+                  saved.receipt === JSON.stringify({ revision, value: before })) pendingReceipt = saved;
+            }
+          }
+          if (pendingReceipt) {
+            const pending = pendingReceipt;
+            if (revision === pending.revision && before === pending.value && rawReceipt === pending.previous) {
+              next = revision;
+              if (!confirmReceipt(before, pending.receipt)) return unconfirmed();
+              rawReceipt = pending.receipt;
+              next = undefined;
+            }
+            // Do not clear another revision's evidence.
+            if (recoverInterrupted && rawReceipt === pending.receipt &&
+                getValue(recoveryKey, null) === JSON.stringify(pending)) {
+              try { setValue(recoveryKey, null); } catch { /* A committed revision supersedes its proof. */ }
+            }
+            pendingReceipt = null;
+          }
+          const committed = JSON.parse(rawReceipt);
           if (revision === null && committed && committed.value === before && rawReceipt === recoveryReceipt) {
             coordination.setItem(key, committed.revision);
             revision = coordination.getItem(key);
@@ -3206,16 +3255,41 @@
           next = newRevision();
           coordination.setItem(key, next);
           if (coordination.getItem(key) !== next) return conflict();
-          const result = write();
+          let staged, prepared = false, preparedValue;
+          const prepare = value => {
+            prepared = false;
+            if (value === before) return; // Includes rollback to the original.
+            if (coordination.getItem(key) !== next || getMainRecord() !== before ||
+                getValue(key, null) !== rawReceipt) throw Error('Settings changed before writing');
+            const receipt = JSON.stringify({ revision: next, value });
+            staged = JSON.stringify({ revision: next, value, previous: rawReceipt, receipt });
+            setValue(recoveryKey, staged);
+            if (getValue(recoveryKey, null) !== staged || coordination.getItem(key) !== next ||
+                getMainRecord() !== before || getValue(key, null) !== rawReceipt) throw Error('Cannot protect changes');
+            preparedValue = value;
+            prepared = true;
+          };
+          const result = protectWrite ? protectWrite(prepare, write) : write();
           const after = getMainRecord();
           if (after === before) {
             if (!restoreRevision()) return conflict();
           } else {
+            // A storage adapter can catch a failed preparation and return a
+            // failure result while another writer has changed the record.
+            if (protectWrite && (!prepared || preparedValue !== after)) return conflict();
             const receipt = JSON.stringify({ revision: next, value: after });
-            if (!confirmReceipt(after, receipt)) return conflict();
+            pendingReceipt = { revision: next, value: after, previous: rawReceipt, receipt };
+            if (!confirmReceipt(after, receipt)) return rememberFailure();
+            pendingReceipt = null;
+          }
+          if (staged) {
+            try {
+              if (getValue(recoveryKey, null) === staged) setValue(recoveryKey, null);
+            } catch { /* The committed receipt or restored revision supersedes the proof. */ }
           }
           return result;
         } catch {
+          if (pendingReceipt) return rememberFailure();
           // Release only our own failed reservation when neither the protected
           // record nor its receipt changed. Ambiguous partial writes stay blocked.
           try {
@@ -3230,6 +3304,15 @@
 };
   let storage;
   let storageApis;
+  // Preparations exist only during the synchronous, locked write. Both
+  // preferences and the independently saved corner use this same adapter.
+  const preparations = new Map();
+  function protectRecord(name) {
+    return (prepare, write) => {
+      preparations.set(name, prepare);
+      try { return write(); } finally { preparations.delete(name); }
+    };
+  }
   const openSuiteStorage = recoverEmpty => (async function initialiseIsolatedStorage({ createAdapter, adapterOptions = {}, locks,
   getLegacyStorage = adapterOptions.getLegacyStorage, timeoutMs = 10000, recoverEmpty = false,
   setTimeout: scheduleTimeout = globalThis.setTimeout,
@@ -3494,7 +3577,12 @@
     },
   });
 },
-    adapterOptions: { ...storageApis, getLegacyStorage: () => window.localStorage },
+    adapterOptions: { ...storageApis, getLegacyStorage: () => window.localStorage,
+      setValue(name, value) {
+        preparations.get(name)?.(value);
+        return storageApis.setValue(name, value);
+      },
+    },
     locks: navigator.locks, recoverEmpty,
   });
   try {
@@ -3590,6 +3678,13 @@
     setStyle,
     settings: createSuiteSettings(() => storage, () => Boolean(document.documentElement?.hasAttribute("dark")), createFeatureCatalogue(), menuLayout),
     menuLayout,
+    isUnrelatedFeedDecorationMutation: function isUnrelatedFeedDecorationMutation(mutation) {
+  const target = mutation.target;
+  if (mutation.type !== 'childList' || !target?.matches?.('.return-youtube-dislike')) return false;
+  if ([...mutation.addedNodes, ...mutation.removedNodes].some(node => node.nodeType !== 3)) return false;
+  if (!target.closest('ytd-rich-grid-media,yt-lockup-view-model,ytd-video-renderer,ytd-grid-video-renderer')) return false;
+  return !target.closest('a[href],button,[role="button"],ytd-badge-supported-renderer,yt-badge-view-model,badge-shape,yt-badge-shape,.badge,.badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost,ytd-thumbnail-overlay-time-status-renderer,yt-thumbnail-overlay-badge-view-model,yt-thumbnail-bottom-overlay-view-model,[overlay-style],#metadata-line,#metadata,.yt-content-metadata-view-model__metadata-text,.ytContentMetadataViewModelMetadataText,yt-lockup-metadata-view-model,yt-lockup-metadata-view-model-wiz,ytd-video-meta-block,.yt-lockup-metadata-view-model__title');
+},
     createMenuEditor: function createMenuEditor(document, layouts, options) {
   const el = (tag, text, className) => {
     const node = document.createElement(tag);
@@ -3804,8 +3899,25 @@
 },
     classifyFilm: function classifyCatalogueFilm(card) {
   const selector = 'ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
-  const labels = [...card.querySelectorAll(selector)].map(node => (node.textContent || '').trim());
-  let catalogue = card.matches('ytd-movie-renderer') || Boolean(card.querySelector('ytd-movie-renderer,ytd-badge-supported-renderer .badge-style-type-ypc,ytd-badge-supported-renderer .badge-style-type-ypc-green,ytd-badge-supported-renderer .badge-style-type-ypc-transparent'));
+  const visibleBadge = node => {
+    if (node.closest('[hidden]')) return false;
+    // Inspect just the badge branch. The suite can hide the entire card.
+    for (let el = node; el && el !== card; el = el.parentElement) {
+      const css = el.ownerDocument.defaultView.getComputedStyle(el);
+      if (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse') return false;
+    }
+    return true;
+  };
+  const labels = [...card.querySelectorAll(selector)].filter(visibleBadge).map(node => {
+    if (!node.firstElementChild) return node.textContent.trim();
+    const walker = node.ownerDocument.createTreeWalker(node, 4);
+    let value = '';
+    for (let part = walker.nextNode(); part; part = walker.nextNode()) {
+      if (visibleBadge(part.parentElement)) value += part.data;
+    }
+    return value.trim();
+  });
+  let catalogue = card.matches('ytd-movie-renderer') || [...card.querySelectorAll('ytd-movie-renderer,ytd-badge-supported-renderer .badge-style-type-ypc,ytd-badge-supported-renderer .badge-style-type-ypc-green,ytd-badge-supported-renderer .badge-style-type-ypc-transparent')].some(visibleBadge);
   const nativeData = node => {
     try { return typeof node?.componentProps?.data === 'function' ? node.componentProps.data() : (node?.inst || node?.polymerController || node)?.data; }
     catch { return null; }
@@ -3822,7 +3934,7 @@
     for (const candidate of [model, model?.videoRenderer, model?.content?.videoRenderer, model?.movieRenderer, model?.content?.movieRenderer])
       if (Array.isArray(candidate?.badges)) candidate.badges.slice(0, 8).forEach(inspectBadge);
   }
-  for (const node of [...card.querySelectorAll('ytd-badge-supported-renderer')].slice(0, 8)) {
+  for (const node of [...card.querySelectorAll('ytd-badge-supported-renderer')].filter(visibleBadge).slice(0, 8)) {
     const data = nativeData(node);
     (Array.isArray(data) ? data.slice(0, 8) : [data]).forEach(inspectBadge);
   }
@@ -6415,11 +6527,13 @@
     }),
   });
   const writeMainSettings = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.settings.key)),
     key: coordinationKey('yt-master-suite.settings-write.v1'), locks: navigator.locks, getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
     getMainRecord: () => storage.getItem(suite.settings.key), newRevision: () => window.crypto.randomUUID(),
   });
   suite.writeCorner = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.settings.cornerKey)),
     key: coordinationKey('yt-master-suite.corner-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
@@ -8103,6 +8217,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (featureControlsStarted) return;
     featureControlsStarted = true;
     const options = { document, window, preferences: suite.settings.initial, menuLayout: suite.menuLayout, classifyFilm: suite.classifyFilm,
+      isUnrelatedFeedDecorationMutation: suite.isUnrelatedFeedDecorationMutation,
       MutationObserver: SharedMutationObserver,
       reportError: () => reportModuleError('suiteSettings', 'optional controls', new Error('An optional control could not initialise.')) };
     for (const install of [function installPlayerControls({ document, window, preferences = {}, MutationObserver = window.MutationObserver, reportError = () => {} }) {
@@ -8524,7 +8639,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     for (const [url, timer] of downloads) { window.clearTimeout(timer); window.URL.revokeObjectURL(url); } downloads.clear();
     for (const [target, type, callback] of listeners) target.removeEventListener(type, callback, true);
   };
-}, function installDiscoveryControls({ document, window, preferences = {}, classifyFilm = classifyCatalogueFilm, MutationObserver = window.MutationObserver, reportError = () => {} }) {
+}, function installDiscoveryControls({ document, window, preferences = {}, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
   const p = preferences, root = document.documentElement;
   const keys = ['homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
   if (!root || (!['free','paid','none'].includes(p.filmVisibility) && !keys.some(key => p[key] === true) && !['dark','light'].includes(p.interfaceTheme) && !/^[2-6]$/.test(p.feedColumns || '') && !/^[3-6]$/.test(p.shortsColumns || '') && !['small','medium','large'].includes(p.searchThumbnailSize))) return () => {};
@@ -8652,16 +8767,35 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       return Number.isFinite(result) && result >= 0 && (match[2] || Number.isInteger(result)) ? result : null;
     } catch { return null; }
   }
+  function badgeVisible(node, card) {
+    if (node.closest('[hidden]')) return false;
+    // Inspect just the badge branch. The suite can hide the entire card.
+    for (let el = node; el && el !== card; el = el.parentElement) {
+      const css = el.ownerDocument.defaultView.getComputedStyle(el);
+      if (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse') return false;
+    }
+    return true;
+  }
+  function badgeText(node) {
+    const card = canonicalCard(node);
+    if (!node.firstElementChild) return badgeVisible(node, card) ? text(node) : '';
+    const walker = document.createTreeWalker(node, 4);
+    let value = '';
+    for (let part = walker.nextNode(); part; part = walker.nextNode()) {
+      if (badgeVisible(part.parentElement, card)) value += part.data;
+    }
+    return value.replace(/\s+/g, ' ').trim();
+  }
   function filterReason(card) {
     if (!eligibleFeed() || card.closest(excluded) || !card.closest(feedSurface)) return '';
     if (p.hideFeedAiContent) {
       const badges = card.querySelectorAll('ytd-badge-supported-renderer,yt-badge-view-model,.ytBadgeShapeBadgeText,.yt-badge-shape__text');
       for (const badge of badges) {
-        if (canonicalCard(badge) !== card || badge.closest('a#video-title,.yt-lockup-metadata-view-model__title,.ytms-discovery-channel-heading')) continue;
-        if (/^(?:AI|Made with AI|AI-generated|Altered or synthetic content)$/i.test(text(badge))) return 'AI-labelled video';
+        if (canonicalCard(badge) !== card || badge.closest('[hidden],a#video-title,.yt-lockup-metadata-view-model__title,.ytms-discovery-channel-heading')) continue;
+        if (/^(?:AI|Made with AI|AI-generated|Altered or synthetic content)$/i.test(badgeText(badge))) return 'AI-labelled video';
       }
     }
-    const badges = p.hideFeedDubbed ? [...card.querySelectorAll('ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost')].map(text) : [];
+    const badges = p.hideFeedDubbed ? [...card.querySelectorAll('ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost')].filter(node => !node.closest('[hidden]')).map(badgeText) : [];
     const metadata = p.hideFeedVods || p.hideFeedLowViews ? [...card.querySelectorAll('#metadata-line span,.yt-content-metadata-view-model__metadata-text,.ytContentMetadataViewModelMetadataText')].map(text) : [];
     const nativeLinks = p.hideFeedPlaylists ? [...card.querySelectorAll('a#thumbnail,a#video-title,a.yt-lockup-view-model__content-image,a.yt-lockup-metadata-view-model__title')] : [];
     if (p.hideFeedPlaylists && (card.matches('ytd-playlist-renderer') || nativeLinks.some(a => { try { const u = new window.URL(a.href); return u.origin === window.location.origin && u.pathname === '/playlist' && u.searchParams.has('list'); } catch { return false; } }))) return 'Playlist';
@@ -8773,7 +8907,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   }
   function navigationAnchor(kind) {
     let anchor;
-    if (kind === 'subscriptions') anchor = [...document.querySelectorAll('ytd-guide-renderer a[href],ytd-mini-guide-renderer a[href]')].find(a => a.getAttribute('href') === '/feed/subscriptions');
+    if (kind === 'subscriptions') anchor = [...document.querySelectorAll('ytd-guide-renderer a[href],ytd-mini-guide-renderer a[href]')].find(a => !a.closest('[inert]') && a.getAttribute('href') === '/feed/subscriptions');
     else anchor = [...document.querySelectorAll('ytd-browse yt-tab-shape a[href],ytd-browse tp-yt-paper-tab a[href]')].find(a => { try { const u = new window.URL(a.href); return u.origin === window.location.origin && u.pathname.replace(/\/$/,'') === route().replace(/\/$/,'')+'/videos'; } catch { return false; } });
     return anchor && !anchor.closest('[inert]') ? anchor : null;
   }
@@ -8857,9 +8991,11 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   const searchAiSurfaces = ['yt-ai-search-input-view-model','yt-ai-search-result-section-renderer','yt-ai-search-ghost-card-view-model','ytd-shelf-renderer'].map(selector => 'ytd-search '+selector).join(',');
   function affectsFilm(record, element, inBadge) {
     if (inBadge) return true;
+    if (record.attributeName === 'hidden' || record.attributeName === 'style') return Boolean(element.querySelector(filmStructure));
     if (record.type === 'attributes') {
       // Class changes can turn a former native badge into a plain span.
-      if (record.attributeName === 'class') return /(?:^|\s)(?:badge(?:-label|-style-type-ypc(?:-green|-transparent)?)?|ytBadgeShapeBadgeText|yt-badge-shape__text|ytThumbnailOverlayBadgeViewModelHost)(?:\s|$)/.test(record.oldValue || '');
+      if (record.attributeName === 'class') return Boolean(element.firstElementChild && element.querySelector(filmBadges)) ||
+        /(?:^|\s)(?:badge(?:-label|-style-type-ypc(?:-green|-transparent)?)?|ytBadgeShapeBadgeText|yt-badge-shape__text|ytThumbnailOverlayBadgeViewModelHost)(?:\s|$)/.test(record.oldValue || '');
       return record.attributeName === 'href' && element.matches('a#thumbnail,a#video-title,a.yt-lockup-view-model__content-image,a.yt-lockup-metadata-view-model__title');
     }
     if (element.matches(cardSelector + ',ytd-rich-grid-media')) return true;
@@ -8874,8 +9010,20 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const feedIsEligible = filters && eligibleFeed();
     let changed = false;
     for (const m of mutations) {
+      if (isUnrelatedFeedDecorationMutation(m)) continue;
       const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
       if (!el) continue;
+      const surfaceStyle = feedIsEligible && (m.attributeName === 'class' || m.attributeName === 'style') &&
+        el.matches(feedSurface + ',ytd-browse,ytd-search');
+      if (!surfaceStyle && m.attributeName === 'style' && !el.closest(filmBadges + ',yt-badge-view-model') &&
+          !(el.firstElementChild && el.closest(cardSelector) && el.querySelector(filmBadges + ',yt-badge-view-model'))) continue;
+      if ((surfaceStyle && !targets.has(el)) || (feedIsEligible && m.attributeName === 'hidden' && !el.hidden && !el.closest(cardSelector) &&
+          (el.closest(feedSurface) || el.matches('ytd-browse,ytd-search')))) {
+        for (const child of el.querySelectorAll(cardSelector)) {
+          const visibleCard = canonicalCard(child);
+          if (visibleCard) { filmResults.delete(visibleCard); pendingCards.add(visibleCard); changed = true; }
+        }
+      }
       if (!targets.has(el)) {
         let scope = null;
         if (!el.closest('#ytms-settings-dialog,#ytms-age-dialog,.html5-video-player')) {
@@ -8887,7 +9035,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
             ignoreCard,
             inFilmBadge: card && !ignoreCard && watchFilm && Boolean(el.closest(filmBadges)),
             isSearchAi: onSearch && Boolean(el.closest(searchAiSurfaces)),
-            isNavigation: !ignoreCard && Boolean(el.closest('ytd-masthead,ytd-guide-renderer,yt-tab-group-shape,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer')),
+            isNavigation: !ignoreCard && Boolean(el.closest('ytd-masthead,ytd-guide-renderer,ytd-mini-guide-renderer,yt-tab-group-shape,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer')),
           };
         }
         targets.set(el, scope);
@@ -8909,7 +9057,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       for (const node of m.addedNodes) if (node.nodeType === 1) {
         if (filters && node.matches(cardSelector)) { const card = canonicalCard(node); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
         if (filters) for (const child of node.querySelectorAll(cardSelector)) { const card = canonicalCard(child); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
-        if (node.matches('ytd-browse,ytd-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || node.querySelector('ytd-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab')) changed = true;
+        if (node.matches('ytd-browse,ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || node.querySelector('ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab')) changed = true;
         if (onSearch && (node.matches(searchAiSurfaces) || node.querySelector(searchAiSurfaces))) changed = true;
       }
       // Native virtualisation can remove cards without adding a replacement.
@@ -8924,7 +9072,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   });
   function syncObservation() {
     const needed = !disposed && !suspended && (filters && eligibleFeed() || p.logoToSubscriptions || p.restoreSubscriptionsLink || p.homeRedirect && routeKind() === 'home' || p.channelDefaultVideos && channelBase() || p.hideSearchAI && routeKind() === 'search' || p.hideAIChapters || p.hideSidebarSubscriptions || ['dark','light'].includes(p.interfaceTheme));
-    if (needed && !observerActive) { observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:['free','paid','none'].includes(p.filmVisibility),attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','data-darkreader-mode']}); observerActive = true; }
+    if (needed && !observerActive) { observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:['free','paid','none'].includes(p.filmVisibility),attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideFeedAiContent || p.hideFeedDubbed || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
     else if (!needed && observerActive) { observer.disconnect(); observerActive = false; }
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };
@@ -9705,7 +9853,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   const forms = 'ytd-dismissal-follow-up-renderer,ytd-checkbox-survey-renderer';
   const items = 'yt-lockup-view-model,ytd-rich-item-renderer,ytd-video-renderer,ytd-compact-video-renderer,ytd-grid-video-renderer';
   const fallbackText = 'Got it. We’ll tune your recommendations.';
-  const shown = new Map();
+  const shown = new Map(), pending = new Set();
   let latest = new WeakMap(), dialogs = new WeakMap(), opener = null;
 
   function model(element) {
@@ -9722,6 +9870,8 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (!actions?.contains(button) || !label) return null;
     let row = button;
     while (row.parentElement !== actions) row = row.parentElement;
+    if ([...row.querySelectorAll('button,[role="button"],a[href]')].some(control =>
+      control !== button && !control.contains(button) && !button.contains(control))) return null;
     const walker = document.createTreeWalker(label, window.NodeFilter.SHOW_TEXT);
     let text;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -9740,11 +9890,15 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       [button.getAttribute('aria-label'), button.textContent].some(value => value?.trim().toLowerCase() === 'tell us why');
     const owner = card.closest(items);
     return text && { card, parent: card.parentElement, binding, owner, ownerModel: model(owner),
-      actions, label, text, original: text.data, row, button, isReason };
+      actions, label, text, original: text.data, row, button, isReason, command,
+      name: button.getAttribute('aria-label'), caption: button.textContent };
   }
 
   function sameCard(s) {
-    return s.card.isConnected && s.card.parentElement === s.parent && model(s.card) === s.binding &&
+    const current = s.card.isConnected && cardSource(s.card, s.button);
+    return current && current.command === s.command && current.isReason === s.isReason &&
+      current.name === s.name && current.caption === s.caption &&
+      s.card.parentElement === s.parent && model(s.card) === s.binding &&
       s.card.closest(items) === s.owner && model(s.owner) === s.ownerModel && s.label.parentElement === s.card &&
       s.label.contains(s.text) && s.actions.parentElement === s.card && s.row.parentElement === s.actions && s.row.contains(s.button);
   }
@@ -9755,6 +9909,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const button = event.target?.closest?.('button,[role="button"]');
     const card = button?.closest(cards);
     if (!card) return;
+    latest.get(card)?.cancel?.();
     latest.delete(card); // Undo or another opening supersedes this card's pending reply.
     for (const [host, restore] of shown) if (!host.isConnected) restore();
     opener = cardSource(card, button);
@@ -9763,6 +9918,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
 
   function opened(event) {
     if (!event.target?.matches?.(forms)) return;
+    if (opener && sameCard(opener)) track(opener);
     dialogs.set(event.target, { opener });
     opener = null;
   }
@@ -9802,32 +9958,56 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     dialogs.set(form, state);
   }
 
+  let presentationId = 0;
   function show(s, confirmationText) {
     if (latest.get(s.card) !== s || !sameCard(s) || s.text.data !== s.original || shown.has(s.card)) return;
-    const display = s.row.style.getPropertyValue('display'), priority = s.row.style.getPropertyPriority('display');
-    const addLive = !s.label.hasAttribute('aria-live');
+    // A normal clone retains the original light DOM text. Only the live
+    // wrapper has the non-clonable shadow root with the acknowledgement.
+    const message = document.createElement('span');
+    const live = message.attachShadow({ mode:'open' });
+    const status = document.createElement('span');
+    status.setAttribute('role','status');
+    live.append(status);
     const hadFocus = s.row.contains(document.activeElement);
-    if (addLive) s.label.setAttribute('aria-live', 'polite');
-    s.text.data = confirmationText;
-    s.row.style.setProperty('display', 'none', 'important');
+    const token = String(++presentationId);
+    const rowKey = 'data-ytms-feedback-reason';
+    const rule = document.createElement('style');
+    rule.textContent = '[' + rowKey + '="' + token + '"] { display:none !important; }';
+    (document.head || document.documentElement).append(rule);
+    s.text.replaceWith(message);
+    message.append(s.text);
+    status.textContent = confirmationText;
+    s.row.setAttribute(rowKey, token);
 
-    // YouTube can restamp either the message or the action in a recycled card.
-    // Observe only this acknowledged card. Native replacements keep their own text.
-    const observer = new MutationObserver(() => {
-      if (!sameCard(s) || s.text.data !== confirmationText) restore();
+    // Watch the card's own content and the direct children of its ancestors.
+    // Moving a whole card or removing its feed does not mutate the card itself.
+    const ancestors = new Set();
+    const observer = new MutationObserver(records => {
+      // The native item can move as a unit and keep the same immediate
+      // parent. Retire its confirmation before a new feed can recycle it.
+      if (records.some(record => [...record.removedNodes].some(node => node === s.card || ancestors.has(node)))) {
+        restore();
+        return;
+      }
+      if (records.some(record => record.target === s.card || s.card.contains(record.target)) &&
+          (!sameCard(s) || s.text.parentNode !== message || s.text.data !== s.original)) restore();
     });
     function restore() {
       observer.disconnect();
       shown.delete(s.card);
-      if (s.label.contains(s.text) && s.text.data === confirmationText) s.text.data = s.original;
-      if (s.row.style.getPropertyValue('display') === 'none' && s.row.style.getPropertyPriority('display') === 'important') {
-        if (display) s.row.style.setProperty('display', display, priority);
-        else s.row.style.removeProperty('display');
-      }
-      if (addLive && s.label.getAttribute('aria-live') === 'polite') s.label.removeAttribute('aria-live');
+      rule.remove();
+      if (s.row.getAttribute(rowKey) === token) s.row.removeAttribute(rowKey);
+      if (message.parentNode && message.contains(s.text)) message.replaceWith(...message.childNodes);
     }
     shown.set(s.card, restore);
-    observer.observe(s.card, { childList: true, characterData: true, subtree: true });
+    const targets = new Map([[s.card, { childList: true, characterData: true, subtree: true,
+      attributes: true, attributeFilter: ['aria-label', 'role', 'href'] }]]);
+    for (let node = s.card.parentElement; node; node = node.parentElement) {
+      ancestors.add(node);
+      targets.set(node, { childList: true });
+    }
+    if (observer.replaceRegistrations) observer.replaceRegistrations(targets);
+    else for (const [target, options] of targets) observer.observe(target, options);
     if (hadFocus) {
       const remaining = [...s.actions.querySelectorAll('button:not(:disabled)')].find(button =>
         !s.row.contains(button) && button.getClientRects().length);
@@ -9839,7 +10019,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const form = event.detail?.popupRenderer || event.target;
     const state = dialogs.get(form);
     dialogs.delete(form);
-    if (!state?.receipt || event.detail?.canceled) return;
+    if (!state?.receipt || event.detail?.canceled) { state?.opener?.cancel?.(); return; }
     const origin = event.detail?.context?.openingElement;
     if (origin != null && !(origin instanceof window.Element)) return;
     const card = origin?.closest?.(cards);
@@ -9847,13 +10027,46 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (!s || (origin && !s.row.contains(origin) && !origin.contains(s.row))) return;
     // A generic survey or a popup opened by a container cannot identify its button on its own.
     if (!s.isReason && !(form.localName === 'ytd-dismissal-follow-up-renderer' && origin && s.row.contains(origin))) return;
-    void state.receipt.then(text => { if (text) show(s, text); });
+    if (!sameCard(s) || latest.get(s.card) !== s) return;
+    if (!s.cancel) track(s);
+    void state.receipt.then(text => {
+      if (!pending.has(s.cancel)) return;
+      s.cancel(true);
+      if (text) show(s, text);
+    }, () => s.cancel());
+  }
+
+  function track(s) {
+    // A native card can be recycled while its request is still in flight,
+    // including a detach and reinsertion under the same parent.
+    const path = new Set();
+    const observer = new MutationObserver(records => {
+      if (records.some(record => [...record.removedNodes].some(node => path.has(node))) || !sameCard(s)) cancel();
+    });
+    function cancel(completed = false) {
+      window.clearTimeout(timeout);
+      observer.disconnect();
+      pending.delete(cancel);
+      if (!completed && latest.get(s.card) === s) latest.delete(s.card);
+    }
+    const timeout = window.setTimeout(cancel, 120000);
+    s.cancel = cancel;
+    pending.add(cancel);
+    const targets = new Map([[s.card, { childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ['aria-label', 'role', 'href'] }]]);
+    for (let node = s.card; node; node = node.parentElement) {
+      path.add(node);
+      if (node.parentElement) targets.set(node.parentElement, { childList: true });
+    }
+    if (observer.replaceRegistrations) observer.replaceRegistrations(targets);
+    else for (const [target, options] of targets) observer.observe(target, options);
   }
 
   function reset() {
     opener = null;
     dialogs = new WeakMap();
     latest = new WeakMap();
+    for (const cancel of pending) cancel();
     for (const restore of shown.values()) restore();
   }
   const listeners = [['click', clicked], ['yt-popup-opened', opened], ['yt-service-request-sent', sent],
@@ -9873,7 +10086,46 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   let opening = null, opened = null;
   let failed = new WeakMap();
   let frame = 0, generation = 0, disposed = false, navigating = false, pageHidden = false, style = null, waitingForDefinition = false;
-  const topology = new MutationObserver(schedule), content = new MutationObserver(schedule), visibility = new MutationObserver(schedule);
+  const visibilityState = new Map();
+  let visibilityFrame = 0;
+  const content = new MutationObserver(changes => {
+    if (changes.some(change => {
+      const row = change.target.closest?.(rows);
+      if (!row) {
+        if (change.type !== 'childList') return change.target.matches(panels) ||
+          Boolean(change.target.querySelector(rows));
+        return [...change.addedNodes, ...change.removedNodes].some(node =>
+          node.nodeType === 1 && (node.matches(rows) || node.querySelector(rows)));
+      }
+      if (change.target === row && change.type !== 'childList') return true;
+      if (change.type !== 'childList') return change.target.matches('ytd-menu-renderer') ||
+        Boolean(change.target.querySelector('ytd-menu-renderer'));
+      return [...change.addedNodes, ...change.removedNodes].some(node =>
+        node.nodeType === 1 && (node.matches(rows + ',ytd-menu-renderer') ||
+          node.querySelector(rows + ',ytd-menu-renderer')));
+    })) schedule();
+  });
+  const topology = new MutationObserver(changes => {
+    const surfaces = panels + ',#movie_player,#ytsmp-player-placeholder,ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-miniplayer,#player,#player-container,#secondary,#secondary-inner,#panels,.ytdMiniplayerComponentContent';
+    if (!changes.some(change => change.type !== 'childList' ||
+        [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 &&
+          (node.matches(surfaces) || node.querySelector(surfaces))))) return;
+    schedule();
+  });
+  // Style and hover churn need only check the rendered controls. Guard each
+  // activation with a fresh, complete proof even when visibility is unchanged.
+  const visibility = new MutationObserver(changes => {
+    if (changes.some(change => !['class', 'style'].includes(change.attributeName))) return schedule();
+    if (visibilityFrame || frame || navigating || disposed || pageHidden) return;
+    visibilityFrame = window.requestAnimationFrame(() => {
+      visibilityFrame = 0;
+      for (const [node, before] of visibilityState) {
+        if (!node.isConnected || visible(node) !== before) {
+          schedule(); break;
+        }
+      }
+    });
+  });
   const controller = node => node?.polymerController || node?.getPolymerController?.() || node;
   const validId = value => typeof value === 'string' && /^[\w-]{11}$/.test(value);
   function modelsOf(node) {
@@ -9926,6 +10178,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   }
   function fallbackModel(data, entries, rowList, current) {
     const actions = new Map();
+    const uniqueSetId = entries.filter(item => item.playlistSetVideoId === current.playlistSetVideoId).length === 1;
     const make = (id, text, icon, endpoint, apiUrl) => {
       if (actions.has(id)) return;
       actions.set(id, { menuServiceItemRenderer: { text:{ simpleText:text }, icon:{ iconType:icon },
@@ -9934,8 +10187,8 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     for (let i = 0; i < entries.length; i++) {
       if (entries[i] === current) continue;
       const row = dataOf(rowList[i]), model = row?.menu?.menuRenderer || entries[i].menu?.menuRenderer;
-      if (!signature(model) || (row?.menu?.menuRenderer && entries[i].menu?.menuRenderer &&
-          signature(row.menu.menuRenderer) !== signature(entries[i].menu.menuRenderer))) continue;
+      const stamp = signature(model), sibling = entries[i].menu?.menuRenderer;
+      if (!stamp || (sibling && sibling !== model && stamp !== signature(sibling))) continue;
       for (const item of model.items) {
         const endpoint = item?.menuServiceItemRenderer?.serviceEndpoint;
         const edit = endpoint?.playlistEditEndpoint, action = edit?.actions?.length === 1 ? edit.actions[0] : null;
@@ -9947,7 +10200,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
         if (endpoint?.addToPlaylistServiceEndpoint?.videoId === entries[i].videoId)
           make('savePlaylist', 'Save to playlist', 'PLAYLIST_ADD', { addToPlaylistServiceEndpoint:{ videoId:current.videoId } }, '/youtubei/v1/playlist/get_add_to_playlist');
         if (edit?.playlistId === data.playlistId && action?.action === 'ACTION_REMOVE_VIDEO' && action.setVideoId === entries[i].playlistSetVideoId &&
-            entries.filter(item=>item.playlistSetVideoId===current.playlistSetVideoId).length===1)
+            uniqueSetId)
           make('remove', 'Remove from playlist', 'REMOVE', { playlistEditEndpoint:{ playlistId:data.playlistId, actions:[{ action:'ACTION_REMOVE_VIDEO', setVideoId:current.playlistSetVideoId }] } }, '/youtubei/v1/browse/edit_playlist');
       }
       if (actions.size === 3) break;
@@ -10047,7 +10300,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       const rowModel = value.menu?.menuRenderer, panelModel = entry.menu?.menuRenderer;
       const model = rowModel || panelModel || fallbackModel(data, entries, rowList, entry);
       const stamp = signature(model);
-      if (rowModel && panelModel && signature(panelModel) !== stamp) return null;
+      if (rowModel && panelModel && rowModel !== panelModel && signature(panelModel) !== stamp) return null;
       // Recycled row and panel models can agree before their menu endpoints
       // catch up. Matching model references alone cannot authorise an action
       // still naming the previous video or playlist entry.
@@ -10085,7 +10338,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     catch { return false; }
   }
   function ownsPopup(binding) {
-    try { return binding.popup.isConnected && modelsOf(binding.popup).includes(binding.model); }
+    try { return binding.popup.isConnected && menuStampOf(binding.popup) === binding.record.stamp; }
     catch { return false; }
   }
   function forgetPopup() {
@@ -10098,7 +10351,9 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const binding = opened;
     if (!binding || binding.invalid) return;
     binding.invalid = true;
-    if (!ownsPopup(binding)) { forgetPopup(); return; }
+    // Data may change in place before the overlay closes. Keep the capture
+    // guard on this node even when it is no longer safe to close it.
+    if (!binding.popup.isConnected) return;
     const overlay = binding.popup.closest('tp-yt-iron-dropdown');
     try {
       if (overlay && overlay.querySelector(popupSelector) === binding.popup) {
@@ -10110,20 +10365,36 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   function popupOpened(event) {
     const popup = event.target?.closest?.(popupSelector);
     if (!popup) return;
-    if (opened?.popup === popup && !ownsPopup(opened)) forgetPopup();
+    if (opened?.popup === popup && !ownsPopup(opened) && opened.externalActivation) forgetPopup();
     const record = opening;
     if (!record) return;
-    let model;
-    try { model = modelsOf(popup).find(value => value === record.model || value.items === record.model.items); }
-    catch { return; }
-    if (!model) return;
+    // The native popup can open before its model arrives. Capture now and
+    // require a matching model and command at activation, even on first open.
     opening = null;
     forgetPopup();
-    const binding = { popup, model, record, invalid: false, guard: null };
+    const binding = { popup, record, invalid: false, guard: null };
+    // The popup and the native row can be rebound independently. Compare
+    // commands against the captured menu, even if the popup itself is intact.
+    const allowed = new Set();
+    for (const item of JSON.parse(record.stamp).items) {
+      for (const name of ['menuServiceItemRenderer', 'menuServiceItemDownloadRenderer', 'menuNavigationItemRenderer']) {
+        if (item?.[name]) allowed.add(signature({ items: [item[name]] }));
+      }
+    }
+    function validAction(target) {
+      const row = target?.closest?.('ytd-menu-service-item-renderer,ytd-menu-service-item-download-renderer,ytd-menu-navigation-item-renderer');
+      if (!row) return !target?.closest?.('[role="menuitem"],button,a[href],[role="button"]');
+      try {
+        const models = modelsOf(row);
+        return models.length > 0 && models.every(value => {
+          const stamp = signature({ items: [value] });
+          return stamp && allowed.has(stamp);
+        });
+      } catch { return false; }
+    }
     binding.guard = event => {
       if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) return;
-      if (!ownsPopup(binding)) { forgetPopup(); return; }
-      if (binding.invalid || records.get(record.row) !== record || !bound(record) || !same(record, proof(record.panel))) {
+      if (binding.invalid || !ownsPopup(binding) || !validAction(event.target) || records.get(record.row) !== record || !bound(record) || !same(record, proof(record.panel))) {
         event.preventDefault(); event.stopImmediatePropagation(); invalidatePopup();
       }
     };
@@ -10137,13 +10408,34 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (popup && (event.target === popup || event.target === popup.closest('tp-yt-iron-dropdown'))) forgetPopup();
   }
   function unrelatedActivation(event) {
-    if (opening && !opening.menu.contains(event.target)) opening = null;
+    if (event.type === 'click' && opening && !opening.menu.contains(event.target)) opening = null;
+    if (opened && !opened.popup.contains(event.target) &&
+        (event.type === 'click' || ['Enter',' ','ArrowDown'].includes(event.key)) &&
+        event.target?.closest?.('ytd-menu-renderer,button[aria-haspopup="menu"]')) {
+      opened.externalActivation = true;
+    }
+    // A clone can be clicked before the next reconciliation frame.
+    const menu = event.target?.closest?.('ytd-menu-renderer[' + marker + '],ytd-menu-renderer[' + owned + ']');
+    if (menu && records.get(menu.closest(rows))?.menu !== menu) {
+      event.stopImmediatePropagation(); event.preventDefault(); schedule();
+    }
   }
   function install(current) {
     const request = generation;
     const active = () => request === generation && !disposed && !navigating && !pageHidden;
     if (!active()) return;
     const existing = records.get(current.row);
+    for (const copy of current.row.querySelectorAll('ytd-menu-renderer[' + marker + '],ytd-menu-renderer[' + owned + ']')) {
+      if (copy === existing?.menu || copy.closest(rows) !== current.row) continue;
+      // Keep another row's genuinely adopted native menu for its release handler.
+      if ([...records.values()].some(record => record.menu === copy)) continue;
+      copy.removeAttribute(marker);
+      if (copy.hasAttribute(owned)) {
+        copy.removeAttribute(owned);
+        copy.remove();
+      }
+    }
+    if (!existing) current.row.removeAttribute(marker);
     if (existing && existing.menu.isConnected && same(existing, current) && bound(existing)) return;
     release(current.row);
     if (!active()) return;
@@ -10224,24 +10516,60 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     frame = 0;
     if (disposed || navigating || pageHidden) return;
     const request = generation;
-    topology.disconnect(); content.disconnect(); visibility.disconnect();
+    const topologyTargets = new Map(), contentTargets = new Map(), visibilityTargets = new Map();
     const roots = new Set([document.documentElement, document.body,
-      ...document.querySelectorAll('ytd-app, ytd-page-manager, #page-manager, ytd-watch-flexy, ytd-miniplayer, #secondary, #secondary-inner, #panels, .ytdMiniplayerComponentContent')]);
-    for (const root of roots) if (root) topology.observe(root, { childList: true });
-    const currentRows = new Set();
-    for (const panel of document.querySelectorAll(panels)) {
+      ...document.querySelectorAll('ytd-app, ytd-page-manager, #page-manager, ytd-watch-flexy, ytd-miniplayer, #player, #player-container, #secondary, #secondary-inner, #panels, .ytdMiniplayerComponentContent')]);
+    for (const root of roots) if (root) {
+      const emptyHost = root.matches('#player,#player-container') && !root.querySelector('#movie_player');
+      topologyTargets.set(root, { childList: true, subtree: emptyHost });
+    }
+    const currentRows = new Set(), observedPanels = document.querySelectorAll(panels);
+    visibilityState.clear();
+    // Only currently owned paths need direct listeners. Detect a later
+    // insertion into an unknown sibling within the queue region itself.
+    for (const panel of observedPanels) {
+      for (let parent = panel.parentElement; parent && !topologyTargets.has(parent); parent = parent.parentElement) {
+        topologyTargets.set(parent, { childList: true });
+      }
+    }
+    for (const region of document.querySelectorAll('#secondary, #secondary-inner, #panels, ytd-miniplayer')) {
+      topologyTargets.set(region, { ...topologyTargets.get(region), childList: true, subtree: true });
+    }
+    if (observedPanels.length) for (const player of document.querySelectorAll('#movie_player')) {
+      if (player.closest('ytd-video-preview,ytd-reel-video-renderer')) continue;
+      visibilityState.set(player, visible(player));
+      for (let parent = player.parentElement; parent && !topologyTargets.has(parent); parent = parent.parentElement) {
+        topologyTargets.set(parent, { childList: true });
+      }
+      for (let node = player; node; node = node.parentElement) {
+        visibilityTargets.set(node, { attributes: true, attributeFilter: ['hidden','aria-hidden','inert','class','style'] });
+      }
+    }
+    for (const panel of observedPanels) {
       if (request !== generation || disposed || navigating || pageHidden) return;
-      content.observe(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ['selected', 'aria-selected', 'aria-current', 'hidden'] });
+      contentTargets.set(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ['selected', 'aria-selected', 'aria-current', 'hidden'] });
       // Native queues can reappear through an ancestor attribute without any
       // child insertion. Watch only their visibility path and row roots.
-      const path = new Set([...panel.querySelectorAll(rows)]);
+      const path = new Set();
+      visibilityState.set(panel, visible(panel));
+      for (const row of panel.querySelectorAll(':is(' + rows + ')[selected]')) {
+        visibilityState.set(row, visible(row));
+        for (let node = row; node && node !== panel; node = node.parentElement) path.add(node);
+      }
       for (let node = panel; node; node = node.parentElement) path.add(node);
-      for (const node of path) visibility.observe(node, { attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'inert', 'class', 'style', 'collapsed'] });
+      for (const node of path) visibilityTargets.set(node, { attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'inert', 'class', 'style', 'collapsed'] });
       const current = proof(panel);
       if (request !== generation || disposed || navigating || pageHidden) return;
-      if (current) { currentRows.add(current.row); install(current); }
+      if (current) { visibilityState.set(current.player, true); currentRows.add(current.row); install(current); }
     }
     if (request !== generation || disposed || navigating || pageHidden) return;
+    for (const [observer, targets] of [[topology, topologyTargets], [content, contentTargets], [visibility, visibilityTargets]]) {
+      if (observer.replaceRegistrations) observer.replaceRegistrations(targets);
+      else {
+        observer.disconnect();
+        for (const [target, options] of targets) observer.observe(target, options);
+      }
+    }
     for (const row of [...records.keys()]) if (!currentRows.has(row)) release(row);
   }
   function schedule() {
@@ -10250,6 +10578,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   function clear() {
     generation++;
     if (frame) window.cancelAnimationFrame(frame);
+    if (visibilityFrame) window.cancelAnimationFrame(visibilityFrame);
+    visibilityFrame = 0;
+    visibilityState.clear();
     frame = 0; topology.disconnect(); content.disconnect(); visibility.disconnect();
     for (const row of [...records.keys()]) release(row);
     opening = null;
@@ -10262,7 +10593,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   const listeners = [['yt-navigate-start', start], ['yt-navigate-finish', finish], ['yt-page-data-updated', schedule],
     ['yt-playlist-data-updated', schedule], ['pagehide', hide], ['pageshow', show], ['DOMContentLoaded', schedule],
     ['yt-popup-opened', popupOpened], ['iron-overlay-opened', popupOpened], ['yt-popup-closed', popupClosed],
-    ['iron-overlay-closed', popupClosed], ['click', unrelatedActivation]];
+    ['iron-overlay-closed', popupClosed], ['click', unrelatedActivation], ['keydown', unrelatedActivation]];
   for (const [type, listener] of listeners) window.addEventListener(type, listener, true);
   schedule();
   return () => { disposed = true; clear(); style?.remove(); for (const [type, listener] of listeners) window.removeEventListener(type, listener, true); };
@@ -10414,6 +10745,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         else style.removeProperty(property);
       }
     }
+    group.clear.header.removeAttribute('data-ytms-queue-spacing');
+    group.clear.header.removeAttribute('data-ytms-queue-height');
     group.layout = new Map();
   }
   function layout(group) {
@@ -10436,8 +10769,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     if (count) {
       const box = header.getBoundingClientRect(), css = window.getComputedStyle(header);
       const extra = Math.max(0,16 - (box.bottom - (parseFloat(css.borderBottomWidth)||0) - count.bottom));
-      const set = (property,value) => { group.layout.set(property,{original:header.style.getPropertyValue(property),priority:header.style.getPropertyPriority(property),applied:value}); header.style.setProperty(property,value,'important'); };
+      const set = (property,value) => { property = '--ytms-queue-' + property; group.layout.set(property,{original:header.style.getPropertyValue(property),priority:header.style.getPropertyPriority(property),applied:value}); header.style.setProperty(property,value,'important'); };
       if (extra > .5) {
+        header.setAttribute('data-ytms-queue-spacing','');
+        if (css.boxSizing === 'border-box') header.setAttribute('data-ytms-queue-height','');
         set('padding-bottom',`${(parseFloat(css.paddingBottom)||0)+extra}px`);
         if (css.boxSizing === 'border-box') set('min-height',`${Math.max(parseFloat(css.minHeight)||0,box.height+extra)}px`);
       }
@@ -10516,17 +10851,54 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     else { if(group.open)close(group); for (const source of group.sources) source.menu.removeAttribute(sourceMarker); panel.removeAttribute(marker); }
   }
   function refresh() {
-    frame=0; if(paused())return; const request=generation; observer.disconnect();
-    for(const root of [document.documentElement,document.body,...document.querySelectorAll('ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-miniplayer,#secondary,#secondary-inner,#panels,.ytdMiniplayerComponentContent,.ytdMiniplayerComponentContent > yt-draggable')])if(root)observer.observe(root,{childList:true});
+    frame=0; if(paused())return; const request=generation;
+    const targets = new Map();
+    for(const root of [document.documentElement,document.body,...document.querySelectorAll('ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-miniplayer,#secondary,#secondary-inner,#panels,.ytdMiniplayerComponentContent,.ytdMiniplayerComponentContent > yt-draggable')])if(root)targets.set(root,{childList:true});
     for(const bar of document.querySelectorAll('ytd-miniplayer ytd-miniplayer-info-bar')) {
-      observer.observe(bar,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-expanded']});
+      targets.set(bar,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-expanded']});
     }
-    const seen=new Set();
-    for(const panel of document.querySelectorAll(panels)){
-      if(paused()||request!==generation)return; observer.observe(panel,{childList:true,attributes:true,attributeFilter:['within-miniplayer','hidden','collapsed','inert','aria-hidden']});
-      for(const root of panel.querySelectorAll(':scope > #container'))observer.observe(root,{childList:true});
-      for(const header of panel.querySelectorAll('.header.ytd-playlist-panel-renderer'))if(header.closest(panels)===panel)observer.observe(header,{childList:true,subtree:true,characterData:true});
-      const current=findActions(panel); if(paused()||request!==generation)return; if(current){seen.add(panel);install(panel,current);const group=groups.get(panel);if(group)observer.observe(group.popup,{childList:true,subtree:true,characterData:true});}
+    const seen=new Set(), observedPanels=document.querySelectorAll(panels);
+    const liveWraps = new Set([...groups.values()].map(group => group.wrap));
+    for (const wrap of document.querySelectorAll('[data-ytms-queue-menu-wrap]')) {
+      if (!liveWraps.has(wrap)) wrap.remove();
+    }
+    // Only currently owned paths need direct listeners. Detect a later
+    // insertion into an unknown sibling within the queue region itself.
+    for (const panel of observedPanels) {
+      for (let parent = panel.parentElement; parent && !targets.has(parent); parent = parent.parentElement) {
+        targets.set(parent, { childList: true });
+      }
+    }
+    for (const region of document.querySelectorAll('#secondary, #secondary-inner, #panels, ytd-miniplayer')) {
+      targets.set(region, { ...targets.get(region), childList: true, subtree: true });
+    }
+    for(const panel of observedPanels){
+      if(paused()||request!==generation)return;
+      const existing = groups.get(panel);
+      for (const header of panel.querySelectorAll('[data-ytms-queue-spacing],[data-ytms-queue-height]')) {
+        if (existing?.clear.header === header) continue;
+        header.removeAttribute('data-ytms-queue-spacing');
+        header.removeAttribute('data-ytms-queue-height');
+        header.style.removeProperty('--ytms-queue-min-height');
+        header.style.removeProperty('--ytms-queue-padding-bottom');
+      }
+      if (!existing) {
+        panel.removeAttribute(marker);
+        panel.removeAttribute('data-ytms-queue-menu-in-info-bar');
+      }
+      for (const source of panel.querySelectorAll('[' + sourceMarker + ']')) {
+        if (!existing?.sources.some(item => item.menu === source)) source.removeAttribute(sourceMarker);
+      }
+      targets.set(panel,{childList:true,attributes:true,attributeFilter:['within-miniplayer','hidden','collapsed','inert','aria-hidden']});
+      for(const root of panel.querySelectorAll(':scope > #container'))targets.set(root,{childList:true});
+      for(const header of panel.querySelectorAll('.header.ytd-playlist-panel-renderer'))if(header.closest(panels)===panel)targets.set(header,{childList:true,subtree:true,characterData:true});
+      const current=findActions(panel); if(paused()||request!==generation)return; if(current){seen.add(panel);install(panel,current);const group=groups.get(panel);if(group)targets.set(group.popup,{childList:true,subtree:true,characterData:true});}
+    }
+    if(paused()||request!==generation)return;
+    if (observer.replaceRegistrations) observer.replaceRegistrations(targets);
+    else {
+      observer.disconnect();
+      for (const [target, options] of targets) observer.observe(target, options);
     }
     for(const panel of [...groups.keys()])if(!seen.has(panel))release(panel);
   }
@@ -10561,10 +10933,21 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   const themeObserver=new MutationObserver(schedule);
   themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['dark']});
   const observer=new MutationObserver(records=>{
+    const region = '#secondary, #secondary-inner, #panels, ytd-miniplayer';
+    if (!records.some(change => change.type !== 'childList' || !change.target.closest?.(region) ||
+        change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') || change.target.closest('.header.ytd-playlist-panel-renderer, ytd-miniplayer-info-bar, [data-ytms-queue-menu-popup]') ||
+        [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 &&
+          (node.matches(panels + ', ytd-miniplayer-info-bar') || node.querySelector(panels + ', ytd-miniplayer-info-bar'))))) return;
     for(const group of groups.values())if(records.some(record=>group.clear.header.contains(record.target)&&!group.wrap.contains(record.target)))group.layoutDirty=true;
     schedule();
   }), style=document.createElement('style');
   style.textContent=`
+    ytd-playlist-panel-renderer[${marker}] .header.ytd-playlist-panel-renderer[data-ytms-queue-spacing] {
+      padding-bottom:var(--ytms-queue-padding-bottom) !important;
+    }
+    ytd-playlist-panel-renderer[${marker}] .header.ytd-playlist-panel-renderer[data-ytms-queue-height] {
+      min-height:var(--ytms-queue-min-height) !important;
+    }
     ytd-menu-renderer[${sourceMarker}] { display:none !important; }
     [data-ytms-queue-menu-wrap] { display:inline-flex;align-items:center;vertical-align:middle;flex:none;--ytms-queue-trigger-ink:#0f0f0f; }
     html[dark] [data-ytms-queue-menu-wrap] { --ytms-queue-trigger-ink:#f1f1f1; }
@@ -10601,6 +10984,295 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   const visibility=()=>document.hidden?suspend():resume();document.addEventListener('visibilitychange',visibility);
   const outside=event=>{for(const group of groups.values())if(group.open&&!group.wrap.contains(event.target)&&!group.popup.contains(event.target))close(group);};document.addEventListener('pointerdown',outside,true);schedule();
   return()=>{disposed=true;suspend();themeObserver.disconnect();style.remove();events.forEach(([type,handler])=>window.removeEventListener(type,handler,true));document.removeEventListener('visibilitychange',visibility);document.removeEventListener('pointerdown',outside,true);};
+}, function installQueueCollapse({ document, window, MutationObserver = window.MutationObserver }) {
+  if (!document?.documentElement || typeof MutationObserver !== 'function') return () => {};
+  const panelSelector = 'ytd-playlist-panel-renderer';
+  const nativeMarker = 'data-ytms-queue-collapse-native';
+  const listMarker = 'data-ytms-queue-collapse-list';
+  const panelMarker = 'data-ytms-queue-collapsed';
+  const buttonMarker = 'data-ytms-queue-collapse-button';
+  const nativeIconMarker = 'data-ytms-native-queue-chevron';
+  const nativeSvgMarker = 'data-ytms-native-queue-chevron-svg';
+  const records = new Map(), remembered = new Map();
+  let frame = 0, disposed = false, navigating = false, pageHidden = false;
+
+  function painted(node) {
+    if (!node?.isConnected) return false;
+    const box = node.getBoundingClientRect();
+    if (!(box.width > 0 && box.height > 0)) return false;
+    for (let current = node; current; current = current.parentElement) {
+      if (current.hidden || current.hasAttribute('inert') || current.getAttribute('aria-hidden') === 'true') return false;
+      const css = window.getComputedStyle(current);
+      if (css.display === 'none' || css.visibility !== 'visible' || Number(css.opacity) === 0) return false;
+    }
+    return true;
+  }
+  function queueId(panel) {
+    try {
+      const modern = typeof panel.componentProps?.data === 'function' ? panel.componentProps.data() : null;
+      const legacy = (panel.polymerController || panel.getPolymerController?.() || panel).data;
+      if (modern && legacy && modern.playlistId !== legacy.playlistId) return null;
+      const data = modern || legacy;
+      return typeof data?.playlistId === 'string' && /^TLPQ[\w-]{1,1020}$/.test(data.playlistId) &&
+        Array.isArray(data.contents) && data.contents.length ? data.playlistId : null;
+    } catch { return null; }
+  }
+  function inspect(panel) {
+    if (window.location.pathname !== '/watch' || !panel.closest('ytd-watch-flexy,ytd-watch-grid') ||
+        panel.closest('ytd-miniplayer') || !painted(panel)) return null;
+    const id = queueId(panel);
+    if (!id) return null;
+    const containers = [...panel.querySelectorAll(':scope > #container')];
+    if (containers.length !== 1) return null;
+    const container = containers[0];
+    const headers = [...container.querySelectorAll(':scope > .header.ytd-playlist-panel-renderer')];
+    if (headers.length !== 1) return null;
+    const header = headers[0];
+    const lists = [...container.querySelectorAll('.playlist-items')].filter(node => node.closest(panelSelector) === panel && !header.contains(node));
+    if (lists.length !== 1 || [...panel.querySelectorAll('ytd-playlist-panel-video-renderer,yt-playlist-panel-video-renderer')]
+      .some(row => row.closest(panelSelector) === panel && !lists[0].contains(row))) return null;
+    const old = records.get(panel);
+    // Current YouTube already provides a reversible native Collapse/Expand
+    // button. Keep its handler, focus and ripple; change only its icon.
+    const toggles = [...header.querySelectorAll('#trailing-icon')].map(icon => ({ icon, button: icon.closest('button,[role="button"]') }))
+      .filter(({ icon, button }) => button && icon.closest(panelSelector) === panel && !button.hasAttribute('aria-haspopup') &&
+        /^(?:collapse|expand)(?: (?:queue|playlist))?$/i.test((button.getAttribute('aria-label') || '').trim()) && painted(button));
+    if (toggles.length > 1) return null;
+    if (toggles.length === 1) return { panel, id, container, header, list:lists[0], mode:'native',
+      native:toggles[0].button, button:toggles[0].button, icon:toggles[0].icon };
+    let closes = [...header.querySelectorAll('#close-button')].filter(node => node.closest(panelSelector) === panel &&
+      (node.matches('button,[role="button"]') || node.querySelector('button,[role="button"]')) &&
+      (node === old?.native || painted(node)));
+    // Some native button models expose the icon slot instead of #close-button.
+    // Require the actual close label so another trailing icon is never claimed.
+    if (!closes.length) closes = [...new Set([...header.querySelectorAll('#trailing-icon')].map(icon => icon.closest('button,[role="button"]')).filter(Boolean))]
+      .filter(node => node.closest(panelSelector) === panel && !node.hasAttribute('aria-haspopup') &&
+        /^(?:close|close queue|close playlist)$/i.test((node.getAttribute('aria-label') || node.getAttribute('title') || '').trim()) &&
+        (node === old?.native || painted(node)));
+    if (closes.length !== 1) return null;
+    return { panel, id, container, header, list: lists[0], mode:'custom', native: closes[0] };
+  }
+  function release(panel) {
+    const record = records.get(panel);
+    if (!record) return;
+    records.delete(panel);
+    if (record.mode === 'native') {
+      record.svg.remove();
+      record.icon.removeAttribute(nativeIconMarker);
+      if (record.button.getAttribute('title') === record.appliedTitle) {
+        if (record.originalTitle === null) record.button.removeAttribute('title');
+        else record.button.setAttribute('title', record.originalTitle);
+      }
+      return;
+    }
+    record.button.remove();
+    record.native.removeAttribute(nativeMarker);
+    record.list.removeAttribute(listMarker);
+    panel.removeAttribute(panelMarker);
+  }
+  function update(record, collapsed) {
+    record.collapsed = collapsed;
+    if (!remembered.has(record.id) && remembered.size >= 16) remembered.delete(remembered.keys().next().value);
+    remembered.set(record.id, collapsed);
+    record.list.toggleAttribute(listMarker, collapsed);
+    record.panel.toggleAttribute(panelMarker, collapsed);
+    const label = collapsed ? 'Expand queue' : 'Collapse queue';
+    record.button.setAttribute('aria-label', label);
+    record.button.setAttribute('aria-expanded', String(!collapsed));
+    record.button.title = label;
+    record.path.setAttribute('d', collapsed ? 'M12 8.59 5.8 14.8l.7.7 5.5-5.5 5.5 5.5.7-.7z' : 'M12 15.41 5.8 9.2l.7-.7 5.5 5.5 5.5-5.5.7.7z');
+  }
+  function same(record, current) {
+    return record && current && record.panel === current.panel && record.id === current.id &&
+      record.container === current.container && record.header === current.header && record.list === current.list &&
+      record.mode === current.mode && record.native === current.native && (record.mode === 'native'
+        ? record.button === current.button && record.icon === current.icon && record.svg.parentElement === record.icon
+        : record.button.parentElement === record.native.parentElement);
+  }
+  function syncNative(record) {
+    const collapsed = /^expand/i.test(record.button.getAttribute('aria-label') || '');
+    const title = collapsed ? 'Expand queue' : 'Collapse queue';
+    if (record.button.getAttribute('title') !== title) record.button.setAttribute('title', title);
+    record.appliedTitle = title;
+    const path = collapsed ? 'M12 8.59 5.8 14.8l.7.7 5.5-5.5 5.5 5.5.7-.7z' : 'M12 15.41 5.8 9.2l.7-.7 5.5 5.5 5.5-5.5.7.7z';
+    if (record.path.getAttribute('d') !== path) record.path.setAttribute('d', path);
+    const original = [...record.icon.children].find(node => node !== record.svg);
+    // A comma-separated selector can return the SVG before its path. The
+    // visible path may specify its own stroke or fill, including in dark mode.
+    const nativePath = original?.matches?.('path') ? original : original?.querySelector?.('path') ||
+      (original?.matches?.('svg') ? original : original?.querySelector?.('svg'));
+    const css = nativePath && window.getComputedStyle(nativePath);
+    const usable = value => value && value !== 'none' && value !== 'transparent' && value !== 'rgba(0, 0, 0, 0)';
+    const colour = usable(css?.stroke) ? css.stroke : usable(css?.fill) ? css.fill : window.getComputedStyle(record.button).color;
+    if (colour && record.svg.style.color !== colour) record.svg.style.setProperty('color', colour, 'important');
+  }
+  function syncColour(record) {
+    const icon = record.native.querySelector('svg path') || record.native.querySelector('svg');
+    const control = record.native.matches('button,[role="button"]') ? record.native : record.native.querySelector('button,[role="button"]');
+    const iconStyle = icon && window.getComputedStyle(icon);
+    const usable = colour => colour && colour !== 'none' && colour !== 'transparent' && colour !== 'rgba(0, 0, 0, 0)';
+    const colour = usable(iconStyle?.stroke) ? iconStyle.stroke : usable(iconStyle?.fill) ? iconStyle.fill : window.getComputedStyle(control || record.native).color;
+    if (colour && record.button.style.color !== colour) record.button.style.setProperty('color', colour, 'important');
+  }
+  function install(current) {
+    let record = records.get(current.panel);
+    if (same(record, current)) { if (record.mode === 'native') syncNative(record); else syncColour(record); return; }
+    release(current.panel);
+    if (current.mode === 'native') {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute(nativeSvgMarker, ''); svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); svg.append(path);
+      record = { ...current, svg, path, originalTitle:current.button.getAttribute('title'), appliedTitle:null };
+      records.set(current.panel, record); current.icon.setAttribute(nativeIconMarker, ''); current.icon.append(svg);
+      syncNative(record); return;
+    }
+    const button = document.createElement('button');
+    button.type = 'button'; button.setAttribute(buttonMarker, '');
+    if (current.list.id && window.CSS?.escape && document.querySelectorAll(`#${window.CSS.escape(current.list.id)}`).length === 1) {
+      button.setAttribute('aria-controls', current.list.id);
+    }
+    const bounds = current.native.getBoundingClientRect(), nativeCss = window.getComputedStyle(current.native);
+    button.style.width = `${bounds.width}px`; button.style.height = `${bounds.height}px`;
+    if (nativeCss.translate && nativeCss.translate !== 'none') button.style.translate = nativeCss.translate;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); svg.append(path); button.append(svg);
+    record = { ...current, button, path, collapsed: false };
+    records.set(current.panel, record);
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      const next = inspect(current.panel);
+      if (disposed || navigating || pageHidden || document.hidden || !same(record, next)) { release(current.panel); schedule(); return; }
+      update(record, !record.collapsed);
+    });
+    syncColour(record);
+    current.native.before(button);
+    current.native.setAttribute(nativeMarker, '');
+    update(record, remembered.get(current.id) === true);
+  }
+  function refresh() {
+    frame = 0;
+    if (disposed || navigating || pageHidden || document.hidden) return;
+    const targets = new Map();
+    const observedPanels = [...document.querySelectorAll(panelSelector)];
+    const panels = observedPanels.filter(panel => !panel.closest('ytd-miniplayer'));
+    for (const panel of observedPanels) {
+      const owned = records.get(panel);
+      // Native restamps can clone Suite attributes without their event handlers.
+      for (const node of panel.querySelectorAll(`[${buttonMarker}]`)) if (node !== owned?.button) node.remove();
+      for (const node of panel.querySelectorAll(`[${nativeMarker}]`)) if (node !== owned?.native) node.removeAttribute(nativeMarker);
+      for (const node of panel.querySelectorAll(`[${listMarker}]`)) if (node !== owned?.list) node.removeAttribute(listMarker);
+      for (const node of panel.querySelectorAll(`[${nativeIconMarker}]`)) if (node !== owned?.icon) node.removeAttribute(nativeIconMarker);
+      for (const node of panel.querySelectorAll(`[${nativeSvgMarker}]`)) if (node !== owned?.svg) node.remove();
+      if (!owned) panel.removeAttribute(panelMarker);
+    }
+    const candidates = panels.map(inspect).filter(Boolean);
+    const selected = candidates.length === 1 ? candidates[0] : null;
+    const roots = new Set([document.documentElement, document.body, ...document.querySelectorAll('ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-watch-grid,#secondary,#secondary-inner,#panels')].filter(Boolean));
+    const hiddenAncestors = new Set();
+    if (!selected && window.location.pathname === '/watch') for (const panel of panels) {
+      // A retained panel may have disposed its data while hidden. Its DOM
+      // ancestry is enough to retry the normal ownership check on reveal.
+      if (!panel.closest('ytd-watch-flexy,ytd-watch-grid')) continue;
+      for (let node = panel.parentElement; node; node = node.parentElement) hiddenAncestors.add(node);
+    }
+    const attributeFilter = ['class','style','hidden','inert','aria-hidden'];
+    for (const root of roots) targets.set(root, hiddenAncestors.has(root)
+      ? { childList:true, attributes:true, attributeFilter: root === document.documentElement ? [...attributeFilter,'dark'] : attributeFilter }
+      : root === document.documentElement ? { childList:true, attributes:true, attributeFilter:['dark'] } : { childList:true });
+    for (const ancestor of hiddenAncestors) if (!roots.has(ancestor)) targets.set(ancestor, { childList:true, attributes:true, attributeFilter });
+    // Only currently owned paths need direct listeners. Detect a later
+    // insertion into an unknown sibling within the queue region itself.
+    for (const panel of observedPanels) {
+      for (let parent = panel.parentElement; parent && !targets.has(parent); parent = parent.parentElement) {
+        targets.set(parent, { childList: true });
+      }
+    }
+    const visibilityTargets = new Map();
+    for (const region of document.querySelectorAll('#secondary, #secondary-inner, #panels, ytd-miniplayer')) {
+      if (hiddenAncestors.has(region)) visibilityTargets.set(region, { attributes:true, attributeFilter });
+      targets.set(region, { childList:true, subtree:true });
+    }
+    for (const panel of panels) {
+      targets.set(panel, { childList:true, attributes:true, attributeFilter });
+      for (const container of panel.querySelectorAll(':scope > #container')) targets.set(container, { childList: true });
+      for (const header of panel.querySelectorAll(':scope > #container > .header.ytd-playlist-panel-renderer')) {
+        targets.set(header, { childList:true, subtree:true });
+        for (const icon of header.querySelectorAll('#trailing-icon')) {
+          const button = icon.closest('button,[role="button"]');
+          if (button) targets.set(button, { attributes:true, attributeFilter:['aria-label'] });
+        }
+      }
+    }
+    if (disposed || navigating || pageHidden || document.hidden) return;
+    if (ancestorVisibility.replaceRegistrations) ancestorVisibility.replaceRegistrations(visibilityTargets);
+    else {
+      ancestorVisibility.disconnect();
+      for (const [target, options] of visibilityTargets) ancestorVisibility.observe(target, options);
+    }
+    if (observer.replaceRegistrations) observer.replaceRegistrations(targets);
+    else {
+      observer.disconnect();
+      for (const [target, options] of targets) observer.observe(target, options);
+    }
+    for (const panel of [...records.keys()]) if (panel !== selected?.panel) release(panel);
+    if (selected) install(selected);
+  }
+  function schedule() {
+    if (!disposed && !navigating && !pageHidden && !document.hidden && !frame) frame = window.requestAnimationFrame(refresh);
+  }
+  function suspend() {
+    if (frame) window.cancelAnimationFrame(frame);
+    frame = 0; observer.disconnect(); ancestorVisibility.disconnect();
+    for (const panel of [...records.keys()]) release(panel);
+  }
+  function key(event) {
+    if (!['Enter',' '].includes(event.key) || ![...records.values()].some(record => record.mode === 'custom' && record.button === event.target)) return;
+    event.stopImmediatePropagation(); event.preventDefault();
+    if (event.type === 'keydown' && !event.repeat) event.target.click();
+  }
+  const ancestorVisibility = new MutationObserver(schedule);
+  const observer = new MutationObserver(changes => {
+    const region = '#secondary, #secondary-inner, #panels, ytd-miniplayer';
+    if (!changes.some(change => change.type !== 'childList' || !change.target.closest?.(region) ||
+        change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') || change.target.closest('.header.ytd-playlist-panel-renderer') ||
+        [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 &&
+          (node.matches(panelSelector) || node.querySelector(panelSelector))))) return;
+    schedule();
+  });
+  const style = document.createElement('style');
+  style.textContent = `
+    :is(ytd-watch-flexy,ytd-watch-grid) :is([${nativeMarker}],[${listMarker}]):not(ytd-miniplayer *) { display:none !important; }
+    ytd-miniplayer [${buttonMarker}] { display:none !important; }
+    ytd-playlist-panel-renderer[${panelMarker}], ytd-playlist-panel-renderer[${panelMarker}] > #container { height:auto !important;min-height:0 !important; }
+    [${buttonMarker}] { display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;padding:4px;border:0;border-radius:50%;background:transparent;color:var(--yt-spec-text-primary,#0f0f0f);cursor:pointer; }
+    html[dark] [${buttonMarker}] { color:var(--yt-spec-text-primary,#f1f1f1); }
+    [${buttonMarker}]:hover { background:var(--yt-spec-badge-chip-background,rgba(127,127,127,.2)); }
+    [${buttonMarker}]:focus-visible { outline:2px solid currentColor;outline-offset:2px; }
+    [${buttonMarker}] svg { width:24px;height:24px;fill:currentColor;pointer-events:none; }
+    [${nativeIconMarker}] { position:relative !important; }
+    [${nativeIconMarker}] > :not([${nativeSvgMarker}]) { visibility:hidden !important; }
+    [${nativeIconMarker}] > [${nativeSvgMarker}] { display:block !important;position:absolute;inset:0;width:100%;height:100%;fill:currentColor;pointer-events:none; }
+  `;
+  (document.head || document.documentElement).append(style);
+  const events = [
+    ['yt-navigate-start', () => { navigating = true; suspend(); }],
+    ['yt-navigate-finish', () => { navigating = false; schedule(); }],
+    ['yt-playlist-data-updated', schedule], ['yt-page-data-updated', schedule], ['resize', schedule],
+    ['pagehide', () => { pageHidden = true; suspend(); }],
+    ['pageshow', () => { if (pageHidden) navigating = false; pageHidden = false; schedule(); }],
+    ['keydown', key], ['keyup', key],
+  ];
+  events.forEach(([name, handler]) => window.addEventListener(name, handler, true));
+  const visibility = () => { if (!document.hidden) schedule(); };
+  document.addEventListener('visibilitychange', visibility);
+  schedule();
+  return () => {
+    disposed = true; suspend(); style.remove();
+    events.forEach(([name, handler]) => window.removeEventListener(name, handler, true));
+    document.removeEventListener('visibilitychange', visibility);
+  };
 }, function installNativeMenuVisibility({ document, window, preferences = {}, menuLayout, MutationObserver = window.MutationObserver }) {
   const shown = { download:preferences.menuShowDownload === true, hype:preferences.menuShowHype !== false };
   try { for (const node of menuLayout?.fromPreferences(preferences)?.nodes || []) if (node.id === 'download') shown.download=node.visible; } catch { /* Retain validated scalar defaults. */ }
@@ -11235,27 +11907,46 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     return normalise(value).slice(0, 16384);
   }
 
-  function applySearch(record) {
+  function applySearch(record, changedRows = null) {
     if (!record || searchRecord !== record || !record.ui.isConnected || !active() || !sameLibraryRoute(record.route)) return;
     const query = normalise(record.input.value);
-    let noMatches = false;
-    if (query) {
+    if (query) record.searchUsed = true;
+    if (!changedRows) {
+      // A full pass supersedes any cancelled or outstanding incremental work.
+      record.changedRows.clear();
+      record.fullSearch = false;
       const loaded = rows(record);
-      const hidden = new Set();
-      for (const row of loaded) {
-        if (rowSearchText(row).includes(query)) continue;
-        hidden.add(row);
-        if (row.getAttribute(searchHiddenAttribute) !== '1') row.setAttribute(searchHiddenAttribute, '1');
+      const current = new Set(loaded);
+      // Clones carry markers even when their link now identifies a channel
+      // or playlist and the node is no longer returned by rows().
+      for (const node of record.contents.querySelectorAll('[' + searchHiddenAttribute + ']')) {
+        if (!current.has(node) && node.closest(record.modern ? modernList : legacyList) === record.list &&
+            !node.closest(excludedPlaylist)) node.removeAttribute(searchHiddenAttribute);
       }
       // YouTube can move a row out of the playlist while retaining its node.
       for (const row of record.hiddenRows) {
-        if (!hidden.has(row)) row.removeAttribute(searchHiddenAttribute);
+        if (!current.has(row)) {
+          row.removeAttribute(searchHiddenAttribute);
+          record.hiddenRows.delete(row);
+        }
       }
-      record.hiddenRows = hidden;
-      noMatches = loaded.length > 0 && hidden.size === loaded.length;
-    } else {
-      clearRows(record);
+      if (query) record.loadedRows = current;
+      else record.loadedRows.clear();
+      changedRows = loaded;
     }
+    for (const row of changedRows) {
+      if (!record.contents.contains(row)) continue;
+      const hide = Boolean(query) && !rowSearchText(row).includes(query);
+      if (hide) {
+        record.hiddenRows.add(row);
+        if (row.getAttribute(searchHiddenAttribute) !== '1') row.setAttribute(searchHiddenAttribute, '1');
+      } else {
+        record.hiddenRows.delete(row);
+        // A native restamp can clone a marker without cloning our ownership set.
+        if (row.getAttribute(searchHiddenAttribute) === '1') row.removeAttribute(searchHiddenAttribute);
+      }
+    }
+    const noMatches = Boolean(query) && record.loadedRows.size > 0 && record.hiddenRows.size === record.loadedRows.size;
     const statusHidden = !noMatches;
     if (record.status.hidden !== statusHidden) {
       record.status.textContent = noMatches ? `No loaded ${record.route.label} videos match your search.` : '';
@@ -11264,16 +11955,25 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     record.clear.hidden = !query;
   }
 
-  function scheduleSearch() {
-    if (!active() || !searchRecord || searchFrame) return;
+  function scheduleSearch(changedRows = null) {
+    if (!active() || !searchRecord) return;
+    const record = searchRecord;
+    if (changedRows) for (const row of changedRows) record.changedRows.add(row);
+    else record.fullSearch = true;
+    if (searchFrame) return;
     searchFrame = window.requestAnimationFrame(() => {
       searchFrame = 0;
-      applySearch(searchRecord);
+      if (searchRecord !== record) return;
+      const pending = record.fullSearch ? null : [...record.changedRows];
+      record.fullSearch = false;
+      record.changedRows.clear();
+      applySearch(record, pending);
     });
   }
 
   function clearRows(record) {
     for (const row of record.hiddenRows) row.removeAttribute(searchHiddenAttribute);
+    for (const row of record.contents.querySelectorAll(`[${searchHiddenAttribute}="1"]`)) row.removeAttribute(searchHiddenAttribute);
     record.hiddenRows.clear();
   }
 
@@ -11338,6 +12038,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   }
 
   function createSearch(root, route, target, initialQuery = '', restoreFocus = null) {
+    // Cached browse columns can include a clone of our inert previous UI.
+    for (const copy of target.host.querySelectorAll(
+        ':scope > form.' + searchClass + '[' + searchAttribute + '="1"],:scope > p.' + searchStatusClass)) {
+      if (/^ytms-(?:watch-later|liked-videos)-search(?:-status)?$/.test(copy.id)) copy.remove();
+    }
     const ui = document.createElement('form');
     ui.id = route.searchId;
     ui.className = searchClass;
@@ -11376,12 +12081,18 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     }
     const record = {
       ...root, ...target, route, ui, input, clear, status,
-      hiddenRows: new Set(),
+      hiddenRows: new Set(), loadedRows: new Set(), changedRows: new Set(), fullSearch: false, searchUsed: false,
       observer: null, columns: null, secondary: null, surfaceObserver: null,
       secondaryObserver: null, secondaryResizeObserver: null,
     };
+    // A cached section can be mounted with markers copied from an older search.
+    for (const row of record.contents.querySelectorAll('[' + searchHiddenAttribute + '="1"]')) {
+      if (row.closest(record.modern ? modernList : legacyList) === record.list && !row.closest(excludedPlaylist)) {
+        row.removeAttribute(searchHiddenAttribute);
+      }
+    }
     ui.addEventListener('submit', event => event.preventDefault());
-    input.addEventListener('input', scheduleSearch);
+    input.addEventListener('input', () => scheduleSearch());
     input.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !input.value) return;
       event.preventDefault();
@@ -11396,22 +12107,46 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     if (typeof MutationObserver === 'function') {
       record.observer = new MutationObserver(records => {
         if (!active() || searchRecord !== record || !sameLibraryRoute(record.route)) return;
-        if (record.input.value && records.some(change => change.type !== 'childList' ||
-            change.addedNodes.length || change.removedNodes.length)) scheduleSearch();
+        if (record.searchUsed) for (const change of records) for (const node of change.removedNodes) {
+          if (node.nodeType !== 1 || record.contents.contains(node)) continue;
+          if (node.getAttribute(searchHiddenAttribute) === '1') node.removeAttribute(searchHiddenAttribute);
+          if (node.firstElementChild) for (const marked of node.querySelectorAll(`[${searchHiddenAttribute}="1"]`)) marked.removeAttribute(searchHiddenAttribute);
+        }
+        if (!record.input.value) {
+          // Native virtualisation can later reuse a clone made while a search
+          // was active. Release copied markers even after the query is cleared.
+          if (records.some(change => [...change.addedNodes].some(node =>
+            node.nodeType === 1 && (node.hasAttribute(searchHiddenAttribute) ||
+              node.firstElementChild && node.querySelector(`[${searchHiddenAttribute}]`))))) scheduleSearch();
+          return;
+        }
+        const changedRows = new Set();
+        for (const change of records) {
+          if (change.type === 'childList' && !change.addedNodes.length && !change.removedNodes.length) continue;
+          const target = change.target.nodeType === 1 ? change.target : change.target.parentElement;
+          let row = target?.closest(rowSelector);
+          if (row && !record.loadedRows.has(row)) row = row.closest('ytd-playlist-video-renderer');
+          if (!row || !record.loadedRows.has(row) || !record.contents.contains(row) ||
+              (record.modern && !isVideoLockup(row))) {
+            scheduleSearch();
+            return;
+          }
+          changedRows.add(row);
+        }
+        if (changedRows.size) scheduleSearch(changedRows);
       });
       record.observer.observe(root.contents, { childList: true, subtree: true, characterData: true,
         attributes: true, attributeFilter: ['aria-label', 'href'] });
     }
-    if (restoreFocus) {
-      window.requestAnimationFrame(() => {
-        if (!active() || searchRecord !== record || !sameLibraryRoute(record.route) || !input.isConnected) return;
-        input.focus({ preventScroll: true });
-        try {
-          input.setSelectionRange(restoreFocus.start, restoreFocus.end, restoreFocus.direction);
-        } catch {
-          // Search inputs may reject a selection while the native page is restoring focus.
-        }
-      });
+    // Restore during the mount. Waiting another frame can replace a newer
+    // selection just as the user tries to clear or edit the query.
+    if (restoreFocus && input.isConnected && sameLibraryRoute(record.route)) {
+      input.focus({ preventScroll: true });
+      try {
+        input.setSelectionRange(restoreFocus.start, restoreFocus.end, restoreFocus.direction);
+      } catch {
+        // Search inputs may reject a selection while the native page is restoring focus.
+      }
     }
     return record;
   }
@@ -11512,6 +12247,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
       if (searchFrame) window.cancelAnimationFrame(searchFrame);
       if (reconcileFrame) window.cancelAnimationFrame(reconcileFrame);
       searchFrame = reconcileFrame = 0;
+      if (searchRecord) {
+        searchRecord.changedRows.clear();
+        searchRecord.fullSearch = false;
+      }
       cancelRetry();
     } else scheduleReconcile();
   }
@@ -11560,7 +12299,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "commentCleaner",
-    "Comment Cleaner v1.33",
+    "Comment Cleaner v1.35",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -12705,7 +13444,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (!element) return null;
 
           if (element.closest(COMMENT_MUTATION_SURFACE_SELECTOR)) return element;
-          if (element.querySelector(COMMENT_MUTATION_SURFACE_SELECTOR)) return element;
+          if (node.nodeType === Node.ELEMENT_NODE && element.querySelector(COMMENT_MUTATION_SURFACE_SELECTOR)) return element;
           return null;
         };
 
@@ -12715,7 +13454,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
           return Boolean(
             element.closest(UPLOADER_SOURCE_SELECTOR) ||
-              element.querySelector(UPLOADER_SOURCE_SELECTOR),
+              (node.nodeType === Node.ELEMENT_NODE && element.querySelector(UPLOADER_SOURCE_SELECTOR)),
           );
         };
 
@@ -12776,7 +13515,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               continue;
             }
 
-            collectCommentsVideoGuardRoots(commentsVideoGuardRoots, mutation.target);
+            // A child-list change can affect its enclosing comments and any newly
+            // mounted containers. Sibling comments under the same app are unrelated.
+            const enclosingComments = getMutationElement(mutation.target)?.closest("ytd-comments");
+            if (enclosingComments) commentsVideoGuardRoots.add(enclosingComments);
             if (CONFIG.colourCommenters && mutation.removedNodes.length) {
               const link = mutation.target.closest?.('a');
               if (link && ownedLinkStyles.has(link)) for (const removed of mutation.removedNodes) {
@@ -12787,7 +13529,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 }
               }
             }
-            if (containsUploaderSource(mutation.target) ||
+            if (getMutationElement(mutation.target)?.closest(UPLOADER_SOURCE_SELECTOR) ||
                 Array.from(mutation.removedNodes).some(containsUploaderSource)) {
               invalidateCachedUploaderPaths();
               scheduleApply(getActiveCommentApplyRoot());
@@ -12925,7 +13667,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.44",
+    "Feed UI Cleaner v2.45",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -13829,6 +14571,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const profile = getFilterProfile();
           let toggleDirty = false;
           for (const mutation of mutations) {
+            if (typeof suite !== 'undefined' && suite.isUnrelatedFeedDecorationMutation?.(mutation)) continue;
             if (mutation.type === 'attributes' && mutation.attributeName?.startsWith('data-ytms-discovery-')) {
               toggleDirty = true;
               continue; // Summary only: do not feed an owned filter result back into card filtering.
@@ -13990,7 +14733,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "miniplayerButtonRestorer",
-    "Miniplayer Button Restorer v1.20",
+    "Miniplayer Button Restorer v1.21",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -14696,9 +15439,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (observedControls?.isConnected && muts.length && muts.every(isUnrelatedContentMutation)) return;
           // The narrow observer owns changes inside the current toolbar. This broad
           // child-list observer only discovers its initial creation or replacement.
-          if (observedControls?.isConnected && getPlayerEl()?.contains(observedControls) &&
+          if (observedControls?.isConnected &&
               !muts.some(mutation => [...mutation.addedNodes, ...mutation.removedNodes].some(node =>
-                node.matches?.(RIGHT_CONTROLS_SELECTOR) || node.querySelector?.(RIGHT_CONTROLS_SELECTOR)))) return;
+                node.matches?.(PLAYER_TOPOLOGY_SELECTOR) || node.querySelector?.(PLAYER_TOPOLOGY_SELECTOR)))) return;
 
           for (const m of muts) {
             if (
@@ -15574,7 +16317,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.149",
+    "Player Preferences Lite v1.152",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -16267,6 +17010,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function confirmShortsWatchResult() {
+          clearTimeout(shortsWatchConfirmation);
+          shortsWatchConfirmation = 0;
           const watchEntry = window.navigation?.currentEntry?.key;
           const watchId = getShortsWatchId();
           if (!watchEntry || !watchId) return;
@@ -16319,8 +17064,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             const now = Date.now();
             const previous = getRecentShortsNavigation(storage, now);
             const entry = window.navigation?.currentEntry?.key;
-            const freshVisit = entry && previous?.watchEntry && entry !== previous.watchEntry &&
-              !document.referrer;
+            const freshVisit = entry && previous?.watchEntry && entry !== previous.watchEntry;
             // A redirect to a different Short in the same history entry has not
             // started another visit. Stop before opening a new pair of watch routes.
             if (previous && previous.id !== shortId && entry &&
@@ -18534,22 +19278,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function isRenderedWatchFlexy(flexy) {
-          if (
-            !flexy?.isConnected ||
-            flexy.hidden ||
-            flexy.getAttribute("aria-hidden") === "true"
-          ) {
-            return false;
-          }
-
+          if (!flexy?.isConnected) return false;
           try {
-            const style = getComputedStyle(flexy);
-            if (
-              style.display === "none" ||
-              style.visibility === "hidden" ||
-              style.visibility === "collapse"
-            ) {
-              return false;
+            for (let node = flexy; node; node = node.parentElement) {
+              if (node.hidden || node.hasAttribute("inert") ||
+                  node.getAttribute("aria-hidden") === "true") return false;
+              const style = getComputedStyle(node);
+              if (style.display === "none" || style.visibility === "hidden" ||
+                  style.visibility === "collapse" || Number(style.opacity) === 0) return false;
             }
           } catch {
             return false;
@@ -18588,15 +19324,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function isAvailableVideoMirrorOwner(element) {
-          if (!isRenderedWatchFlexy(element) || element.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+          if (!isRenderedWatchFlexy(element)) return false;
           // Floating can leave a zero-height owner; a zero-width transformed retained
           // owner is still ineligible even though it has a client rect.
           if (!(element.getBoundingClientRect().width > 0)) return false;
-          for (let current = element; current; current = current.parentElement) {
-            const style = getComputedStyle(current);
-            if (style.display === "none" || style.visibility === "hidden" ||
-                style.visibility === "collapse" || Number(style.opacity) === 0) return false;
-          }
           return true;
         }
 
@@ -20747,6 +21478,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         // corners, timestamp and chapter labels keep their original geometry. Never
         // resize the sprite sheet, replace media, or interfere with seeking events.
         function installTimelinePreviewSizing() {
+          // Sizing disconnects during its own writes on every preview frame. Keep
+          // that short-lived observation independent of the page-wide registry.
+          const MutationObserver = window.MutationObserver;
           const mode = CONFIG.timelinePreviewSize;
           if (!['auto', 'small', 'medium', 'large'].includes(mode)) return;
           const trackSelector = '.ytp-progress-bar-container, .ytp-progress-bar';
@@ -21328,6 +22062,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const routedTargets = new Set();
 
           for (const mutation of mutations) {
+            if (typeof suite !== 'undefined' && suite.isUnrelatedFeedDecorationMutation?.(mutation)) continue;
             videoMirrorChanged ||= mutationAffectsVideoMirror(mutation);
             liveChatChanged ||= mutationAffectsLiveChat(mutation);
             if (
@@ -21379,11 +22114,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         document.addEventListener("click", handleCleanVideoUrlSelection, true);
         document.addEventListener("keydown", handleCleanVideoUrlSelection, true);
         document.addEventListener("copy", handleCleanVideoUrlCopy, true);
-        document.addEventListener("wheel", handleFullscreenCommentsWheel, {
+        if (CONFIG.enableFullscreenComments) document.addEventListener("wheel", handleFullscreenCommentsWheel, {
           capture: true,
           passive: false,
         });
-        document.addEventListener("wheel", handleWheelVolume, {
+        if (CONFIG.enablePlayerWheelVolume) document.addEventListener("wheel", handleWheelVolume, {
           capture: true,
           passive: false,
         });
@@ -21405,11 +22140,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         if (CONFIG.convertShortsToWatch && window.navigation) {
           window.navigation.addEventListener("navigate", trackScriptedReturnToShorts);
           suite.addWindowListener("pagehide", () => clearTimeout(shortsWatchConfirmation), true);
+          document.addEventListener("loadedmetadata", event => {
+            if (event.target?.localName === "video" && event.target.closest("#movie_player")) confirmShortsWatchResult();
+          }, true);
         }
         suite.addWindowListener(
           "yt-page-data-updated",
           () => {
             if (dynamicNavigationPending || videoMirrorPageSuspended) return;
+            if (CONFIG.convertShortsToWatch && window.navigation) confirmShortsWatchResult();
             scheduleVideoMirrorSync();
             scheduleLiveChatSync();
             schedulePreferredQualityAttempts();
@@ -21469,7 +22208,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "scrollMiniplayer",
-    "Scroll Miniplayer v5.44",
+    "Scroll Miniplayer v5.47",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -21551,6 +22290,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const VIDEO_SELECTOR = "video";
         const MASTHEAD_SELECTOR = "ytd-masthead";
         const NATIVE_MINIPLAYER_SELECTOR = "ytd-miniplayer";
+        const PLAYER_LAYOUT_SELECTOR = [
+          WATCH_ROOT_SELECTOR, TRIGGER_ANCHOR_SELECTOR, ...PLAYER_VIEWPORT_ANCHOR_SELECTORS,
+          MOVIE_PLAYER_SELECTOR, HTML5_PLAYER_SELECTOR, NATIVE_MINIPLAYER_SELECTOR,
+          `#${PLACEHOLDER_ID}`, "video.html5-main-video",
+        ].join(",");
         const QUEUE_PANEL_SELECTOR = [
           "ytd-playlist-panel-renderer",
           "yt-playlist-panel-renderer",
@@ -21601,6 +22345,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const PLAYER_ORPHAN_FINALISE_GRACE_MS = 20000;
 
         let scrollSyncFrame = 0;
+        let playerResizeFrame = 0;
+        let notifyingResize = false;
         let routeSyncFrame = 0;
         let queueInfoSyncFrame = 0;
         let fadeOutTimer = 0;
@@ -21727,17 +22473,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
         }
 
-        function getTriggerAnchor() {
-          const watchRoot = getWatchRoot();
+        function getTriggerAnchor(watchRoot) {
           if (!watchRoot) return null;
 
           return watchRoot.querySelector(TRIGGER_ANCHOR_SELECTOR);
         }
 
-        function getPlayerViewportAnchor() {
+        function getPlayerViewportAnchor(watchRoot) {
           if (playerPlaceholder && document.documentElement.contains(playerPlaceholder)) return playerPlaceholder;
 
-          const watchRoot = getWatchRoot();
           if (!watchRoot) return null;
 
           return queryFirst(PLAYER_VIEWPORT_ANCHOR_SELECTORS, watchRoot);
@@ -21750,10 +22494,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return rect.width > 240 && rect.height > 40;
         }
 
-        function getFilledColumnBox() {
-          const watchRoot = getWatchRoot();
-          if (!watchRoot) return null;
-
+        function getFilledColumnBox(watchRoot) {
           const directBox = Array.from(watchRoot.children)
             .find((el) => el.classList && el.classList.contains(DIRECT_BOX_CLASS));
           if (isUsableBox(directBox)) return directBox;
@@ -21765,12 +22506,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             .find(isUsableBox) || null;
         }
 
-        function getRemainingColumnBox() {
-          const watchRoot = getWatchRoot();
+        function getRemainingColumnBox(watchRoot = getWatchRoot()) {
           if (!watchRoot) return null;
 
           const columns = watchRoot.querySelector(COLUMNS_SELECTOR);
-          const filledBox = getFilledColumnBox();
+          const filledBox = getFilledColumnBox(watchRoot);
           if (!columns || !filledBox) return null;
 
           const columnsRect = columns.getBoundingClientRect();
@@ -21787,8 +22527,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           };
         }
 
-        function getWatchHostPlayer(excludedPlayer = null) {
-          const watchRoot = getWatchRoot();
+        function getWatchHostPlayer(excludedPlayer = null, watchRoot = getWatchRoot()) {
           if (!watchRoot?.isConnected) return null;
 
           const candidates = [
@@ -21809,8 +22548,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return uniqueCandidates[0] || null;
         }
 
-        function getPlayer() {
-          const hostedPlayer = getWatchHostPlayer();
+        function getPlayer(watchRoot = getWatchRoot()) {
+          const hostedPlayer = getWatchHostPlayer(null, watchRoot);
 
           return (
             hostedPlayer ||
@@ -21924,10 +22663,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return Math.min(max, Math.max(min, value));
         }
 
-        function isFullscreen() {
-          const watchRoot = getWatchRoot();
-          const player = getPlayer();
-
+        function isFullscreen(watchRoot, player) {
           return Boolean(
             document.fullscreenElement ||
             (watchRoot && watchRoot.hasAttribute("fullscreen")) ||
@@ -21962,15 +22698,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
         }
 
-        function canFloatPlayer() {
-          if (!CONFIG.enabled || !isEligiblePath() || isFullscreen() || isNativeMiniplayerVisible()) return false;
+        function canFloatPlayer(watchRoot = getWatchRoot(), player = getPlayer(watchRoot)) {
+          if (!CONFIG.enabled || !isEligiblePath() || isFullscreen(watchRoot, player) || isNativeMiniplayerVisible()) return false;
           // Connected retained roots remain available to restoration bookkeeping,
           // but cannot donate their hidden player to the visible document body.
           const floatingOwner = floatedPlayer && (playerPlaceholder?.closest(WATCH_ROOT_SELECTOR) ||
             restoreParent?.closest?.(WATCH_ROOT_SELECTOR));
-          if (!isRenderedWatchRoot(floatedPlayer ? floatingOwner : getWatchRoot())) return false;
+          if (!isRenderedWatchRoot(floatedPlayer ? floatingOwner : watchRoot)) return false;
 
-          const player = getPlayer();
           // The native host can be hidden independently of its watch root. Inspect
           // its ancestry without requiring a box: floating may leave an empty host.
           const origin = floatedPlayer ? (playerPlaceholder?.parentElement || restoreParent) : player?.parentElement;
@@ -22242,16 +22977,17 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return true;
         }
 
-        function setBodyBoxVars() {
+        function setBodyBoxVars(watchRoot) {
           const body = document.body;
           if (!body) return;
 
           const remainingColumnBox = currentCorner.endsWith("right")
-            ? getRemainingColumnBox()
+            ? getRemainingColumnBox(watchRoot)
             : null;
           const availableWidth = Math.max(160, innerWidth - CONFIG.edgeOffsetPx * 2);
+          const mastheadHeight = getMastheadHeight();
           const availableHeight = Math.max(CONFIG.sizeMode === "fixed" ? 1 : 90,
-            innerHeight - getMastheadHeight() - CONFIG.mastheadGapPx - CONFIG.edgeOffsetPx);
+            innerHeight - mastheadHeight - CONFIG.mastheadGapPx - CONFIG.edgeOffsetPx);
           const isPortraitViewport = innerHeight > innerWidth;
           let width;
 
@@ -22278,7 +23014,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             width = Math.round(height * CONFIG.aspectRatio);
           }
 
-          const top = getMastheadHeight() + CONFIG.mastheadGapPx;
+          const top = mastheadHeight + CONFIG.mastheadGapPx;
           const bottom = CONFIG.edgeOffsetPx;
           const edge = CONFIG.edgeOffsetPx;
           const vertical = currentCorner.startsWith("bottom") ? "bottom" : "top";
@@ -23144,11 +23880,46 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           queueInfoSyncFrame = requestAnimationFrame(syncCompactQueueInfo);
         }
 
-        function dispatchResize() {
-          window.dispatchEvent(new Event("resize"));
+        function playerFitsAfterResize(player) {
+          const bounds = player.getBoundingClientRect();
+          const media = player.querySelector("video.html5-main-video")?.getBoundingClientRect();
+          const controls = player.querySelector(".ytp-chrome-bottom")?.getBoundingClientRect();
+          const progress = player.querySelector(".ytp-progress-bar")?.getBoundingClientRect();
+          if (!(bounds.width > 0 && bounds.height > 0 && media?.width > 0 && media.height > 0 &&
+                controls?.width > bounds.width / 2 && controls.height > 0 && progress?.width > 0 && progress.height > 0)) return false;
+
+          // YouTube may letterbox the video. Both the media and the seek bar must fit
+          // the new player before we can skip notifying every window resize listener.
+          const inset = controls.left - bounds.left;
+          return media.left >= bounds.left - 2 && media.right <= bounds.right + 2 &&
+            media.top >= bounds.top - 2 && media.bottom <= bounds.bottom + 2 &&
+            (Math.abs(media.width - bounds.width) <= 2 || Math.abs(media.height - bounds.height) <= 2) &&
+            controls.top >= bounds.top - 2 && controls.bottom <= bounds.bottom + 2 &&
+            progress.top >= bounds.top - 2 && progress.bottom <= bounds.bottom + 2 &&
+            inset >= -2 && Math.abs(inset - (bounds.right - controls.right)) <= 2 &&
+            Math.abs(progress.left - controls.left) <= 2 && Math.abs(progress.right - controls.right) <= 2;
         }
 
-        function setActive(active) {
+        function dispatchResize(player) {
+          if (playerResizeFrame) cancelAnimationFrame(playerResizeFrame);
+          playerResizeFrame = 0;
+          if (player?.isConnected) {
+            playerResizeFrame = requestAnimationFrame(() => {
+              playerResizeFrame = 0;
+              if (player.isConnected && !playerFitsAfterResize(player)) dispatchResize();
+            });
+            return;
+          }
+          if (notifyingResize) return;
+          notifyingResize = true;
+          try {
+            window.dispatchEvent(new Event("resize"));
+          } finally {
+            notifyingResize = false;
+          }
+        }
+
+        function setActive(active, player, watchRoot) {
           const body = document.body;
           if (!body) return;
           if (!active) stopFloatedWatchObservation();
@@ -23162,21 +23933,19 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
 
           if (active) {
-            if (!canFloatPlayer()) return;
-
             clearTimeout(fadeOutTimer);
             ensureStyles();
-            if (!movePlayerToTopLevel(getPlayer())) return;
+            if (!movePlayerToTopLevel(player)) return;
             ensureCloseButton();
             ensureCornerButton();
-            setBodyBoxVars();
+            setBodyBoxVars(watchRoot);
             body.classList.remove(EXITING_CLASS);
             body.classList.add(ACTIVE_CLASS);
             syncFloatedWatchObservation();
             scheduleCompactQueueInfoSync();
 
             if (!wasActive) {
-              dispatchResize();
+              dispatchResize(player);
             }
             return;
           }
@@ -23185,6 +23954,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           body.classList.remove(ACTIVE_CLASS);
 
           if (wasActive) {
+            const restoringPlayer = floatedPlayer;
             if (CONFIG.exitTransitionMs <= 0) {
               body.classList.remove(EXITING_CLASS);
               clearBodyBoxVars();
@@ -23192,7 +23962,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               removeCornerButton();
               removeCompactQueueInfo();
               restorePlayer();
-              dispatchResize();
+              dispatchResize(restoringPlayer);
               return;
             }
 
@@ -23204,7 +23974,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               removeCornerButton();
               removeCompactQueueInfo();
               restorePlayer();
-              dispatchResize();
+              dispatchResize(restoringPlayer);
             }, CONFIG.exitTransitionMs);
             dispatchResize();
             return;
@@ -23237,16 +24007,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
         }
 
-        function shouldFloatFromScroll() {
-          if (navigationInProgress || !isEligiblePath() || isFullscreen()) return false;
-
-          const anchor = getTriggerAnchor();
+        function shouldFloatFromScroll(watchRoot) {
+          const anchor = getTriggerAnchor(watchRoot);
           if (!anchor) return false;
 
           const triggerLine = getMastheadHeight() + CONFIG.triggerOffsetPx;
           if (anchor.getBoundingClientRect().top > triggerLine) return false;
 
-          const playerAnchor = getPlayerViewportAnchor();
+          const playerAnchor = getPlayerViewportAnchor(watchRoot);
           if (!playerAnchor) return false;
 
           const playerRect = playerAnchor.getBoundingClientRect();
@@ -23260,14 +24028,16 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         function syncScrollState() {
           scrollSyncFrame = 0;
 
-          if (!shouldFloatFromScroll() || !canFloatPlayer()) {
+          const watchRoot = CONFIG.enabled && !navigationInProgress && isEligiblePath() ? getWatchRoot() : null;
+          const player = watchRoot && shouldFloatFromScroll(watchRoot) ? getPlayer(watchRoot) : null;
+          if (!player || !canFloatPlayer(watchRoot, player)) {
             suppressedUntilVisible = false;
             setActive(false);
             return;
           }
 
           if (!suppressedUntilVisible) {
-            setActive(true);
+            setActive(true, player, watchRoot);
           }
         }
 
@@ -23313,6 +24083,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function cancelScheduledAnimationFrames() {
+          if (playerResizeFrame) cancelAnimationFrame(playerResizeFrame);
+          playerResizeFrame = 0;
           if (scrollSyncFrame) cancelAnimationFrame(scrollSyncFrame);
           if (routeSyncFrame) cancelAnimationFrame(routeSyncFrame);
           if (queueInfoSyncFrame) cancelAnimationFrame(queueInfoSyncFrame);
@@ -23326,37 +24098,25 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
         }
 
-        function nodeContainsQueuePanel(node) {
-          const element = getMutationElement(node);
-          return Boolean(
-            element &&
-            (
-              element.matches(QUEUE_PANEL_SELECTOR) ||
-              element.querySelector?.(QUEUE_PANEL_SELECTOR)
-            )
-          );
+        function changedSubtreeMatches(mutation, selector) {
+          for (const nodes of [mutation.addedNodes, mutation.removedNodes]) {
+            for (const node of nodes) {
+              if (node.nodeType === Node.ELEMENT_NODE &&
+                  (node.matches(selector) || (node.firstElementChild && node.querySelector(selector)))) return true;
+            }
+          }
+          return false;
         }
 
         function mutationChangesQueuePanelTopology(mutation) {
-          return [...mutation.addedNodes, ...mutation.removedNodes]
-            .some(nodeContainsQueuePanel);
+          return changedSubtreeMatches(mutation, QUEUE_PANEL_SELECTOR);
         }
 
         function mutationTouchesQueueContent(mutation) {
           const target = getMutationElement(mutation.target);
           if (target?.closest(QUEUE_PANEL_SELECTOR)) return true;
 
-          return [...mutation.addedNodes, ...mutation.removedNodes]
-            .some((node) => {
-              const element = getMutationElement(node);
-              return Boolean(
-                element &&
-                (
-                  element.matches(QUEUE_ITEM_SELECTOR) ||
-                  element.querySelector?.(QUEUE_ITEM_SELECTOR)
-                )
-              );
-            });
+          return changedSubtreeMatches(mutation, QUEUE_ITEM_SELECTOR);
         }
 
         function isQueuePanelStateMutation(panel, mutation) {
@@ -23504,10 +24264,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           // Ignore only internal edits to the two body-mounted Suite dialogues.
           // Real player detach/adoption, dialogue mounting and mixed batches still reconcile.
           if (mutations.length && mutations.every(isSuiteDialogContentMutation)) return;
-          if (reconcileTrackedPlayer()) {
-            scheduleRouteSync();
+          const playerLayoutChanged = mutations.some(mutation => changedSubtreeMatches(mutation, PLAYER_LAYOUT_SELECTOR));
+          if (playerLayoutChanged) {
+            reconcileTrackedPlayer();
+            if (floatedPlayer) syncFloatedWatchObservation();
+            if (!navigationInProgress && isEligiblePath()) scheduleRouteSync();
           }
-          if (floatedPlayer) syncFloatedWatchObservation();
           if (navigationInProgress || !isEligiblePath()) return;
 
           const queuePanelTopologyChanged = mutations.some(
@@ -23522,15 +24284,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             mutations.some(mutationTouchesQueueContent);
           if (queueContentChanged) {
             if (isBodyActive()) scheduleCompactQueueInfoSync();
-          }
-
-          if (getTriggerAnchor()) return;
-
-          for (const mutation of mutations) {
-            if (mutation.addedNodes.length) {
-              scheduleRouteSync();
-              break;
-            }
           }
         });
 
@@ -23554,6 +24307,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         suite.addWindowListener("resize", () => {
+          if (notifyingResize) return;
           if (isBodyActive()) {
             setBodyBoxVars();
           }
@@ -23675,7 +24429,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "watchLayoutCleaner",
-    "Watch Layout Cleaner v1.118",
+    "Watch Layout Cleaner v1.127",
     "document-start",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -24903,10 +25657,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             return matchesContext(append) && isAppendOrder(entries, append, pending.videoId) && Boolean(reorderRows(queue));
           }
 
-          function queueState(anchor, recovery = null) {
+          function queueState(anchor, recovery = null, observed = null, inspectOnly = false) {
             const queues = [];
             const player = activePlayer(anchor);
             const activeListId = player?.getPlaylistId?.();
+            if (observed) { observed.player = player; observed.id = activeListId; }
             const missingListId = activeListId == null || activeListId === "";
             if (!missingListId && typeof activeListId !== "string") return { unavailable: true };
             const mini = player?.closest("ytd-miniplayer");
@@ -24952,6 +25707,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 if ((routeList && routeList !== data.playlistId) || !Array.isArray(nativePlaylist) || !nativePlaylist.length ||
                     nativePlaylist.length > 1000 || !nativePlaylist.every(validId)) return { unavailable: true };
               }
+              // The player can temporarily omit its ID even though the panel
+              // already identifies a queue. Pin it before checking row readiness.
+              if (observed && !observed.binding) observed.binding = { panel, owner, listId: data.playlistId, mini: ownedMini ? mini : null };
               if (!Array.isArray(data.contents) || data.contents.length > 1000 || owner.canReorder === false) {
                 return { unavailable: true };
               }
@@ -24973,8 +25731,21 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 if (selected.length !== 1 || selected[0].videoId !== anchor) return { unavailable: true };
                 currentIndex = videos.indexOf(selected[0]);
               }
-              if (!Number.isInteger(currentIndex) || videos[currentIndex]?.videoId !== anchor ||
-                  (Number.isInteger(data.totalVideos) && data.totalVideos > videos.length)) return { unavailable: true };
+              if (!Number.isInteger(currentIndex) || videos[currentIndex]?.videoId !== anchor) return { unavailable: true };
+              if (Number.isInteger(data.totalVideos) && data.totalVideos > videos.length) {
+                // A partially loaded native miniplayer may expose a continuation.
+                // Only inspect it when the visible panel and player agree exactly.
+                const visiblePanels = candidates.filter(candidate => !candidate.foreignSurface &&
+                  candidate.panel.closest("ytd-miniplayer") === mini && isVisibleQueuePlayer(candidate.panel));
+                if (ownedMini && !candidates.some(candidate => candidate.foreignSurface) &&
+                    visiblePanels.length === 1 && visiblePanels[0].panel === panel &&
+                    data.totalVideos <= 1000 && Array.isArray(nativePlaylist) &&
+                    sameIds(videos.map(video => video.videoId), nativePlaylist) &&
+                    videos.filter(video => video.videoId === anchor).length === 1) {
+                  return { unavailable: true, partial: { panel, owner, mini, listId: data.playlistId, total: data.totalVideos, count: videos.length } };
+                }
+                return { unavailable: true };
+              }
               const queue = { panel, owner, data, videos, currentIndex, listId: data.playlistId, playerListId: activeListId, mini: ownedMini ? mini : null,
                 watchBinding: ownedWatch ? { watch, host: watchHost, player, panel, owner } : null };
               if (ownedWatch && (player.getPlaylistIndex?.() !== currentIndex ||
@@ -24998,7 +25769,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                   !sameIds(videos.map(video => video.videoId), nativePlaylist) &&
                   !allowsLaggingPlayerOrder(queue, player, anchor, nativePlaylist, recovery)) return { unavailable: true };
               queues.push(queue);
-              if (uniqueVideos) {
+              if (uniqueVideos && !inspectOnly) {
                 const reservations = appendReservations.get(player);
                 for (const video of videos) {
                   reservations?.get(queue.listId)?.delete(video.videoId);
@@ -25268,6 +26039,13 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               operation.observer.disconnect();
               clearTimeout(operation.timer);
               if (operation.frame) cancelAnimationFrame(operation.frame);
+              if (operation.scroll) {
+                const scroll = operation.scroll;
+                for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+                  scroll.node.removeEventListener(type, scroll.interrupt, true);
+                }
+                if (scroll.node.isConnected && !scroll.interrupted) scroll.node.scrollTop = scroll.original;
+              }
               if (recover) recoverMove(operation);
             }
             if (uniqueVideos && operation && message) {
@@ -25332,20 +26110,58 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                   return;
                 }
               }
-              const queue = queueState(operation.anchor);
+              const observed = {};
+              const queue = queueState(operation.anchor, null, observed);
               if (pending !== operation) return;
+              if (operation.waitingForQueue || operation.preparing) {
+                // Expansion can expose a queue ID before the panel exists.
+                for (const id of [operation.listId, activeListId, observed.id, observed.binding?.listId]) {
+                  if (id == null || id === '') continue;
+                  if (typeof id !== 'string' || !id.startsWith('TLPQ') || (operation.pinnedId && operation.pinnedId !== id)) {
+                    finish('The queue changed while loading. Nothing was added.'); return;
+                  }
+                  operation.pinnedId = id;
+                }
+                operation.binding ||= observed.binding;
+                if (operation.binding && observed.binding && !matchesQueueBinding(operation.binding, observed.binding)) {
+                  finish('The queue changed while loading. Nothing was added.'); return;
+                }
+              }
               if (operation.waitingForQueue) {
                 if (menuActivation !== operation.activation) {
                   finish('The menu changed while waiting. Nothing was added; choose Play next again.'); return;
                 }
                 const ids = player?.getPlaylist?.();
+                const sameOrder = Array.isArray(ids) && (operation.partial
+                  ? ids.length >= operation.ids.length && operation.ids.every((id, index) => ids[index] === id)
+                  : sameIds(ids, operation.ids));
+                const absentId = id => id == null || id === '';
+                const confirmedLateId = absentId(operation.listId) &&
+                  (absentId(activeListId) || (operation.binding && activeListId === operation.binding.listId));
                 if (player !== operation.player || player?.closest('ytd-miniplayer') !== operation.mini ||
-                    activeListId !== operation.listId || !Array.isArray(ids) || !sameIds(ids, operation.ids)) {
+                    (activeListId !== operation.listId && !confirmedLateId) || !sameOrder) {
                   finish('The queue changed while waiting. Nothing was added; please try again.'); return;
                 }
+                if (operation.partial && queue?.partial) {
+                  const next = queue.partial;
+                  if (next.panel !== operation.partial.panel || next.owner !== operation.partial.owner ||
+                      next.mini !== operation.partial.mini || next.listId !== operation.partial.listId || next.total !== operation.partial.total) {
+                    finish('The queue changed while loading. Nothing was added; please try again.'); return;
+                  }
+                  operation.ids = [...ids];
+                  if (next.count > operation.partial.count) {
+                    operation.partial = next;
+                    advanceQueueContinuation(operation);
+                  }
+                  return;
+                }
                 if (!queue || queue.unavailable) return;
+                if (operation.partial && (queue.panel !== operation.partial.panel || queue.owner !== operation.partial.owner ||
+                    queue.mini !== operation.partial.mini || queue.listId !== operation.partial.listId || queue.videos.length !== operation.partial.total)) {
+                  finish('The queue changed while loading. Nothing was added; please try again.'); return;
+                }
                 const { entry, popup, activation, mode } = operation;
-                finish(); begin(entry, popup, activation, mode, true); return;
+                finish(); begin(entry, popup, activation, mode, true, null, operation.binding); return;
               }
               if (operation.preparing) {
                 if (menuActivation !== operation.activation) {
@@ -25363,7 +26179,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 }
                 const { entry, popup, activation, mode } = operation;
                 finish();
-                begin(entry, popup, activation, mode);
+                begin(entry, popup, activation, mode, false, null, operation.binding);
                 return;
               }
               if (!queue || queue.unavailable || queue.awaitingPanel) return;
@@ -25562,6 +26378,29 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             return toggles.length === 1 && ['true', 'false'].includes(toggles[0].getAttribute('aria-expanded')) ? toggles[0] : null;
           }
 
+          function advanceQueueContinuation(operation) {
+            const panel = operation.partial?.panel;
+            if (!panel?.isConnected) return false;
+            const continuations = [...panel.querySelectorAll('ytd-continuation-item-renderer')]
+              .filter(node => node.closest(panelSelector) === panel && node.getClientRects().length);
+            if (continuations.length !== 1) return false;
+            for (let node = continuations[0].parentElement; node && panel.contains(node); node = node.parentElement) {
+              if (!/^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY) ||
+                  node.scrollHeight <= node.clientHeight) continue;
+              if (operation.scroll && (operation.scroll.node !== node || operation.scroll.interrupted)) return false;
+              if (!operation.scroll) {
+                const scroll = operation.scroll = { node, original: node.scrollTop, interrupted: false };
+                scroll.interrupt = event => { if (event.isTrusted) scroll.interrupted = true; };
+                for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+                  node.addEventListener(type, scroll.interrupt, { capture: true, passive: true });
+                }
+              }
+              node.scrollTop = node.scrollHeight;
+              return true;
+            }
+            return false;
+          }
+
           function queueRestorationProof(queue, entry, anchor) {
             const player = activePlayer(anchor);
             const listId = player?.getPlaylistId?.();
@@ -25572,7 +26411,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             return { player, mini: queue.mini, listId, ids: [...queue.ids], currentIndex: queue.ids.indexOf(anchor) };
           }
 
-          function prepareMiniplayer(entry, popup, anchor, activation, startingGeneration, mode) {
+          function matchesQueueBinding(expected, actual) {
+            return actual?.listId === expected.listId && actual.panel === expected.panel &&
+              actual.owner === expected.owner && actual.mini === expected.mini;
+          }
+
+          function prepareMiniplayer(entry, popup, anchor, activation, startingGeneration, mode, binding) {
             const player = activePlayer(anchor);
             const queue = miniplayerQueue(player, anchor);
             const toggle = queueExpansionControl(queue);
@@ -25584,7 +26428,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             // identify a replacement player or another queue created meanwhile.
             const listId = player.getPlaylistId?.();
             if (operationGeneration !== startingGeneration) return;
-            const operation = pending = { anchor, player, listId, videoId: entry.videoId, entry, popup, activation, mode, preparing: true, generation: ++operationGeneration,
+            const operation = pending = { anchor, player, listId, videoId: entry.videoId, entry, popup, activation, mode, binding, preparing: true, generation: ++operationGeneration,
               mini: queue.mini, ids: queue.ids, observer: observeQueue(), moveQueued: false, frame: 0, timer: 0 };
             operation.timer = setTimeout(() => {
               if (pending === operation) finish("Could not prepare Play next. Nothing was added; please try again.");
@@ -25594,7 +26438,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             scheduleMove();
           }
 
-          function begin(entry, popup, activation = menuActivation, mode = 'next', retried = false, nativeTailRow = null) {
+          function begin(entry, popup, activation = menuActivation, mode = 'next', retried = false, nativeTailRow = null, loadedFrom = null) {
             if (entry.used === activation) return;
             if (navigating || pageSuspended) {
               notify("YouTube is changing pages. Reopen the menu once it finishes.");
@@ -25616,7 +26460,13 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (pending) { notify("Please wait for the queue to update, then try again."); return; }
             const anchor = activeVideoId();
             if (anchor === undefined) { notify("Could not identify the playing video. Please try again."); return; }
-            const queue = anchor ? queueState(anchor) : null;
+            const observed = {};
+            const queue = anchor ? queueState(anchor, null, observed) : null;
+            // The player can omit its list ID. Keep the original panel identity
+            // across the retry, even if YouTube recycles the same panel and owner.
+            if (loadedFrom && !matchesQueueBinding(loadedFrom, queue)) {
+              notify('The queue changed while loading. Nothing was added.'); return;
+            }
             if (uniqueVideos && anchor && (activePlayer(anchor)?.classList.contains('ad-showing') ||
                 activePlayer(anchor)?.classList.contains('ad-interrupting'))) {
               notify('The native player is busy. Nothing was changed; please try again.'); return;
@@ -25626,14 +26476,18 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               if (!retried && player && Array.isArray(ids) && ids.length > 0 && ids.length <= 1000 && ids.every(validId) &&
                   (listId == null || listId === '' || typeof listId === 'string' && listId.startsWith('TLPQ')) && operationGeneration === startingGeneration) {
                 const operation = pending = { anchor, player, listId, ids:[...ids], mini:player.closest('ytd-miniplayer'),
-                  entry, popup, activation, mode, waitingForQueue:true, generation:++operationGeneration,
-                  observer:observeQueue(), moveQueued:false, frame:0, timer:0 };
+                  entry, popup, activation, mode, waitingForQueue:true, binding:observed.binding, generation:++operationGeneration,
+                  observer:observeQueue(), moveQueued:false, frame:0, timer:0, partial:queue.partial || null };
+                const loading = operation.partial && advanceQueueContinuation(operation);
                 operation.timer = setTimeout(() => {
                   if (pending !== operation) return;
                   tryMoveNext(); // A native getter may settle without a DOM event.
-                  if (pending === operation) finish('The queue is still updating. Nothing was added; please try again.');
-                },2000);
-                notify('The queue is still updating. Waiting briefly for YouTube…'); scheduleMove(); return;
+                  if (pending === operation) finish(operation.partial
+                    ? 'YouTube has not loaded the complete queue. Nothing was added; load the remaining queue and try again.'
+                    : 'The queue is still updating. Nothing was added; please try again.');
+                }, loading ? 10000 : 2000);
+                notify(loading ? 'Loading the rest of the queue…' : 'The queue is still updating. Waiting briefly for YouTube…');
+                scheduleMove(); return;
               }
               notify("The queue is still updating. Please try again."); return;
             }
@@ -25678,7 +26532,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               // exact old queue plus this one addition before attempting any move.
               if (!queueExpansionControl(queue)) restore = queueRestorationProof(queue, entry, anchor);
               if (!restore) {
-                prepareMiniplayer(entry, popup, anchor, activation, startingGeneration, mode);
+                prepareMiniplayer(entry, popup, anchor, activation, startingGeneration, mode, loadedFrom || observed.binding);
                 return;
               }
             }
@@ -25693,6 +26547,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               notify("The queue is still updating. Nothing was added; please try again.");
               return;
             }
+            const dispatchOrder = Array.isArray(playlist) ? [...playlist] : null;
+            const modelOrder = queue?.videos?.map(video => [video.videoId, video.playlistSetVideoId]);
+            const originalPlayer = observed.player;
+            const originalMini = originalPlayer?.closest('ytd-miniplayer');
+            const originalWatch = originalPlayer?.closest('ytd-watch-flexy,ytd-watch-grid');
             const dispatch = existing ? null : queueDispatcher(popup);
             if (!existing && !dispatch) { notify("Play next is unavailable in this menu."); return; }
             if (operationGeneration !== startingGeneration) return;
@@ -25735,6 +26594,38 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               // Native metadata getters can synchronously navigate or suspend while
               // the dispatch copy is built. Recheck its generation at the final
               // side-effect boundary, including queue creation without a player.
+              const identity = loadedFrom || observed.binding;
+              const finalOrder = dispatchOrder && originalPlayer?.getPlaylist?.();
+              const finalRows = identity?.owner.data?.contents;
+              const finalId = originalPlayer?.getPlaylistId?.();
+              if (anchor && (originalPlayer !== reservationPlayer || originalPlayer !== activePlayer(anchor) ||
+                  (dispatchOrder && (!Array.isArray(finalOrder) || !sameIds(dispatchOrder, finalOrder))) ||
+                  (modelOrder && (!Array.isArray(finalRows) || finalRows.length !== modelOrder.length ||
+                    modelOrder.some(([id, setId], index) => {
+                      const item = finalRows[index]?.playlistPanelVideoRenderer;
+                      return item?.videoId !== id || item.playlistSetVideoId !== setId;
+                    }))) ||
+                  originalPlayer?.closest('ytd-miniplayer') !== originalMini ||
+                  originalPlayer?.closest('ytd-watch-flexy,ytd-watch-grid') !== originalWatch ||
+                  (finalId && finalId !== (identity?.listId || restore?.listId || observed.id)) ||
+                  (identity && (!identity.panel.isConnected || controller(identity.panel) !== identity.owner ||
+                    identity.owner.data?.playlistId !== identity.listId ||
+                    (identity.mini && identity.panel.closest('ytd-miniplayer') !== identity.mini))))) {
+                if (pending?.generation === generation) finish('The queue changed while loading. Nothing was added.');
+                return;
+              }
+              if (operationGeneration !== generation || (anchor && pending?.generation !== generation)) return;
+              // A native resolver can change drag, advert or reorder state during
+              // dispatch preparation. Do not append when the move is already blocked.
+              const verified = {};
+              const fresh = queue?.videos && !restore ? queueState(anchor, null, verified, true) : null;
+              if (queue?.videos && !restore && (!matchesQueueBinding(queue, fresh) ||
+                  verified.player !== originalPlayer || fresh.currentIndex !== queue.currentIndex ||
+                  fresh.videos.length !== modelOrder.length || fresh.videos.some((item,i) =>
+                    item.videoId !== modelOrder[i][0] || item.playlistSetVideoId !== modelOrder[i][1]) ||
+                  !reorderRows(fresh) || originalPlayer?.matches('.ad-showing,.ad-interrupting'))) {
+                finish('The queue is busy. Nothing was added.'); return;
+              }
               if (operationGeneration !== generation || (anchor && pending?.generation !== generation)) return;
               if (!reserveAppend(reservationPlayer, reservationListId, entry.videoId)) {
                 finish('An earlier queue addition is still unconfirmed. Nothing was added.'); return;
@@ -26134,6 +27025,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const panelSelector = "ytd-playlist-panel-renderer, yt-playlist-panel-renderer";
           const rowSelector = "ytd-playlist-panel-video-renderer, yt-playlist-panel-video-renderer";
           const controlSelector = 'button[data-ywlc-queue-step]';
+          // Native rendering and title extensions can replace just the title or its wrapper.
+          const rowStructure = rowSelector + ',.playlist-drag-handle,#video-title,' + controlSelector;
           const arrowPaths = { up: 'M0 16 8 0l8 16z', down: 'M0 0l8 16 8-16z' };
           const records = new Map();
           const listeners = [];
@@ -26430,9 +27323,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           function activePlayer() {
             const players = [...document.querySelectorAll('#movie_player')].filter(player => {
-              if (!visible(player)) return false;
-              const box = player.getBoundingClientRect();
-              return box.width > 0 && box.height > 0;
+              return visiblePlayer(player);
             });
             if (players.length !== 1 || players[0].classList.contains('ad-showing') || players[0].classList.contains('ad-interrupting')) return null;
             return players[0];
@@ -26566,20 +27457,30 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           function ensureRecord(state) {
             let record = records.get(state.panel);
             const groups = nativeGroups(state.owner);
-            if (record && (record.items !== state.items || record.owner !== state.owner || !same(record.groupRefs, groups))) {
+            if (record && (record.parent !== state.panel.parentElement || record.items !== state.items || record.owner !== state.owner || !same(record.groupRefs, groups))) {
               clearRecord(state.panel); record = null;
             }
             if (record) return record;
-            record = { items: state.items, owner: state.owner, controls: new Map(), groups: [], groupRefs: groups, nativeDragging: false, observer: null };
+            record = { parent: state.panel.parentElement, items: state.items, owner: state.owner, controls: new Map(), groups: [], groupRefs: groups, nativeDragging: false, observer: null };
             record.observer = new MutationObserver(mutations => {
               // Native Like/Dislike SVG animations are unrelated to our two glyphs.
-              if (!record.nativeDragging && mutations.some(mutation => mutation.attributeName !== 'd' ||
-                  mutation.target.closest?.(controlSelector))) schedule();
+              if (!record.nativeDragging && mutations.some(mutation => {
+                const row = mutation.target.closest?.(rowSelector);
+                if (!row && mutation.target !== state.panel && !mutation.target.contains(state.items) &&
+                    !state.items.contains(mutation.target)) return false;
+                if (row && mutation.type === 'childList' && !mutation.target.closest('.playlist-drag-handle') &&
+                    ![...mutation.addedNodes, ...mutation.removedNodes].some(node => node.nodeType === 1 &&
+                      (node.matches(rowStructure) || node.querySelector(rowStructure)))) return false;
+                if (row && mutation.target !== row && ['hidden','aria-hidden'].includes(mutation.attributeName) &&
+                    !mutation.target.closest('.playlist-drag-handle') &&
+                    !mutation.target.querySelector('.playlist-drag-handle,' + controlSelector)) return false;
+                return mutation.attributeName !== 'd' || mutation.target.closest?.(controlSelector);
+              })) schedule();
             });
             record.observer.observe(state.panel, { childList: true, subtree: true, attributes: true,
               attributeFilter: ['selected', 'can-reorder', 'hidden', 'aria-hidden',
                 'data-ywlc-queue-step-controls', 'data-ywlc-queue-step', 'd'] });
-            if (state.panel.parentElement) record.observer.observe(state.panel.parentElement, { childList: true });
+
             for (const group of groups) {
               const start = () => { titlePresentation.dismiss(); record.nativeDragging = true; disableAll(); };
               const end = () => { record.nativeDragging = false; schedule(); };
@@ -26600,15 +27501,99 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             path.setAttribute('d', arrowPaths[direction]);
             svg.append(path); button.append(svg); return button;
           }
+          const hosts = 'ytd-app,ytd-page-manager,ytd-watch-flexy,ytd-watch-grid,ytd-miniplayer,#secondary,#secondary-inner,#panels,#player,#player-container';
+          const surfaces = panelSelector + ',#movie_player,' + hosts;
+          const structure = rowSelector + ',#items';
+          const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
+            if (!disposed && !navigating && entries.some(({target}) =>
+                eligibility.has(target) && eligibility.get(target) !== available(target))) schedule();
+          }) : null;
+          const lastAttempt = new WeakMap();
+          const eligibility = new Map();
+          let checkFrame = 0;
+          function visiblePlayer(node) {
+            if (!visible(node)) return false;
+            const rect = node.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          }
+          function available(node) {
+            return node.id === 'movie_player' ?
+              visiblePlayer(node) && !node.matches('.ad-showing,.ad-interrupting') : visible(node);
+          }
+          function surfaceChanged(changes) {
+            if (changes.some(change => change.attributeName === 'can-reorder' ||
+                (change.type === 'childList' && [...change.addedNodes,...change.removedNodes].some(node =>
+                  node.nodeType === 1 && (node.matches(surfaces) || node.querySelector(surfaces) ||
+                    (change.target.closest(panelSelector) && (node.matches(structure) || node.querySelector(structure)))))))) return schedule();
+            if (frame || checkFrame || !changes.some(change => change.type === 'attributes')) return;
+            checkFrame = requestAnimationFrame(() => {
+              checkFrame = 0;
+              for (const [node, before] of eligibility) if (available(node) !== before) {
+                schedule(); break;
+              }
+            });
+          }
+          const topology = new MutationObserver(surfaceChanged);
+          const visibilityObserver = new MutationObserver(surfaceChanged);
+          function watchSurfaces(panels) {
+            const targets = new Map();
+            const previous = new Set(eligibility.keys());
+            eligibility.clear();
+            const players = [...document.querySelectorAll('#movie_player')].filter(node =>
+              !node.closest('ytd-video-preview,ytd-reel-video-renderer'));
+            // Watch current paths plus stable insertion points. Never keep detached
+            // nodes as anchors, and ignore siblings that cannot carry a queue/player.
+            for (const node of previous) if (!players.includes(node)) sizes?.unobserve(node);
+            for (const player of players) if (!previous.has(player)) sizes?.observe(player);
+            for (const node of [...panels, ...players, ...document.querySelectorAll(hosts)]) {
+              for (let current = node; current && !targets.has(current); current = current.parentElement) {
+                targets.set(current, { childList:true });
+              }
+            }
+            // A replacement may be mounted inside an otherwise anonymous wrapper.
+            // Widen observation only inside the region missing its native surface.
+            for (const panel of panels) {
+              // Missing rows invalidate a snapshot and retire the record observer.
+              // Keep observing the list itself until native stamping completes.
+              targets.set(panel,{childList:true,subtree:true});
+              eligibility.set(panel, available(panel));
+            }
+            for (const [node, options] of targets) {
+              if ((node.matches('#secondary,#secondary-inner,#panels,ytd-miniplayer') && !panels.some(panel => node.contains(panel) && eligibility.get(panel))) ||
+                  (node.matches('#player,#player-container,ytd-miniplayer') && !players.some(player => node.contains(player)))) options.subtree = true;
+            }
+            // Keep path visibility subscriptions even while no controls are eligible.
+            // Subtree child watchers must not observe every descendant's attributes.
+            const path = new Map();
+            for (const surface of [...players,...panels]) {
+              if (!eligibility.has(surface)) eligibility.set(surface, available(surface));
+              for (let node=surface; node && !path.has(node); node=node.parentElement) {
+                path.set(node, { attributes:true, attributeFilter:['hidden','aria-hidden','inert','style','class','can-reorder'] });
+              }
+            }
+            if (visibilityObserver.replaceRegistrations) visibilityObserver.replaceRegistrations(path);
+            else {
+              visibilityObserver.disconnect();
+              for (const [node, options] of path) visibilityObserver.observe(node, options);
+            }
+            if (topology.replaceRegistrations) topology.replaceRegistrations(targets);
+            else {
+              topology.disconnect();
+              for (const [node, options] of targets) topology.observe(node, options);
+            }
+          }
           function reconcile() {
             frame = 0; if (disposed || navigating) return;
+            const panels = [...document.querySelectorAll(panelSelector)];
+            watchSurfaces(panels);
             confirmPending();
             if (pending) { disableAll(); return; }
             // Keep the native handle and listeners stable throughout native dragging.
             if ([...records.keys()].some(panel => {
               try { return panel.isConnected && dragging(controller(panel)); } catch { return false; }
             })) { disableAll(); return; }
-            const states = [...document.querySelectorAll(panelSelector)].map(snapshot).filter(Boolean);
+            for (const panel of panels) lastAttempt.set(panel, performance.now());
+            const states = panels.map(snapshot).filter(Boolean);
             // Two native panels for the active queue are ambiguous during transitions.
             const state = states.length === 1 ? states[0] : null;
             for (const panel of records.keys()) if (!state || panel !== state.panel) clearRecord(panel);
@@ -26657,7 +27642,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (!event.isTrusted || button.disabled || pending || navigating || disposed) return;
             const panel = button.closest(panelSelector), row = button.closest(rowSelector);
             const entry = records.get(panel)?.controls.get(row), state = panel && snapshot(panel);
-            if (!entry || !state || !currentControls(row, entry) || (button !== entry.up && button !== entry.down)) { schedule(); return; }
+            if (!entry || !state || !currentControls(row, entry) || (button !== entry.up && button !== entry.down) ||
+                [...document.querySelectorAll(panelSelector)].some(other => other !== panel && snapshot(other))) { schedule(); return; }
             const from = state.rows.indexOf(row), direction = button === entry.up ? 'up' : 'down';
             const to = from + (direction === 'up' ? -1 : 1);
             if (from < 0 || to < 0 || to >= state.rows.length) { schedule(); return; }
@@ -26692,6 +27678,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           function suspend() {
             navigating = true;
+            topology.disconnect(); visibilityObserver.disconnect(); sizes?.disconnect(); eligibility.clear();
+            if (checkFrame) cancelAnimationFrame(checkFrame);
+            checkFrame = 0;
             titlePresentation.dismiss();
             if (frame) cancelAnimationFrame(frame); frame = 0;
             if (pending) { rollbackOwned(pending); clearTimeout(pending.timer); }
@@ -26718,7 +27707,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             // only the hovered/focused row if native stamping invalidated its owned
             // controls without an observed event; ordinary hover does no queue scan.
             const record = panel && records.get(panel), row = event.target?.closest?.(rowSelector);
-            if (panel && (!record || (row && !currentControls(row, record.controls.get(row))))) schedule();
+            if (panel && ((!record && (event.type === 'focusin' ||
+                performance.now() - (lastAttempt.get(panel) ?? -Infinity) >= 1000)) ||
+                (record && row && !currentControls(row, record.controls.get(row)) &&
+                (record.controls.has(row) || row.querySelector('.playlist-drag-handle:not(button *)'))))) schedule();
             if (panel && records.has(panel)) {
               if (event.type === 'pointerover') titlePresentation.hover(event);
               else titlePresentation.focus(event);
@@ -27284,7 +28276,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.88",
+    "Suite Settings v1.90",
     "document-start",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -27426,7 +28418,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             DESCRIPTIONS[feature.key] = feature.description;
           }
           let saved = settings.read();
-          let savingPreferences = false;
+          let savingPreferences = false, pendingConfirmation = null;
           let draft = { ...saved };
           let menuEditor = null;
           let lastValidMiniplayerWidth = draft.miniplayerWidth;
@@ -27722,6 +28714,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           function samePreferences(left, right) {
             return preferenceKeys.every(key => samePreference(key, left[key], right[key]));
           }
+          // The live player corner has a separate record and lock. A change there
+          // must not invalidate an otherwise identical main settings receipt.
+          function matchesMain(left, right) {
+            return preferenceKeys.every(key => key === 'corner' || samePreference(key, left[key], right[key]));
+          }
           function primaryActionState() {
             const invalid = (menuEditor && !menuEditor.isValid()) || (draft.colourMode === 'custom' && ['viewer', 'owner'].some(name => !normaliseHex($(`${name}-hex`).value))) ||
               (draft.miniplayerSizeMode === 'custom' && !validSizeWidth(draft.miniplayerWidth));
@@ -27790,10 +28787,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           function updatePrimaryAction() {
             const state = primaryActionState();
-            const reload = !externalConflict && !state.dirty && state.pendingReload;
+            const reload = !pendingConfirmation && !externalConflict && !state.dirty && state.pendingReload;
             if (!reload) clearReloadConfirmation();
-            const button = $('save-preview'), label = reload ? 'Reload now' : 'Save', action = reload ? 'reload' : 'save';
-            const disabled = externalConflict || state.invalid || state.inaccessible || (!state.dirty && !state.pendingReload);
+            const button = $('save-preview'), label = pendingConfirmation ? 'Retry save' : reload ? 'Reload now' : 'Save', action = reload ? 'reload' : 'save';
+            const disabled = externalConflict || (!pendingConfirmation && (state.invalid || state.inaccessible || (!state.dirty && !state.pendingReload)));
             if (button.textContent !== label) button.textContent = label;
             if (button.dataset.action !== action) button.dataset.action = action;
             if (button.disabled !== disabled) button.disabled = disabled;
@@ -27809,6 +28806,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           function reconcileStoredPreferences() {
             if (!panelSession || !dialog.open) return true;
             const current = settings.read();
+            if (pendingConfirmation && matchesMain(current, pendingConfirmation)) return true;
             if (samePreferences(current, saved)) {
               // The corner storage event can arrive after a settings event already
               // adopted the new saved values. The miniplayer applies that corner on
@@ -28057,6 +29055,39 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           });
           $('save-preview').addEventListener('click', async event => {
             if (!event.isTrusted || !panelSession || !dialog.open || savingPreferences) return;
+            if (pendingConfirmation) {
+              // Finish the protected receipt before comparing drafts. Never replay
+              // the main write, and keep edits made since the failed confirmation.
+              const expected = pendingConfirmation;
+              savingPreferences = true;
+              let retry;
+              try {
+                retry = await suite.writeSettings(() => ({ ok: matchesMain(settings.read(), expected) }));
+              } finally { savingPreferences = false; }
+              const current = settings.read();
+              if (retry.ok && matchesMain(current, expected)) {
+                pendingConfirmation = null;
+                saved = current;
+                if (draft.corner === expected.corner && draft.corner !== current.corner) {
+                  draft.corner = current.corner;
+                  if (panelSession && dialog.open) populate();
+                }
+                externalConflict = false;
+              } else if (!matchesMain(current, expected)) {
+                pendingConfirmation = null;
+                externalConflict = true;
+                if (panelSession && dialog.open) { updatePrimaryAction(); showConflictNotice(); }
+                return;
+              }
+              if (!panelSession || !dialog.open) return;
+              const state = updatePrimaryAction();
+              $('settings-status').hidden = false;
+              $('settings-status').textContent = pendingConfirmation
+                ? retry.error || 'Settings changed. Review the current settings before saving.'
+                : state.dirty ? 'Save confirmed. Your newer changes are still unsaved.'
+                  : state.pendingReload ? 'Saved. Please reload this page.' : 'Saved. No reload needed.';
+              return;
+            }
             if (!reconcileStoredPreferences()) return;
             const state = updatePrimaryAction();
             if ($('save-preview').disabled) return;
@@ -28078,6 +29109,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             } finally {
               savingPreferences = false;
               $('save-preview').removeAttribute('aria-busy');
+            }
+            if (result.unconfirmed && matchesMain(settings.read(), confirmed)) {
+              pendingConfirmation = confirmed;
+              externalConflict = false;
             }
             if (!dialog.open || baseline !== saved) return;
             if (result.ok) { saved = result.values; draft = { ...saved }; }
