@@ -1337,10 +1337,11 @@ test('a Home warning followed by a collapsed-queue retry adds and moves only onc
   await choose(page, D);
   assert.match(await page.locator('[data-yt-master-queue-status]').textContent(), /still updating/);
   assert.equal((await snapshot(page)).adds.length, 0);
-  await page.evaluate(() => {
-    queueFixture.owner.canReorder = true;
-    queueFixture.queueToggle.click();
-  });
+  await page.evaluate(() => { queueFixture.owner.canReorder = true; });
+  // A real collapse gesture starts a new activation. A synthetic click leaves
+  // the retry in the first activation, which is guarded against duplicates.
+  await page.locator('ytd-miniplayer-info-bar button').click();
+  assert.equal(await page.evaluate(() => queueFixture.queueToggle.getAttribute('aria-expanded')), 'false');
   await choose(page, D);
   await page.waitForFunction(() => queueFixture.moves.length === 1);
   assert.deepEqual((await snapshot(page)).ids, [A, D, B, C]);

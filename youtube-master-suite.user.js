@@ -24429,7 +24429,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "watchLayoutCleaner",
-    "Watch Layout Cleaner v1.126",
+    "Watch Layout Cleaner v1.127",
     "document-start",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -27025,6 +27025,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const panelSelector = "ytd-playlist-panel-renderer, yt-playlist-panel-renderer";
           const rowSelector = "ytd-playlist-panel-video-renderer, yt-playlist-panel-video-renderer";
           const controlSelector = 'button[data-ywlc-queue-step]';
+          // Native rendering and title extensions can replace just the title or its wrapper.
+          const rowStructure = rowSelector + ',.playlist-drag-handle,#video-title,' + controlSelector;
           const arrowPaths = { up: 'M0 16 8 0l8 16z', down: 'M0 0l8 16 8-16z' };
           const records = new Map();
           const listeners = [];
@@ -27468,8 +27470,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                     !state.items.contains(mutation.target)) return false;
                 if (row && mutation.type === 'childList' && !mutation.target.closest('.playlist-drag-handle') &&
                     ![...mutation.addedNodes, ...mutation.removedNodes].some(node => node.nodeType === 1 &&
-                      (node.matches(rowSelector + ',.playlist-drag-handle,' + controlSelector) ||
-                        node.querySelector(rowSelector + ',.playlist-drag-handle,' + controlSelector)))) return false;
+                      (node.matches(rowStructure) || node.querySelector(rowStructure)))) return false;
                 if (row && mutation.target !== row && ['hidden','aria-hidden'].includes(mutation.attributeName) &&
                     !mutation.target.closest('.playlist-drag-handle') &&
                     !mutation.target.querySelector('.playlist-drag-handle,' + controlSelector)) return false;
