@@ -51,7 +51,8 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
       current.name === s.name && current.caption === s.caption &&
       s.card.parentElement === s.parent && model(s.card) === s.binding &&
       s.card.closest(items) === s.owner && model(s.owner) === s.ownerModel && s.label.parentElement === s.card &&
-      s.label.contains(s.text) && s.actions.parentElement === s.card && s.row.parentElement === s.actions && s.row.contains(s.button);
+      s.label.contains(s.text) && s.actions.parentElement === s.card && (s.row.parentElement === s.actions || (s.row.parentElement === s.wrapper && s.wrapper?.parentElement === s.actions)) &&
+      s.row.contains(s.button);
   }
 
   function clicked(event) {
@@ -109,7 +110,6 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
     dialogs.set(form, state);
   }
 
-  let presentationId = 0;
   function show(s, confirmationText) {
     if (latest.get(s.card) !== s || !sameCard(s) || s.text.data !== s.original || shown.has(s.card)) return;
     // A normal clone retains the original light DOM text. Only the live
@@ -120,15 +120,17 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
     status.setAttribute('role','status');
     live.append(status);
     const hadFocus = s.row.contains(document.activeElement);
-    const token = String(++presentationId);
-    const rowKey = 'data-ytms-feedback-reason';
-    const rule = document.createElement('style');
-    rule.textContent = '[' + rowKey + '="' + token + '"] { display:none !important; }';
-    (document.head || document.documentElement).append(rule);
+    // Only this wrapper has an unassigned light DOM. A native clone keeps
+    // its reason action visible even while the original remains confirmed.
+    const wrapper = document.createElement('span');
+    wrapper.style.display = 'contents';
+    wrapper.attachShadow({ mode:'open' });
+    s.wrapper = wrapper;
     s.text.replaceWith(message);
     message.append(s.text);
     status.textContent = confirmationText;
-    s.row.setAttribute(rowKey, token);
+    s.row.replaceWith(wrapper);
+    wrapper.append(s.row);
 
     // Watch the card's own content and the direct children of its ancestors.
     // Moving a whole card or removing its feed does not mutate the card itself.
@@ -146,8 +148,8 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
     function restore() {
       observer.disconnect();
       shown.delete(s.card);
-      rule.remove();
-      if (s.row.getAttribute(rowKey) === token) s.row.removeAttribute(rowKey);
+      if (wrapper.parentNode) wrapper.replaceWith(...wrapper.childNodes);
+      delete s.wrapper;
       if (message.parentNode && message.contains(s.text)) message.replaceWith(...message.childNodes);
     }
     shown.set(s.card, restore);

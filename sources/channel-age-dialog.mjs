@@ -255,7 +255,7 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
         input.setAttribute('aria-labelledby', label.id);
         return element('label', { class: `ytms-age-field ${className}`, for: input.id }, label, input);
       };
-      const name = element('input', { id: `ytms-age-name-${sequence}`, type: 'text', maxlength: 120,
+      const name = element('input', { id: `ytms-age-name-${sequence}`, type: 'text', maxlength: 100,
         autocomplete: 'off', value: rule.name, placeholder: 'Optional display name' });
       const channel = element('input', { id: `ytms-age-channel-${sequence}`, type: 'text', maxlength: 256,
         autocomplete: 'off', spellcheck: 'false', value: rule.channelId, placeholder: 'UC… or https://www.youtube.com/channel/UC…' });

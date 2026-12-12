@@ -15,7 +15,7 @@ ytd-menu-renderer{display:block} [selected] ytd-menu-renderer{display:none}
 tp-yt-iron-dropdown,ytd-menu-popup-renderer,ytd-menu-service-item-renderer{display:block} [hidden]{display:none!important}
 </style><body><ytd-app><ytd-miniplayer><div id="movie_player"><video></video></div>
 <ytd-playlist-panel-renderer></ytd-playlist-panel-renderer></ytd-miniplayer><ytd-popup-container><tp-yt-iron-dropdown hidden></tp-yt-iron-dropdown></ytd-popup-container></ytd-app></body></html>`;
-for (const cloned of ['none','trigger','popup','tracking','missing','reversed','earlyMissing','earlyReversed']) for (const suite of [false, true]) test(`queue advance invalidates the open popup for the previous video (${cloned}, ${suite ? 'Suite' : 'source'})`, async t => {
+for (const cloned of ['none','trigger','popup','tracking','replacement','outsideTracking','missing','reversed','earlyMissing','earlyReversed']) for (const suite of [false, true]) test(`queue advance invalidates the open popup for the previous video (${cloned}, ${suite ? 'Suite' : 'source'})`, async t => {
   const page = await open(t, { suite, existing:cloned!=='none' });
   if (cloned.startsWith('early')) await page.evaluate(mode=>{
     window.addEventListener('yt-popup-opened',event=>{
@@ -30,7 +30,19 @@ for (const cloned of ['none','trigger','popup','tracking','missing','reversed','
   if (cloned==='popup') await page.evaluate(()=>{const popup=document.querySelector('#native-popup');popup.data=structuredClone(popup.data);});
   await page.evaluate(mode=>{
     const popup=document.querySelector('#native-popup');
-    if (mode==='tracking') {
+    if (mode==='replacement') {
+      const copy=popup.cloneNode(false);
+      copy.data=popup.data;
+      copy.append(...popup.childNodes);
+      popup.replaceWith(copy);
+    }
+    if (mode==='outsideTracking') {
+      const button=document.createElement('button');
+      button.setAttribute('aria-haspopup','menu');
+      document.body.append(button);
+      button.click();
+    }
+    if (mode==='tracking' || mode==='outsideTracking') {
       popup.data={...popup.data,trackingParams:'changed'};
       popup.dispatchEvent(new CustomEvent('iron-overlay-opened',{bubbles:true}));
     }
@@ -586,4 +598,60 @@ test('current menu follows nested player replacement without a playlist event',a
   await menu.waitFor({state:'hidden',timeout:3500});
   await page.evaluate(()=>f.wrap.append(f.player));
   await menu.waitFor({timeout:3500});
+});
+
+for (const cause of ['width','collapse']) test('current menu returns after ' + cause + ' restoration without playlist events', async t => {
+  const page = await open(t);
+  const menu = page.locator('[selected] ytd-menu-renderer button');
+  await menu.waitFor();
+  await page.evaluate(cause => {
+    f.style = document.createElement('style');
+    f.style.textContent = cause === 'width' ? '#movie_player{width:0!important}' :
+      '[data-ytms-queue-collapsed] [selected]{display:none!important}';
+    document.head.append(f.style);
+    if (cause === 'collapse') f.panel.setAttribute('data-ytms-queue-collapsed','1');
+    dispatchEvent(new Event('yt-playlist-data-updated'));
+  }, cause);
+  await menu.waitFor({state:'detached',timeout:3500});
+  await page.evaluate(cause => {
+    if (cause === 'width') f.style.remove();
+    else f.panel.removeAttribute('data-ytms-queue-collapsed');
+  }, cause);
+  await menu.waitFor({timeout:3500});
+});
+
+test('an inconsistent nested queue target retires the current menu', async t => {
+  const page=await open(t);
+  const menu=page.locator('[selected] ytd-menu-renderer button');
+  await menu.waitFor();
+  await page.evaluate(()=>{
+    const entry=f.rows[0].data;
+    entry.menu.menuRenderer.items.push({menuServiceItemRenderer:{
+      text:{simpleText:'Add to queue'},serviceEndpoint:{signalServiceEndpoint:{actions:[{
+        addToPlaylistCommand:{videoId:entry.videoId,onCreateListCommand:{
+          createPlaylistServiceEndpoint:{videoIds:['bbbbbbbbbbb']}
+        }}
+      }]}}
+    }});
+    dispatchEvent(new Event('yt-playlist-data-updated'));
+  });
+  await menu.waitFor({state:'detached',timeout:3500});
+  assert.deepEqual(await page.evaluate(()=>f.calls),[]);
+});
+
+test('all three queue observers release an empty nested miniplayer when it leaves',async t=>{
+  const page=await open(t,{suite:true,transformSuite(source){
+    return source.replace('replaceRegistrations(registrations) {',
+      'replaceRegistrations(registrations) { if(registrations instanceof Map) (window.observedSets ||= new Map()).set(this, registrations);');
+  }});
+  await page.evaluate(()=>{
+    const wrapper=document.createElement('div');
+    window.emptyMini=document.createElement('ytd-miniplayer');
+    wrapper.append(emptyMini);
+    document.querySelector('ytd-app').append(wrapper);
+    dispatchEvent(new Event('yt-playlist-data-updated'));
+  });
+  await page.waitForFunction(()=>[...observedSets.values()].filter(set=>set.has(emptyMini)).length>=3,null,{timeout:3500});
+  await page.evaluate(()=>emptyMini.remove());
+  await page.waitForFunction(()=>![...observedSets.values()].some(set=>set.has(emptyMini)),null,{timeout:3500});
 });

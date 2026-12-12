@@ -168,6 +168,45 @@ test('explicit native feed metadata filters independently and preserves recommen
   assert.equal(await page.locator('#sponsorBlockMarker').getAttribute('style'),'left:25%');
 });
 
+test('nested view counts and stream dates use only visible native metadata once',async t=>{
+  const page=await open(t,{hideFeedLowViews:true,lowViewThreshold:'1000',hideFeedVods:true,filmVisibility:'all'});
+  await page.evaluate(()=>{
+    for(const [id,markup] of [
+      ['stale','<span hidden>80 views</span>'],
+      ['mixed','<span>80 views</span><span hidden>12,000 views</span>'],
+      ['nested','<span><span>80 views</span></span>'],
+      ['vod','<span style="display:none">Streamed 3 months ago</span><span>3 hours ago</span>'],
+      ['conflict','<span>80 views</span><span>12,000 views</span>'],
+    ]) addCard(id).querySelector('#metadata-line').innerHTML=markup;
+  });
+  await settle(page);
+  for(const id of ['mixed','nested'])await hidden(page,id);
+  for(const id of ['stale','vod','conflict'])await hidden(page,id,false);
+  await page.evaluate(()=>{
+    document.querySelector('#vod #metadata-line span').style.display='';
+    document.querySelector('#mixed [hidden]').hidden=false;
+  });
+  await hidden(page,'vod');await hidden(page,'mixed',false);
+});
+
+test('single-column search counts and reveals both discovery filters',async t=>{
+  const page=await open(t,{hideFeedAiContent:true,hideFeedPlaylists:true},'/results?search_query=fixture');
+  await page.evaluate(()=>{
+    window.GM_addStyle=css=>{const style=document.createElement('style');style.textContent=css;document.head.append(style);};
+    document.querySelector('ytd-app').insertAdjacentHTML('beforeend',
+      '<ytd-search><ytd-section-list-renderer><div id="contents">'+
+      '<ytd-video-renderer id="ai">Video<yt-badge-view-model>AI</yt-badge-view-model></ytd-video-renderer>'+
+      '<ytd-playlist-renderer id="playlist">Playlist</ytd-playlist-renderer></div></ytd-section-list-renderer></ytd-search>');
+  });
+  await page.addScriptTag({content:readFileSync(new URL('../../sources/modules/youtube-feed-ui-cleaner.user.js',import.meta.url),'utf8')});
+  await page.waitForFunction(()=>document.getElementById('yt-master-filter-toggle')?.textContent.includes('Filtered: 2'));
+  for(const id of ['ai','playlist'])await hidden(page,id);
+  await page.locator('#yt-master-filter-toggle').click();
+  for(const id of ['ai','playlist'])assert.equal(await page.locator('#'+id).isVisible(),true);
+  await page.evaluate(()=>document.querySelector('ytd-section-list-renderer').remove());
+  await page.locator('#yt-master-filter-toggle').waitFor({state:'detached'});
+});
+
 test('recycled metadata clears filters and the shared reveal control remains reversible',async t=>{
   const page=await open(t,{hideFeedLowViews:true,lowViewThreshold:'1000'});
   await page.evaluate(()=>addCard('row'));await hidden(page,'row');
@@ -488,6 +527,46 @@ for(const enabled of [true,false])test(`existing feed cleanup groups can all be 
   assert.equal(await page.locator('#clear-history').isVisible(),true);
 });
 
+for(const restoreSubscriptionsLink of [false,true])test('shared Subscriptions sections preserve only navigation with restore '+restoreSubscriptionsLink,async t=>{
+  const page=await open(t,{hideSidebarSubscriptions:true,restoreSubscriptionsLink,hideExplore:true});
+  await page.evaluate(()=>{
+    document.querySelector('#sections').innerHTML=
+      '<ytd-guide-section-renderer><h3 id="guide-section-title">Subscriptions</h3><div id="items">'+
+      '<ytd-guide-entry-renderer><a id="nav" href="/feed/subscriptions">Subscriptions</a></ytd-guide-entry-renderer>'+
+      '<ytd-guide-entry-renderer id="row">Creator</ytd-guide-entry-renderer></div></ytd-guide-section-renderer>'+
+      '<ytd-guide-section-renderer><ytd-guide-entry-renderer id="gaming"><a href="/gaming">Gaming</a></ytd-guide-entry-renderer>'+
+      '<ytd-guide-entry-renderer id="trending"><a href="/feed/trending">Trending</a></ytd-guide-entry-renderer>'+
+      '<ytd-guide-entry-renderer id="explore"><a href="/feed/explore">Explore</a></ytd-guide-entry-renderer></ytd-guide-section-renderer>';
+  });
+  await settle(page);
+  for(const id of ['nav','gaming','trending'])assert.equal(await page.locator('#'+id).isVisible(),true,id);
+  for(const id of ['row','explore'])assert.equal(await page.locator('#'+id).isVisible(),false,id);
+  await page.evaluate(()=>disposeDiscovery());
+  for(const id of ['row','explore'])assert.equal(await page.locator('#'+id).isVisible(),true,id);
+});
+
+test('Subscriptions header hiding preserves chip bars and card headers on copied list cards',async t=>{
+  const page=await open(t,{subscriptionsList:true,listChannelHeaders:true,hideSubscriptionsHeaders:true,hideHomeCategories:false},'/feed/subscriptions');
+  await page.evaluate(()=>{
+    document.querySelector('ytd-rich-grid-renderer').insertAdjacentHTML('afterbegin','<div id="header">Latest</div><ytd-feed-filter-chip-bar-renderer>Chips</ytd-feed-filter-chip-bar-renderer>');
+    document.querySelector('ytd-rich-grid-renderer > #contents').insertAdjacentHTML('afterbegin','<div id="header">Latest</div>');
+    addCard('source').querySelector('ytd-rich-grid-media').insertAdjacentHTML('beforeend','<div id="header">Card header</div><a href="/@Former">Former</a>');
+  });
+  await settle(page);
+  assert.equal(await page.locator('.ytms-discovery-channel-heading').innerText(),'Former');
+  await page.evaluate(()=>{
+    const old=document.getElementById('source'),copy=old.cloneNode(true);
+    const link=copy.querySelector('ytd-rich-grid-media a[href^="/@"]');
+    link.href='/@Current';link.textContent='Current';old.replaceWith(copy);
+    window.dispatchEvent(new Event('yt-page-data-updated'));
+  });
+  await settle(page);
+  assert.deepEqual(await page.locator('.ytms-discovery-channel-heading a').evaluateAll(links=>links.map(a=>[a.textContent,a.pathname])),[['Current','/@Current']]);
+  assert.equal(await page.locator('ytd-rich-grid-renderer > #header').isVisible(),false);
+  assert.equal(await page.locator('ytd-rich-grid-renderer > #contents > #header').isVisible(),false);
+  for(const selector of ['ytd-feed-filter-chip-bar-renderer','#source #header'])assert.equal(await page.locator(selector).isVisible(),true);
+});
+
 test('restoring Subscriptions reveals only an existing native entry and never invents missing navigation',async t=>{
   const page=await open(t,{restoreSubscriptionsLink:true});
   await page.evaluate(()=>{
@@ -794,21 +873,44 @@ for (const viaClass of [true,false]) test('plain badge wrapper can reveal AI, du
   for (const id of ['ai','dub','film']) await hidden(page,id,true);
 });
 
-for(const mode of ['class','style']) test('inherited grid visibility releases badge filters via '+mode,async t=>{
+for(const mode of ['class','style','contents']) test('inherited grid visibility releases badge filters via '+mode,async t=>{
   const page=await open(t,{hideFeedAiContent:true,hideFeedDubbed:true,filmVisibility:'none'});
   await page.addStyleTag({content:'.masked-feed { visibility:hidden }'});
   await page.evaluate(mode=>{
     const grid=document.querySelector('ytd-rich-grid-renderer');
-    if(mode==='style') grid.style.visibility='hidden';
+    if(mode==='contents') grid.querySelector('#contents').style.visibility='hidden';
+    else if(mode==='style') grid.style.visibility='hidden';
     else grid.classList.add('masked-feed');
     for(const [id,badge] of [['ai','AI'],['dub','Auto-dubbed'],['film','Buy or rent']]) addCard(id,{badge});
   },mode);
   await settle(page);
   await page.evaluate(mode=>{
     const grid=document.querySelector('ytd-rich-grid-renderer');
-    if(mode==='style') grid.style.removeProperty('visibility');
+    if(mode==='contents') grid.querySelector('#contents').style.removeProperty('visibility');
+    else if(mode==='style') grid.style.removeProperty('visibility');
     else grid.classList.remove('masked-feed');
   },mode);
   await settle(page);
   for(const id of ['ai','dub','film']) await hidden(page,id,true);
+});
+
+test('a copied hidden New badge is reclassified before filtering', async t => {
+  const page=await open(t,{hideThumbnailBadges:true,hideFeedAiContent:true,hideFeedDubbed:true,filmVisibility:'none'});
+  await page.evaluate(()=>{addCard('template',{badge:'New'});});
+  await settle(page);
+  await page.evaluate(()=>{
+    const original=document.querySelector('#template');
+    if (!original.querySelector('[data-ytms-discovery-badge-hidden]')) throw Error('missing hidden badge');
+    for(const [id,label] of [['live','LIVE'],['ai','AI'],['dub','Auto-dubbed'],['film','Buy or rent']]){
+      const copy=original.cloneNode(true);
+      copy.id=id;
+      copy.querySelector('.yt-badge-shape__text').textContent=label;
+      original.after(copy);
+    }
+  });
+  await settle(page);
+  for(const id of ['ai','dub','film']) await hidden(page,id,true);
+  await hidden(page,'live',false);
+  assert.equal(await page.locator('#live .yt-badge-shape__text').isVisible(),true);
+  assert.equal(await page.locator('#template .yt-badge-shape__text').isVisible(),false);
 });

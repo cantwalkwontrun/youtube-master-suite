@@ -21,7 +21,16 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
     // marker from its initial protected receipt. Existing tabs cannot do this.
     if (getCoordinationStorage().getItem(key) === null) recoveryReceipt = getValue(key, null);
   } catch { /* The settings remain readable if coordination storage is unavailable. */ }
-  return async function writeSettings(write, coordinate = callback => callback()) {
+  function matchingProof(revision, value, previous) {
+    if (!recoverInterrupted || typeof revision !== 'string' || !revision) return null;
+    const proof = getValue(recoveryKey, null);
+    if (typeof proof !== 'string' || !proof) return null;
+    let saved;
+    try { saved = JSON.parse(proof); } catch { return null; }
+    return saved?.revision === revision && saved.value === value && saved.previous === previous &&
+      saved.receipt === JSON.stringify({ revision, value }) ? saved : null;
+  }
+  async function writeSettings(write, coordinate = callback => callback(), checks = []) {
     if (typeof locks?.request !== 'function') {
       return { ok: false, error: 'This browser cannot coordinate safe settings saves. Your draft is still open.' };
     }
@@ -59,17 +68,7 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
           revision = coordination.getItem(key);
           rawReceipt = getValue(key, null);
           before = getMainRecord();
-          if (recoverInterrupted && !pendingReceipt) {
-            const proof = getValue(recoveryKey, null);
-            if (typeof proof === 'string' && proof) {
-              let saved;
-              try { saved = JSON.parse(proof); }
-              catch { /* An unusable journal cannot override the committed record checks below. */ }
-              if (typeof revision === 'string' && revision && saved?.revision === revision &&
-                  saved.value === before && saved.previous === rawReceipt &&
-                  saved.receipt === JSON.stringify({ revision, value: before })) pendingReceipt = saved;
-            }
-          }
+          if (!pendingReceipt) pendingReceipt = matchingProof(revision, before, rawReceipt);
           if (pendingReceipt) {
             const pending = pendingReceipt;
             if (revision === pending.revision && before === pending.value && rawReceipt === pending.previous) {
@@ -130,6 +129,15 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
               if (getValue(recoveryKey, null) === staged) setValue(recoveryKey, null);
             } catch { /* The committed receipt or restored revision supersedes the proof. */ }
           }
+          // Nested saves finish from the inside out. Check earlier records
+          // again after receipt and journal writes, while all locks are held.
+          if (result?.ok && protectWrite) {
+            const expectedRevision = after === before ? revision : next;
+            const expectedReceipt = after === before ? rawReceipt : JSON.stringify({ revision: next, value: after });
+            checks.push(() => coordination.getItem(key) === expectedRevision &&
+              getValue(key, null) === expectedReceipt && getMainRecord() === after);
+            if (!checks.every(check => check())) return conflict();
+          }
           return result;
         } catch {
           if (pendingReceipt) return rememberFailure();
@@ -143,5 +151,11 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
       }));
     } catch { return conflict(); }
     finally { clearTimeout(timer); }
+  }
+  // UI hint only. Proof is checked again under the lock before any repair.
+  writeSettings.hasPendingConfirmation = () => {
+    try { return Boolean(matchingProof(getCoordinationStorage().getItem(key), getMainRecord(), getValue(key, null))); }
+    catch { return false; }
   };
+  return writeSettings;
 }

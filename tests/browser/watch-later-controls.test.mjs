@@ -665,17 +665,19 @@ test('restoring search focus cannot overwrite a newer text selection', async t=>
   assert.equal(await search.inputValue(),'');
 });
 
-test('cloned library sidebar releases the previous route during navigation',async t=>{
+for (const narrow of [false,true]) test('cloned library sidebar releases the previous route during navigation, narrow '+narrow,async t=>{
   const page=await open(t,'/playlist?list=WL',{watchLater:true,playlistSidebar:true,generated:true});
   await page.getByRole('searchbox',{name:'Search Watch Later'}).fill('north');
-  await page.evaluate(()=>{
+  await page.evaluate(narrow=>{
     const root=document.querySelector('ytd-two-column-browse-results-renderer');
-    root.replaceWith(root.cloneNode(true));
+    const copy=root.cloneNode(true);
+    if(narrow) copy.querySelector('#secondary').style.setProperty('width','80px','important');
+    root.replaceWith(copy);
     dispatchEvent(new Event('yt-navigate-start'));
     history.replaceState(null,'','/playlist?list=LL');
     dispatchEvent(new Event('yt-navigate-finish'));
     dispatchEvent(new Event('yt-page-data-updated'));
-  });
+  },narrow);
   await page.getByRole('searchbox',{name:'Search Liked videos'}).waitFor();
   assert.equal(await page.locator('#ytms-watch-later-search,#ytms-watch-later-search-status').count(),0);
   assert.equal(await page.getByRole('searchbox').inputValue(),'');

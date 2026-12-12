@@ -1054,3 +1054,43 @@ test('already-identical channel imports avoid writes and still refresh the live 
   assert.deepEqual(f.channelAge.getRules(), [rule()]);
   assert.equal(f.refreshes(), 1);
 });
+
+for (const suffix of [" studio", "\u{1f31f}"]) test("channel label boundary with " + suffix + " remains writable and exportable", () => {
+  const f = fixture(), prefix = "a".repeat(99);
+  const saved = f.channelAge.save([rule(ID, { name: prefix + suffix })]);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.rules[0].name, prefix);
+  // Simulate reopening the exact previous output, without touching it on read.
+  const raw = rawRules([rule(ID, { name: (prefix + suffix).slice(0, 100) })]);
+  f.data.set(FILTERS, raw);
+  const rules = f.channelAge.read();
+  assert.equal(rules[0].name, prefix);
+  assert.equal(JSON.parse(f.backup.exportData().text).channelFilters[0].name, prefix);
+  assert.ok(f.backup.exportChannels().ok);
+  assert.equal(f.data.get(FILTERS), raw);
+  assert.equal(f.channelAge.save([], rules).ok, true);
+});
+
+test('recovery for truncated labels does not accept other damage or malformed imports', () => {
+  const rules = [rule(ID, {name: ' '.repeat(2) + 'a'.repeat(97) + ' '})];
+  const f = fixture({[FILTERS]:rawRules(rules)});
+  assert.equal(f.backup.exportData().ok, false);
+  assert.equal(f.channelAge.save([]).ok, false);
+  const clean = fixture();
+  assert.equal(clean.backup.preview(JSON.stringify(documentFor(clean,{},[rule(ID,{name:'a'.repeat(99)+' '})]))).ok,false);
+  const name = 'a'.repeat(98) + '\u{1f31f}';
+  assert.equal(clean.channelAge.save([rule(ID,{name})]).rules[0].name,name);
+});
+
+for (const key of [SETTINGS, CORNER, FILTERS]) test('restore confirmation never replays a write after a change to ' + key, () => {
+  const f = fixture();
+  const pending = f.backup.preview(JSON.stringify(documentFor(f,{hideRelated:false},[rule()])));
+  assert.equal(f.backup.confirmRestore(pending.preview).ok,false);
+  assert.ok(f.backup.restore(pending.preview).ok);
+  const count = f.writes.length;
+  assert.ok(f.backup.confirmRestore(pending.preview).ok);
+  f.data.set(key,'changed');
+  assert.equal(f.backup.confirmRestore(pending.preview).ok,false);
+  assert.equal(f.writes.length,count);
+  assert.equal(f.data.get(key),'changed');
+});

@@ -395,3 +395,18 @@ for(const delay of [0,8]) test('a cloned confirmation releases the reason and me
   await why(page).waitFor({state:'visible',timeout:3500});
   assert.equal(await message(page).innerText(),'Video removed');
 });
+
+test('a second copy of a confirmed card retains its own reason action', async t => {
+  const page = await open(t);
+  await submit(page);
+  await page.evaluate(value => feedback.requests[0].resolve(value), receipt);
+  await page.getByText(confirmation,{exact:true}).waitFor();
+  await page.evaluate(() => {
+    const card = document.querySelector('#first'), copy = card.cloneNode(true);
+    copy.id = 'additional';
+    card.after(copy);
+  });
+  await why(page,'additional').waitFor({state:'visible',timeout:3500});
+  assert.equal(await message(page,'additional').innerText(),'Video removed');
+  assert.equal(await why(page).isVisible(),false);
+});

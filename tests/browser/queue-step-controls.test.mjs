@@ -1008,3 +1008,20 @@ for(const mode of ['last row','player width','hidden sibling']) test('step recov
   await page.waitForFunction(()=>document.querySelectorAll('[data-ywlc-queue-step]').length===36,null,{timeout:3500});
   assert.equal(await page.evaluate(()=>fixture.dropCalls.length),0);
 });
+
+test('queue steps recover after pagination and ignore visible preview players', async t => {
+  const page = await open(t); await ready(page);
+  const steps = page.locator('#items [data-ywlc-queue-step]');
+  const expected = await steps.count();
+  await page.evaluate(() => fixture.items.append(document.createElement('ytd-continuation-item-renderer')));
+  await steps.first().waitFor({state:'detached',timeout:3500});
+  await page.evaluate(() => {
+    const preview = document.createElement('ytd-video-preview');
+    preview.innerHTML = '<div id="movie_player" style="width:360px;height:180px"></div>';
+    document.body.prepend(preview);
+    fixture.items.lastElementChild.remove();
+  });
+  await ready(page);
+  assert.equal(await steps.count(),expected);
+  await unchangedPlayback(page);
+});

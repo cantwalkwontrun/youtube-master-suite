@@ -58,12 +58,13 @@ export function createSuiteUpdates({
       return { type: 'github', url: configuredUrl, owner, repository,
         requestUrl: `https://api.github.com/repos/${owner}/${repository}/releases/latest` };
     }
-    if (!url.pathname.endsWith(`/${manifestName}`)) return null;
+    // A short Unicode path can exceed the saved-record limit after escaping.
+    if (url.href.length > sourceLimit || !url.pathname.endsWith(`/${manifestName}`)) return null;
     return { type: 'manifest', url: url.href, requestUrl: url.href };
   }
   const defaultSource = sourceDetails(defaultSourceUrl);
-  function readRecord() {
-    const raw = getStorage().getItem(key);
+  const damagedSources = new WeakMap();
+  function readRecord(raw = getStorage().getItem(key)) {
     if (raw === null) return { raw, url: defaultSource?.url || '', details: defaultSource };
     if (typeof raw !== 'string' || raw.length > sourceLimit + 100) fail('The saved update source is incompatible or damaged. It was left unchanged.');
     let record;
@@ -77,8 +78,23 @@ export function createSuiteUpdates({
     return { raw, url: details.url, details };
   }
   function readSource() {
-    try { const record = readRecord(); return { ok: true, url: record.url }; }
-    catch { return failure('The saved update source is unavailable, incompatible or damaged. It was left unchanged.', { url: '' }); }
+    let raw;
+    try {
+      raw = getStorage().getItem(key);
+      return { ok: true, url: readRecord(raw).url };
+    } catch {
+      const error = failure('The saved update source is unavailable, incompatible or damaged. It was left unchanged.', { url: '' });
+      // Only a recognised v1 envelope with a bad URL is eligible for a
+      // deliberate reset. Never expose its contents or discard future formats.
+      try {
+        const record = typeof raw === 'string' ? JSON.parse(raw) : null;
+        if (record?.version === 1 && Object.keys(record).length === 2 && typeof record.url === 'string') {
+          damagedSources.set(error, raw);
+          error.canReset = true;
+        }
+      } catch { /* Unknown data stays untouched. */ }
+      return error;
+    }
   }
   function cancel() {
     results = new WeakMap();
@@ -95,11 +111,19 @@ export function createSuiteUpdates({
     const empty = typeof value === 'string' && !value.trim();
     const details = empty ? null : sourceDetails(value);
     if (!empty && !details) return failure('Use a public GitHub Releases URL or an HTTPS release-manifest.json URL without credentials, query parameters or a fragment.');
+    return writeSource(details);
+  }
+  function resetSource(error) {
+    if (!damagedSources.has(error)) return failure('Reopen settings and review the release source before resetting it.');
+    cancel();
+    return writeSource(null, damagedSources.get(error));
+  }
+  function writeSource(details, damagedRaw) {
     let storage, previous, desired;
     let attempted = false;
     try {
       storage = getStorage();
-      previous = readRecord().raw;
+      previous = damagedRaw ?? readRecord().raw;
       desired = details ? JSON.stringify({ version: 1, url: details.url }) : null;
       if (storage.getItem(key) !== previous) return failure('The saved update source changed. Review it and try again.', { conflict: true });
       if (desired !== previous) {
@@ -263,5 +287,5 @@ export function createSuiteUpdates({
       return checked.url;
     } catch { return null; }
   }
-  return Object.freeze({ key, readSource, saveSource, check, installationUrl, cancel });
+  return Object.freeze({ key, readSource, saveSource, resetSource, check, installationUrl, cancel });
 }

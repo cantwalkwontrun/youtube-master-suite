@@ -100,6 +100,65 @@ test('a retained fullscreen player cannot hide chat on the normal watch page', a
   await remainsIntact(page);
 });
 
+test('fullscreen chat follows a rendered player through wrapper visibility changes', async t => {
+  const page = await open(t, { hideChatFullscreen: true, relatedBelowPlayer: true });
+  await page.evaluate(() => {
+    document.querySelector('#secondary-inner').insertAdjacentHTML('beforeend',
+      '<ytd-live-chat-frame id="chat" class="surface">Chat</ytd-live-chat-frame>');
+    document.querySelector('ytd-watch-flexy').insertAdjacentHTML('beforeend',
+      '<div id="retained" style="display:none"><div class="html5-video-player ytp-fullscreen surface"></div></div>');
+  });
+  const chat = page.locator('#chat');
+  const wrapper = page.locator('#retained');
+  await page.waitForFunction(() => !document.querySelector('ytd-watch-flexy').hasAttribute('data-ytms-related-below'));
+  assert.equal(await chat.isVisible(), true);
+  await page.locator('#movie_player').evaluate(node => { node.style.display = 'none'; });
+  await wrapper.evaluate(node => { node.style.display = 'block'; });
+  await chat.waitFor({ state: 'hidden' });
+  await wrapper.evaluate(node => { node.style.opacity = '0'; });
+  await chat.waitFor({ state: 'visible' });
+  await wrapper.evaluate(node => { node.style.opacity = '1'; });
+  await chat.waitFor({ state: 'hidden' });
+  await page.locator('#movie_player').evaluate(node => { node.style.display = ''; });
+  await chat.waitFor({ state: 'visible' });
+  await page.locator('#movie_player').evaluate(node => { node.style.display = 'none'; });
+  await chat.waitFor({ state: 'hidden' });
+  await page.evaluate(() => layoutFixture.dispose());
+  assert.equal(await chat.isVisible(), true);
+  await remainsIntact(page);
+});
+
+test('theatre header and related layout reconcile after an opacity transition settles', async t => {
+  const page = await open(t, { fullWindowTheatre: true, theatreHideHeader: true, relatedBelowPlayer: true });
+  await page.locator('ytd-watch-flexy').evaluate(watch => {
+    watch.setAttribute('theater', ''); watch.style.transition = 'opacity 200ms linear';
+  });
+  await page.locator('ytd-masthead').waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.querySelector('ytd-watch-flexy').hasAttribute('data-ytms-related-below'));
+  await page.locator('ytd-watch-flexy').evaluate(watch => { watch.style.opacity = '0'; });
+  await page.locator('ytd-masthead').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('[data-ytms-related-below]').count(), 0);
+  await page.locator('ytd-watch-flexy').evaluate(watch => { watch.style.opacity = '1'; });
+  await page.locator('ytd-masthead').waitFor({ state: 'hidden' });
+  await remainsIntact(page);
+});
+
+test('fullscreen end-screen hiding covers direct cards without hiding playlists or Up next', async t => {
+  const page = await open(t, { hideFullscreenEndscreen: true });
+  await page.locator('#movie_player').evaluate(player => {
+    player.insertAdjacentHTML('beforeend', `<a class="ytp-ce-element" id="tile" href="#tile">Tile</a>
+      <div class="ytp-playlist-menu"><a class="ytp-ce-element" id="playlist" href="#playlist">List</a></div>
+      <div class="ytp-autonav-endscreen-upnext-container">Up next</div>`);
+  });
+  assert.equal(await page.locator('#tile').isVisible(), true);
+  await page.locator('#movie_player').evaluate(player => player.classList.add('ytp-fullscreen'));
+  assert.equal(await page.locator('#tile').isVisible(), false);
+  assert.equal(await page.locator('#playlist').isVisible(), true);
+  assert.equal(await page.locator('.ytp-autonav-endscreen-upnext-container').isVisible(), true);
+  await page.locator('#movie_player').evaluate(player => player.classList.remove('ytp-fullscreen'));
+  assert.equal(await page.locator('#tile').isVisible(), true);
+});
+
 test('related placement yields to native queues, chat, engagement and extension surfaces', async t => {
   const page = await open(t, { relatedBelowPlayer: true, hideRelated: false });
   const marker = () => page.locator('ytd-watch-flexy').getAttribute('data-ytms-related-below');

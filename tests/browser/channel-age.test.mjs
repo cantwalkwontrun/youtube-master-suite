@@ -117,6 +117,32 @@ async function hidden(page, id, value) {
   }, { id, value });
 }
 
+test('recycled videos and hidden bylines do not inherit a creator block', async t => {
+  const page = await open(t, { rules: [{ ...rule(), blocked: true }] });
+  await page.evaluate(id => {
+    ageFixture.add('model');
+    const media = document.querySelector('#model ytd-rich-grid-media');
+    media.querySelector('#channel-name a').href = '/@Current';
+    media.data = { videoId:'aaaaaaaaaaa', ownerText:{ runs:[{ text:'Former', navigationEndpoint:{
+      browseEndpoint:{ browseId:id, canonicalBaseUrl:'/@Former' },
+    } }] } };
+    ageFixture.add('byline', { collaboration:true });
+  }, ID);
+  for (const id of ['model','byline']) await hidden(page,id,true);
+  await page.evaluate(() => {
+    const video = document.querySelector('#model a[href^="/watch"]');
+    video.href = '/watch?v=bbbbbbbbbbb';
+    video.textContent = 'Current video';
+    document.querySelector('#byline #channel-name a').hidden = true;
+  });
+  for (const id of ['model','byline']) await hidden(page,id,false);
+  await page.evaluate(() => {
+    document.querySelector('#model a[href^="/watch"]').href = '/watch?v=aaaaaaaaaaa';
+    document.querySelector('#byline #channel-name a').hidden = false;
+  });
+  for (const id of ['model','byline']) await hidden(page,id,true);
+});
+
 test("age rules are off by default and adding one immediately reuses Filtered · Show", async t => {
   const page = await open(t, { rules: [] });
   await page.evaluate(() => window.ageFixture.add("old"));
@@ -568,6 +594,10 @@ for (const recycle of ['video', 'channel', 'model', 'detach', 'navigate']) {
     }, { recycle, other: OTHER_ID });
     await page.waitForFunction(() => !document.querySelector('[data-ytms-channel-filter-confirmation]'));
     assert.equal(await page.locator('.ytms-channel-filter-confirmation').count(), 0);
+    if (recycle === 'model') {
+      await hidden(page, 'origin', false);
+      await page.locator('#origin a[href^="/watch"]').evaluate(link => { link.href = '/watch?v=bbbbbbbbbbb'; });
+    }
     if (recycle === 'video' || recycle === 'model') await hidden(page, 'origin', true);
     if (recycle === 'channel') assert.equal(await page.locator('#origin ytd-rich-grid-media').isVisible(), true);
   });

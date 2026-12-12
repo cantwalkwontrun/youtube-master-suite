@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    Citizen.youtube.feed-ui-cleaner
-// @version      2.45
+// @version      2.46
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       Citizen
 // @updateURL    none
@@ -137,7 +137,8 @@
   const FEED_SURFACE_SELECTOR = [
     'ytd-browse ytd-rich-grid-renderer',
     'ytd-two-column-browse-results-renderer ytd-rich-grid-renderer',
-    'ytd-two-column-search-results-renderer #contents',
+    'ytd-search ytd-section-list-renderer',
+    'ytd-two-column-search-results-renderer',
   ].join(',');
 
   const FEED_CONTENTS_SELECTOR = 'ytd-browse ytd-rich-grid-renderer #contents.ytd-rich-grid-renderer';
@@ -171,12 +172,29 @@
     return Boolean(el.closest(EXCLUDED_ANCESTOR_SELECTORS));
   }
 
-  function isMixBadge(el) {
-    return /^mix$/i.test(getText(el));
+  function visibleFilterLabel(el, card) {
+    // The card itself can already be hidden by a filter. Only inspect
+    // the label branch below it, including nested accessibility text.
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let value = '';
+    nextText: while (walker.nextNode()) {
+      for (let node = walker.currentNode.parentElement; node && node !== card; node = node.parentElement) {
+        if (node.hidden) continue nextText;
+        if (node.parentElement === card && confirmations.has(card)) continue;
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') continue nextText;
+      }
+      value += walker.currentNode.nodeValue;
+    }
+    return value.replace(/\s+/g, ' ').trim();
   }
 
-  function isFullPodcastLink(el) {
-    return /^view full podcast$/i.test(getText(el));
+  function isMixBadge(el, card) {
+    return /mix/i.test(el.textContent) && /^mix$/i.test(visibleFilterLabel(el, card));
+  }
+
+  function isFullPodcastLink(el, card) {
+    return /podcast/i.test(el.textContent) && /^view full podcast$/i.test(visibleFilterLabel(el, card));
   }
 
   function isMembersOnlyMatch(el, card) {
@@ -875,7 +893,13 @@
     if (!scope) return false;
     if (mutation.type === 'childList') return true;
 
-    const { membersOnly, mixes } = profile;
+    const { membersOnly, mixes, podcasts } = profile;
+    if (['hidden','class','style'].includes(mutation.attributeName) && element.closest(OUTER_CONTAINER_SELECTORS + ',' + INNER_CONTAINER_SELECTORS)) {
+      const affects = selector => element.closest(selector) || (element.firstElementChild && element.querySelector(selector));
+      if ((mixes && affects(MIX_BADGE_SELECTOR)) || (podcasts && affects(PODCAST_LINK_SELECTOR)) ||
+          (channelAge?.hasEnabledRules() && affects(MEMBERS_ONLY_CREATOR_LINK_SELECTOR))) return true;
+    }
+    if (mutation.attributeName === 'style') return false;
     if (mutation.attributeName === 'hidden') {
       return Boolean(membersOnly && element.closest(FEED_SURFACE_SELECTOR) &&
         (element.closest(MEMBERS_ONLY_SELECTOR) || element.querySelector(MEMBERS_ONLY_SELECTOR)));
@@ -949,7 +973,7 @@
         if (node.nodeType !== Node.ELEMENT_NODE) continue;
         // Detached feed roots lose their contextual ancestor selectors. Match
         // their native root identity, reusing this check for summary refresh.
-        const feedRoots = 'ytd-rich-grid-renderer,ytd-two-column-search-results-renderer';
+        const feedRoots = 'ytd-rich-grid-renderer,ytd-two-column-search-results-renderer,ytd-search,ytd-section-list-renderer';
         const removedFeed = node.matches(feedRoots) || node.querySelector(feedRoots) ||
           (mutation.target.closest?.('ytd-two-column-search-results-renderer') &&
             (node.id === 'contents' || node.querySelector('[id="contents"]')));
@@ -974,6 +998,7 @@
   const OBSERVER_OPTIONS = {
     attributeFilter: [
       'href',
+      'style',
       'class',
       'aria-label',
       'hidden',

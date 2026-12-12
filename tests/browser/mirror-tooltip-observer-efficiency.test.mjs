@@ -226,3 +226,24 @@ test('standalone Mirror keeps every ancestor observed and disconnects after hidd
   await page.locator('video').hover();
   assert.equal(await page.evaluate(() => mirrorOwnerAudit.active.size), 0);
 });
+
+test('copied toolbar retains one working Mirror and Suite settings shortcut', async t => {
+  const page = await open(t);
+  await page.addScriptTag({content:SUITE});
+  const mirror = page.locator('#ytppl-video-mirror-button');
+  const settings = page.locator('#ytms-player-settings-button');
+  await mirror.waitFor();
+  await settings.waitFor();
+  await page.evaluate(()=>{
+    const row=document.querySelector('#movie_player .ytp-right-controls');
+    const old=document.createElement('div'); old.hidden=true;
+    const copy=row.cloneNode(true);
+    row.replaceWith(old,copy); old.append(row);
+  });
+  await page.waitForFunction(()=>['ytppl-video-mirror-button','ytms-player-settings-button'].every(id=>
+    document.querySelectorAll('#'+id).length===1 && document.getElementById(id).getClientRects().length));
+  await mirror.click();
+  assert.equal(await page.locator('video.html5-main-video').getAttribute('data-ytppl-video-mirrored'),'1');
+  await settings.click();
+  await page.locator('#ytms-settings-search').waitFor();
+});

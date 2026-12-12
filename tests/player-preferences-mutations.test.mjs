@@ -305,6 +305,7 @@ function createDynamicApplyHarness() {
     Node: { DOCUMENT_NODE: 9 },
     getApplyRoot: (root) => root,
     closestElement: (target, selector) => target?.closest?.(selector) || null,
+    needsTileFocusGuard: true,
     UPCOMING_STREAM_SCAN_SELECTOR: "feed-card",
     TOPBAR_DYNAMIC_MUTATION_SURFACE_SELECTOR: "topbar",
     SHORTS_DYNAMIC_MUTATION_SURFACE_SELECTOR: "shorts",
@@ -321,6 +322,7 @@ function createDynamicApplyHarness() {
   for (const functionName of [
     "useStandardMastheadLogo",
     "clearLegacyHiddenWatchActionButtons",
+    "syncRecommendationFocus",
     "rewriteShortsLinks",
     "hideUpcomingStreams",
     "hideLiveVideos",
@@ -472,6 +474,7 @@ test("a full document reconciliation retains every dynamic preference", () => {
   assert.deepEqual(harness.calls, [
     "useStandardMastheadLogo",
     "clearLegacyHiddenWatchActionButtons",
+    "syncRecommendationFocus",
     "rewriteShortsLinks",
     "hideUpcomingStreams",
     "hideLiveVideos",

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Comment Cleaner
 // @namespace    Citizen.youtube.comment-cleaner
-// @version      1.35
+// @version      1.36
 // @description  Cleans YouTube comments, prevents stale comments across SPA navigation, preserves replies, compacts spacing, and colours commenter/uploader names.
 // @author       Citizen
 // @license      GNU GPLv3
@@ -459,7 +459,7 @@
       const ids = getCommentsVideoIds(comments);
       const knownOld = destinationVideoIdentityIsCoherent(destinationVideoId) &&
         ids.size > 0 && !ids.has(destinationVideoId);
-      if (!knownOld || !comments.parentElement) {
+      if (!knownOld || !comments.parentElement || (typeof suite !== "undefined" && suite.settings?.initial?.hideAllComments)) {
         if (comments.hasAttribute(STALE_COMMENTS_ATTRIBUTE)) {
           comments.removeAttribute(STALE_COMMENTS_ATTRIBUTE);
         }

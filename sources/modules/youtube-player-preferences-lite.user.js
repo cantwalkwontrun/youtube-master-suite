@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    Citizen.youtube.player-preferences-lite
-// @version      1.152
+// @version      1.153
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
 // @author       Citizen
 // @updateURL    none
@@ -473,6 +473,8 @@
   let cleanVideoUrlCopyMenu = null;
   let cleanVideoUrlCopyTimer = 0;
   let volumeOverlayHideTimer = 0;
+  const needsTileFocusGuard = CONFIG.hideEndScreenRecommendationGrid &&
+    !window.CSS?.supports?.("interactivity: inert");
   let videoMirrorFrame = 0;
   let videoMirrorVideoId = "";
   let videoMirrorEnabled = false;
@@ -2783,29 +2785,39 @@
     // Keep end-screen geometry native because YouTube uses it while preparing
     // the autoplay handoff. Hide only the individual recommendation tiles;
     // never hide their fullscreen grid container or remove tiles from layout.
+    // Opacity and pointer-events alone leave invisible links in the tab order.
     return `
-        .html5-video-player .ytp-videowall-still,
-        .html5-video-player .ytp-modern-videowall-still {
+        ${recommendationTiles()} {
+          interactivity: inert;
           opacity: 0 !important;
           pointer-events: none !important;
-        }
-
-        .html5-video-player .ytp-ce-element,
-        .html5-video-player .ytp-ce-covering-overlay,
-        .html5-video-player .ytp-ce-expanding-overlay,
-        .html5-video-player .ytp-ce-hide-button-container {
-          opacity: 0 !important;
-          pointer-events: none !important;
-        }
-
-        .html5-video-player .ytp-playlist-menu .ytp-ce-element,
-        .html5-video-player .ytp-playlist-menu .ytp-ce-covering-overlay,
-        .html5-video-player .ytp-playlist-menu .ytp-ce-expanding-overlay,
-        .html5-video-player .ytp-playlist-menu .ytp-ce-hide-button-container {
-          opacity: 1 !important;
-          pointer-events: auto !important;
         }
       `;
+  }
+
+  function recommendationTiles() {
+    return ".html5-video-player :is(.ytp-videowall-still, .ytp-modern-videowall-still, " +
+      ".ytp-ce-element, .ytp-ce-covering-overlay, .ytp-ce-expanding-overlay, " +
+      ".ytp-ce-hide-button-container):not(.ytp-playlist-menu *)";
+  }
+
+  // Firefox lacks CSS interactivity. Reconcile on page updates and just
+  // before keyboard traversal, including after late tile or class changes.
+  // Avoid a document observer for high-frequency player updates.
+  function syncRecommendationFocus() {
+    const selector = recommendationTiles();
+    const marker = "data-ytppl-inert-tile";
+    for (const tile of document.querySelectorAll(selector + ", [" + marker + "]")) {
+      if (tile.matches(selector)) {
+        if (!tile.inert) {
+          tile.setAttribute(marker, "");
+          tile.inert = true;
+        }
+      } else {
+        tile.inert = false;
+        tile.removeAttribute(marker);
+      }
+    }
   }
 
   function buildAutoplayUpNextCss() {
@@ -3440,6 +3452,10 @@
       videoMirrorButton?.remove();
       videoMirrorButton = null;
       return;
+    }
+    // Native toolbar clones copy IDs and markup but not click handlers.
+    if (!videoMirrorButton || !controls.contains(videoMirrorButton)) {
+      for (const copy of controls.querySelectorAll('#' + VIDEO_MIRROR_BUTTON_ID)) copy.remove();
     }
     videoMirrorButton ||= createVideoMirrorButton();
     placeVideoMirrorButton(controls);
@@ -4781,6 +4797,7 @@
     }
     if (fullPageApply) {
       clearLegacyHiddenWatchActionButtons(root);
+      if (needsTileFocusGuard) syncRecommendationFocus();
     }
     if (rootIntersectsSurface(root, SHORTS_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
       rewriteShortsLinks(root);
@@ -5789,6 +5806,11 @@
 
   configureDynamicMutationObserver();
 
+  if (needsTileFocusGuard) {
+    document.addEventListener("keydown", event => {
+      if (event.key === "Tab") syncRecommendationFocus();
+    }, true);
+  }
   if (CONFIG.disableTitleHashtagLinks) {
     document.addEventListener("click", handleTitleHashtagActivation, true);
     document.addEventListener("auxclick", handleTitleHashtagActivation, true);

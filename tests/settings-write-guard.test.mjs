@@ -229,3 +229,25 @@ for(const mode of ['record','revision']) test('receipt storage cannot confirm an
   assert.equal(result.ok,false);
   assert.equal(result.unconfirmed,true);
 });
+
+for (const race of ['cleanup','corner']) test('nested protected save detects late main change during '+race, async () => {
+  const receipts=new Map(), revisions=new Map(), data=new Map(), stages=new Map(), checks=[];
+  const make=key=>createSettingsWriteGuard({
+    key, recoverInterrupted:true, newRevision:()=>key+'-revision',
+    locks:{request:async (name,options,callback)=>callback()},
+    getCoordinationStorage:()=>({getItem:k=>revisions.get(k)??null,setItem:(k,v)=>revisions.set(k,v)}),
+    getValue:k=>receipts.get(k)??null,getMainRecord:()=>data.get(key)??null,
+    setValue:(k,v)=>{
+      receipts.set(k,v);
+      if ((race==='corner' && k==='corner') || (race==='cleanup' && k==='main.interrupted' && v===null)) data.set('main','concurrent');
+    },
+    protectWrite:(prepare,write)=>{stages.set(key,prepare);return write();}
+  });
+  const main=make('main'),corner=make('corner');
+  const result=await main(()=>{
+    for(const key of ['main','corner']){stages.get(key)('ours');data.set(key,'ours');}
+    return {ok:true};
+  },callback=>corner(callback,undefined,checks),checks);
+  assert.equal(result.conflict,true);
+  assert.equal(data.get('main'),'concurrent');
+});

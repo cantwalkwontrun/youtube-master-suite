@@ -2727,17 +2727,25 @@ test('a native-owned icon and native Play next action are never replaced by the 
   assert.equal(await nativePage.getByRole('menuitem',{name:'Play next in queue',exact:true}).count(),0);
 });
 
-for (const sheet of [false,true]) test(`in-place cached queue-command changes invalidate the restamp fast path (${sheet ? 'current sheet' : 'legacy'})`,async t=>{
+for (const consistent of [false,true]) for (const sheet of [false,true]) test(`in-place cached queue-command changes invalidate the restamp fast path (${sheet ? 'current sheet' : 'legacy'}, consistent ${consistent})`,async t=>{
   const page=await open(t,{sheet});await page.evaluate(id=>queueFixture.open(id),D);
-  await page.evaluate(id=>{
+  await page.evaluate(({id,consistent})=>{
     const popup=queueFixture.popup,data=popup.componentProps?.data()||popup.polymerController.data;
     const items=data.content?.listViewModel.listItems||data.items;
     const model=items[1].listItemViewModel||items[1].menuServiceItemRenderer;
     const command=(model.serviceEndpoint||model.rendererContext.commandContext.onTap.innertubeCommand).signalServiceEndpoint.actions[0].addToPlaylistCommand;
     queueFixture.beforeChangedWrites=queueFixture.menuWrites;command.videoId=id;command.videoIds=[id];
+    if (consistent) command.onCreateListCommand.createPlaylistServiceEndpoint.videoIds=[id];
     popup.dispatchEvent(new CustomEvent('yt-popup-opened',{bubbles:true}));
-  },C);
+  },{id:C,consistent});
   assert.equal(await page.evaluate(()=>queueFixture.menuWrites-queueFixture.beforeChangedWrites),1);
+  if (!consistent) {
+    assert.equal(await page.getByRole('menuitem',{name:'Play next in queue',exact:true}).count(),0);
+    assert.equal(await page.getByRole('menuitem',{name:'Add to queue',exact:true}).count(),1);
+    assert.deepEqual((await snapshot(page)).ids,[A,B,C]);
+    assert.equal((await snapshot(page)).adds.length,0);
+    return;
+  }
   await page.getByRole('menuitem',{name:'Play next in queue',exact:true}).click();await page.waitForFunction(()=>queueFixture.moves.length===1);
   assert.deepEqual((await snapshot(page)).ids,[A,C,B]);assert.equal((await snapshot(page)).adds.length,0);
 });

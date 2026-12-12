@@ -48,19 +48,61 @@ test('search hides a custom-JS draft without discarding it or persisting it', as
   assert.equal(await page.locator('#ytms-custom-js-code').inputValue(), '');
 });
 
-test('unrelated section reset preserves an invalid submenu draft and blocks saving', async t => {
+for (const section of ['feed', 'player']) test(`restoring ${section} preserves an invalid submenu draft and blocks saving`, async t => {
   const page = await open(t);
   await tab(page, 'interface'); await reveal(page, 'add-submenu');
   await page.locator('#ytms-add-submenu').click();
   await page.locator('#ytms-submenu-name').fill('');
   assert.equal(await page.locator('#ytms-save-preview').isDisabled(), true);
-  await tab(page, 'feed'); await page.locator('#ytms-restore-section-defaults').click();
+  await tab(page, section); await page.locator('#ytms-restore-section-defaults').click();
   assert.equal(await page.locator('#ytms-save-preview').isDisabled(), true);
   await tab(page, 'interface');
   assert.equal(await page.locator('#ytms-submenu-name').inputValue(), '');
   assert.equal(await page.locator('#ytms-submenu-name').getAttribute('aria-invalid'), 'true');
   await page.locator('#ytms-submenu-name').fill('Synthetic corrected submenu');
   assert.equal(await page.locator('#ytms-save-preview').isEnabled(), true);
+});
+
+for (const name of ['viewer', 'owner']) test(`invalid ${name} colour during the save wait stays unsaved`, async t => {
+  const page = await open(t);
+  const input = page.locator('#ytms-' + name + '-hex');
+  const save = page.locator('#ytms-save-preview');
+  await page.locator('#ytms-colour-mode').selectOption('custom');
+  await input.fill('#123456');
+  await page.evaluate(() => new Promise(ready => {
+    navigator.locks.request('yt-master-suite.settings-write.v1', () => new Promise(release => {
+      window.releaseSettings = release;
+      ready();
+    }));
+  }));
+  await save.click();
+  await input.fill('#xyz');
+  await page.evaluate(() => window.releaseSettings());
+  await page.waitForFunction(() => !document.querySelector('#ytms-save-preview').hasAttribute('aria-busy'));
+  assert.equal(await input.inputValue(), '#xyz');
+  assert.equal(await input.getAttribute('aria-invalid'), 'true');
+  assert.equal(await save.isDisabled(), true);
+  assert.match(await page.locator('#ytms-settings-status').textContent(), /changed while waiting/i);
+  assert.equal(await page.evaluate(key => fixtureStorage.getItem(key), settingsKey), null);
+  await input.fill('#abcdef');
+  assert.equal(await save.isEnabled(), true);
+});
+
+test('hiding the last customisable action warns even with the preview closed', async t => {
+  const page = await open(t);
+  await tab(page, 'interface'); await reveal(page, 'add-submenu');
+  const warning = page.locator('#ytms-menu-empty-warning');
+  const visible = page.locator('#ytms-menu-order input:checked');
+  for (const menu of ['root', 'channelTools']) {
+    await page.locator('#ytms-menu-location').selectOption(menu);
+    assert.equal(await warning.isHidden(), true);
+    const ids = await visible.evaluateAll(inputs => inputs.map(input => input.id));
+    for (const id of ids) await page.locator('#' + id).uncheck();
+  }
+  assert.equal(await warning.isVisible(), true);
+  assert.equal(await page.locator('#ytms-save-preview').isEnabled(), true);
+  await page.locator('#ytms-menuShowReport').check();
+  assert.equal(await warning.isHidden(), true);
 });
 
 test('restoring fullscreen defaults resolves the opposing hide-comments draft across sections', async t => {

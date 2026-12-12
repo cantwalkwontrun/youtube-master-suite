@@ -199,8 +199,9 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     for (const ancestor of hiddenAncestors) if (!roots.has(ancestor)) targets.set(ancestor, { childList:true, attributes:true, attributeFilter });
     // Only currently owned paths need direct listeners. Detect a later
     // insertion into an unknown sibling within the queue region itself.
-    for (const panel of observedPanels) {
-      for (let parent = panel.parentElement; parent && !targets.has(parent); parent = parent.parentElement) {
+    for (const panel of [...observedPanels, ...document.querySelectorAll('ytd-miniplayer')]) {
+      for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+        if (targets.has(parent)) continue;
         targets.set(parent, { childList: true });
       }
     }
@@ -249,11 +250,12 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
   }
   const ancestorVisibility = new MutationObserver(schedule);
   const observer = new MutationObserver(changes => {
-    const region = '#secondary, #secondary-inner, #panels, ytd-miniplayer';
-    if (!changes.some(change => change.type !== 'childList' || !change.target.closest?.(region) ||
-        change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') || change.target.closest('.header.ytd-playlist-panel-renderer') ||
-        [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 &&
-          (node.matches(panelSelector) || node.querySelector(panelSelector))))) return;
+    const surfaces = panelSelector + ',ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-watch-grid,#secondary,#secondary-inner,#panels,ytd-miniplayer';
+    if (!changes.some(change => change.type !== 'childList' ||
+        [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 && (
+          change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') ||
+          change.target.closest('.header.ytd-playlist-panel-renderer') ||
+          node.matches(surfaces) || node.querySelector(surfaces))))) return;
     schedule();
   });
   const style = document.createElement('style');
