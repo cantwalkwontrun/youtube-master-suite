@@ -395,7 +395,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
       node.nodeType === 1 && (node.matches(filmStructure) || node.querySelector(filmStructure)));
   }
   const observer = new MutationObserver(mutations => {
-    const targets = new Map();
+    const targets = new Map(), checkedSurfaces = new Set();
     const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
     const watchTheme = ['dark','light'].includes(p.interfaceTheme);
     const onSearch = p.hideSearchAI && routeKind() === 'search';
@@ -405,14 +405,17 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
       if (isUnrelatedFeedDecorationMutation(m)) continue;
       const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
       if (!el) continue;
-      const surfaceStyle = feedIsEligible && (m.attributeName === 'class' || m.attributeName === 'style') &&
-        (el.matches(feedSurface + ',ytd-browse,ytd-search') ||
-          (el.firstElementChild && !el.closest(cardSelector) && el.closest(feedSurface) && el.querySelector(cardSelector)));
+      let surfaceStyle = false;
+      if (feedIsEligible && (m.attributeName === 'class' || m.attributeName === 'style') && !checkedSurfaces.has(el)) {
+        checkedSurfaces.add(el);
+        surfaceStyle = el.matches(feedSurface + ',ytd-browse,ytd-search') ||
+          (el.firstElementChild && !el.closest(cardSelector) && el.closest(feedSurface) && el.querySelector(cardSelector));
+      }
       const metadataStyle = m.attributeName === 'style' && (p.hideFeedVods || p.hideFeedLowViews) &&
         (el.closest(metadataSelector) || (el.firstElementChild && el.closest(cardSelector) && el.querySelector(metadataSelector)));
       if (!surfaceStyle && !metadataStyle && m.attributeName === 'style' && !el.closest(filmBadges + ',yt-badge-view-model') &&
           !(el.firstElementChild && el.closest(cardSelector) && el.querySelector(filmBadges + ',yt-badge-view-model'))) continue;
-      if ((surfaceStyle && !targets.has(el)) || (feedIsEligible && m.attributeName === 'hidden' && !el.hidden && !el.closest(cardSelector) &&
+      if (surfaceStyle || (feedIsEligible && m.attributeName === 'hidden' && !el.hidden && !el.closest(cardSelector) &&
           (el.closest(feedSurface) || el.matches('ytd-browse,ytd-search')))) {
         for (const child of el.querySelectorAll(cardSelector)) {
           const visibleCard = canonicalCard(child);

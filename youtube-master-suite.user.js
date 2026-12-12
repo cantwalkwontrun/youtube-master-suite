@@ -9242,7 +9242,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       node.nodeType === 1 && (node.matches(filmStructure) || node.querySelector(filmStructure)));
   }
   const observer = new MutationObserver(mutations => {
-    const targets = new Map();
+    const targets = new Map(), checkedSurfaces = new Set();
     const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
     const watchTheme = ['dark','light'].includes(p.interfaceTheme);
     const onSearch = p.hideSearchAI && routeKind() === 'search';
@@ -9252,14 +9252,17 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       if (isUnrelatedFeedDecorationMutation(m)) continue;
       const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
       if (!el) continue;
-      const surfaceStyle = feedIsEligible && (m.attributeName === 'class' || m.attributeName === 'style') &&
-        (el.matches(feedSurface + ',ytd-browse,ytd-search') ||
-          (el.firstElementChild && !el.closest(cardSelector) && el.closest(feedSurface) && el.querySelector(cardSelector)));
+      let surfaceStyle = false;
+      if (feedIsEligible && (m.attributeName === 'class' || m.attributeName === 'style') && !checkedSurfaces.has(el)) {
+        checkedSurfaces.add(el);
+        surfaceStyle = el.matches(feedSurface + ',ytd-browse,ytd-search') ||
+          (el.firstElementChild && !el.closest(cardSelector) && el.closest(feedSurface) && el.querySelector(cardSelector));
+      }
       const metadataStyle = m.attributeName === 'style' && (p.hideFeedVods || p.hideFeedLowViews) &&
         (el.closest(metadataSelector) || (el.firstElementChild && el.closest(cardSelector) && el.querySelector(metadataSelector)));
       if (!surfaceStyle && !metadataStyle && m.attributeName === 'style' && !el.closest(filmBadges + ',yt-badge-view-model') &&
           !(el.firstElementChild && el.closest(cardSelector) && el.querySelector(filmBadges + ',yt-badge-view-model'))) continue;
-      if ((surfaceStyle && !targets.has(el)) || (feedIsEligible && m.attributeName === 'hidden' && !el.hidden && !el.closest(cardSelector) &&
+      if (surfaceStyle || (feedIsEligible && m.attributeName === 'hidden' && !el.hidden && !el.closest(cardSelector) &&
           (el.closest(feedSurface) || el.matches('ytd-browse,ytd-search')))) {
         for (const child of el.querySelectorAll(cardSelector)) {
           const visibleCard = canonicalCard(child);
@@ -14001,7 +14004,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.46",
+    "Feed UI Cleaner v2.47",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
@@ -14875,7 +14878,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return Boolean(player?.closest('ytd-video-preview'));
         }
 
-        function mutationCanAffectFiltering(mutation, targetScopes, profile) {
+        function mutationCanAffectFiltering(mutation, targetScopes, profile, visibilitySelector, badgeSelector) {
           const element = mutation.target?.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target?.parentElement;
           if (!element) return mutation.type === 'childList';
           // Playback animation/caption changes are not feed metadata. Keep outer
@@ -14888,11 +14891,16 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (!scope) return false;
           if (mutation.type === 'childList') return true;
 
-          const { membersOnly, mixes, podcasts } = profile;
-          if (['hidden','class','style'].includes(mutation.attributeName) && element.closest(OUTER_CONTAINER_SELECTORS + ',' + INNER_CONTAINER_SELECTORS)) {
-            const affects = selector => element.closest(selector) || (element.firstElementChild && element.querySelector(selector));
-            if ((mixes && affects(MIX_BADGE_SELECTOR)) || (podcasts && affects(PODCAST_LINK_SELECTOR)) ||
-                (channelAge?.hasEnabledRules() && affects(MEMBERS_ONLY_CREATOR_LINK_SELECTOR))) return true;
+          const { membersOnly, mixes } = profile;
+          if (visibilitySelector && ['hidden','class','style'].includes(mutation.attributeName)) {
+            // All records in this batch see the same final DOM. Keep checking each
+            // old class below, since an earlier record may have removed a badge.
+            if (scope.affectsVisibility === undefined) {
+              scope.affectsVisibility = Boolean((element.closest(visibilitySelector) ||
+                (element.firstElementChild && element.querySelector(visibilitySelector))) &&
+                element.closest(OUTER_CONTAINER_SELECTORS + ',' + INNER_CONTAINER_SELECTORS));
+            }
+            if (scope.affectsVisibility) return true;
           }
           if (mutation.attributeName === 'style') return false;
           if (mutation.attributeName === 'hidden') {
@@ -14900,7 +14908,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               (element.closest(MEMBERS_ONLY_SELECTOR) || element.querySelector(MEMBERS_ONLY_SELECTOR)));
           }
           if (['class', 'title', 'aria-label'].includes(mutation.attributeName)) {
-            scope.inBadge ??= Boolean(membersOnly && element.closest(MEMBERS_ONLY_SELECTOR) || mixes && element.closest(MIX_BADGE_SELECTOR));
+            scope.inBadge ??= Boolean(badgeSelector && element.closest(badgeSelector));
             if (scope.inBadge) return true;
             // A recycled renderer may lose its badge class before delivery.
             return mutation.attributeName === 'class' && (
@@ -14927,6 +14935,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const observer = new MutationObserver((mutations) => {
           const targetScopes = new Map();
           const profile = getFilterProfile();
+          const visibilitySelector = [profile.mixes && MIX_BADGE_SELECTOR, profile.podcasts && PODCAST_LINK_SELECTOR,
+            channelAge?.hasEnabledRules() && MEMBERS_ONLY_CREATOR_LINK_SELECTOR].filter(Boolean).join(',');
+          const badgeSelector = [profile.membersOnly && MEMBERS_ONLY_SELECTOR, profile.mixes && MIX_BADGE_SELECTOR].filter(Boolean).join(',');
           let toggleDirty = false;
           for (const mutation of mutations) {
             if (typeof suite !== 'undefined' && suite.isUnrelatedFeedDecorationMutation?.(mutation)) continue;
@@ -14945,7 +14956,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 scheduleHistoryActions();
               }
             }
-            if (!mutationCanAffectFiltering(mutation, targetScopes, profile)) continue;
+            if (!mutationCanAffectFiltering(mutation, targetScopes, profile, visibilitySelector, badgeSelector)) continue;
 
             if (mutation.type !== 'childList') {
               const cleanUpRoot = getMutationCleanUpRoot(mutation);
