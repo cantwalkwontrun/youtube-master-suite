@@ -227,9 +227,10 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
     if (comparators[sort.value]) rows.sort(comparators[sort.value]);
     return rows;
   }
-  function fieldCell(className, label, value) {
+  const validAge = value => Number.isSafeInteger(value) && value >= 1 && value <= 1000;
+  function fieldCell(className, label) {
     return element('p', { class: className }, element('span', { class: 'channel-filter-field-label' }, `${label}: `),
-      element('span', { class: 'channel-filter-value' }, value));
+      element('span', { class: 'channel-filter-value' }));
   }
   function render(focusRule = editingRule, focus = false) {
     editingRule = draft.includes(focusRule) ? focusRule : null;
@@ -244,12 +245,11 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
     for (const rule of rows) {
       const sequence = ++rowSequence, editing = rule === editingRule;
       const card = element('article', { class: 'ytms-age-rule channel-filter-card', role: 'listitem' });
-      const heading = element('h3', {}, rule.name || rule.channelId || 'New channel filter');
+      const heading = element('h3');
       const identity = element('div', { class: 'channel-filter-identity' }, heading,
-        element('p', { class: 'channel-filter-id ytms-age-channel-id' }, service.normaliseChannelId(rule.channelId) || rule.channelId));
-      const age = fieldCell('channel-filter-age', 'Allowed upload age', rule.blocked ? 'No uploads' :
-        `Up to ${rule.maxAge} ${rule.maxAge === 1 ? rule.unit.slice(0, -1) : rule.unit}`);
-      const ruleStatus = fieldCell('channel-filter-status', 'Status', rule.enabled ? 'Enabled' : 'Disabled');
+        element('p', { class: 'channel-filter-id ytms-age-channel-id' }));
+      const age = fieldCell('channel-filter-age', 'Allowed upload age');
+      const ruleStatus = fieldCell('channel-filter-status', 'Status');
       const labelField = (labelText, input, className = '') => {
         const label = element('span', { id: `${input.id}-label` }, labelText);
         input.setAttribute('aria-labelledby', label.id);
@@ -291,7 +291,14 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
       maxAge.addEventListener('input', () => { rule.maxAge = Number(maxAge.value); changed(); });
       unit.addEventListener('change', () => { rule.unit = unit.value; changed(); });
       enabled.addEventListener('change', () => { rule.enabled = enabled.checked; changed(); });
-      blocked.addEventListener('change', () => { rule.blocked = blocked.checked; maxAge.disabled = unit.disabled = blocked.checked; changed(); });
+      blocked.addEventListener('change', () => {
+        if (blocked.checked && !validAge(rule.maxAge)) {
+          blocked.checked = false;
+          showStatus('Enter a whole-number age from 1 to 1,000 before hiding all uploads. The age is kept for later.', true);
+          maxAge.focus(); return;
+        }
+        rule.blocked = blocked.checked; maxAge.disabled = unit.disabled = blocked.checked; changed();
+      });
       edit.addEventListener('click', () => { if (validateDraft()) { search.value = ''; render(rule, true); } });
       apply.addEventListener('click', () => {
         if (!validateDraft()) return;
@@ -300,9 +307,14 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
         rendered.get(rule)?.querySelector('.ytms-age-edit')?.focus();
       });
       remove.addEventListener('click', () => {
-        draft.splice(draft.indexOf(rule), 1); markChanged(); render(editingRule === rule ? null : editingRule);
+        const index = draft.indexOf(rule);
+        if (index < 0 || rendered.get(rule) !== card) return;
+        const position = rows.indexOf(rule);
+        draft.splice(index, 1); markChanged(); render(editingRule === rule ? null : editingRule);
         showStatus(`${rule.name || service.normaliseChannelId(rule.channelId) || 'Channel'} removed from this draft. Choose Save filters to apply it.`);
-        if (!draft.length) addButton.focus();
+        const neighbour = list.children[position] || list.lastElementChild;
+        (neighbour?.querySelector('.ytms-age-edit:not([hidden]), .ytms-age-fields:not([hidden]) input') ||
+          (search.value ? search : addButton)).focus();
       });
       const fields = element('div', { id: `ytms-age-fields-${sequence}`, class: 'ytms-age-fields', hidden: !editing },
         labelField('Channel name', name), labelField('Channel ID or channel URL', channel, 'ytms-age-wide'),
@@ -375,7 +387,7 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
     const ids = new Set();
     const invalidIndex = draft.findIndex(rule => {
       const id = service.normaliseChannelId(rule.channelId);
-      const invalid = !id || ids.has(id) || !Number.isSafeInteger(rule.maxAge) || rule.maxAge < 1 || rule.maxAge > 1000 ||
+      const invalid = !id || ids.has(id) || !validAge(rule.maxAge) ||
         !['days', 'weeks', 'months', 'years'].includes(rule.unit) || typeof rule.name !== 'string' || typeof rule.enabled !== 'boolean' ||
         (rule.blocked !== undefined && typeof rule.blocked !== 'boolean');
       ids.add(id); return invalid;

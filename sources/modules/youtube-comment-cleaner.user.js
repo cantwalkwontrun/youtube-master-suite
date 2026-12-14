@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Comment Cleaner
 // @namespace    Citizen.youtube.comment-cleaner
-// @version      1.36
+// @version      1.37
 // @description  Cleans YouTube comments, prevents stale comments across SPA navigation, preserves replies, compacts spacing, and colours commenter/uploader names.
 // @author       Citizen
 // @license      GNU GPLv3
@@ -1250,7 +1250,10 @@ yt-comment-view-model #header-author-badges {
           node,
         );
         if (applyRoot) {
-          scheduleApply(applyRoot);
+          // A replacement label can arrive without a change to the author's
+          // href. Include its link so the colour and restoration state follow it.
+          const author = CONFIG.colourCommenters && applyRoot.closest(COMMENT_AUTHOR_SELECTOR);
+          scheduleApply(author || applyRoot);
         }
 
         if (containsUploaderSource(node)) {

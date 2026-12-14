@@ -41,7 +41,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.186";
+const MASTER_VERSION = "1.2.188";
 const suiteDirectory = dirname(fileURLToPath(import.meta.url));
 const outputPath = join(suiteDirectory, "youtube-master-suite.user.js");
 const releaseManifestPath = join(suiteDirectory, "release-manifest.json");
@@ -859,6 +859,11 @@ function transformModuleBody(moduleDefinition, body) {
     throw new Error(`${moduleDefinition.source}: stylesheet transform incomplete`);
   }
 
+  // The combined stylesheet replaces the standalone style elements. Keep
+  // the original identifier only if a module still references it.
+  if (transformed.match(/\bSTYLE_ID\b/g)?.length === 1) {
+    transformed = transformed.replace(/^  const STYLE_ID = "[^"]+";\n/m, "");
+  }
   return transformed;
 }
 
@@ -1555,7 +1560,7 @@ const moduleInitialisers = sourceModules
     ${JSON.stringify(phase)},
     () => {
       const MutationObserver = suite.SharedMutationObserver;
-      const GM_addStyle = (css) => suite.setStyle(${JSON.stringify(id)}, css);
+${/\bGM_addStyle\s*\(/.test(body) ? `      const GM_addStyle = (css) => suite.setStyle(${JSON.stringify(id)}, css);\n` : ""}
 
 ${body
   .split("\n")

@@ -32,8 +32,9 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     if (p.embedHideShare) css.push('#movie_player .ytp-share-button, #movie_player .ytp-share-panel { display:none !important; }');
     if (p.embedHidePauseOverlay) css.push('#movie_player .ytp-pause-overlay, #movie_player .ytp-pause-overlay-container { display:none !important; }');
   }
-  const needsRuntime = p.originalAudio || p.disableAutoplay || p.disableStableVolume ||
-    p.disableNumberKeySeeking || p.snapshotButton || p.transcriptDownload;
+  const exportsEnabled = p.snapshotButton || p.transcriptDownload;
+  const needsDiscovery = p.originalAudio || p.disableAutoplay || p.disableStableVolume || exportsEnabled;
+  const needsRuntime = needsDiscovery || p.disableNumberKeySeeking;
   if (!css.length && !needsRuntime) return () => {};
 
   const style = document.createElement('style');
@@ -365,7 +366,7 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     if (tooltip) positionTooltip();
   }
   function schedule() {
-    if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile);
+    if (needsDiscovery && !disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile);
   }
   function numberKey(event) {
     if (event.isTrusted && event.key === 'Escape') { hideTooltip(); return; }
@@ -376,22 +377,22 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     if (!player || !(player.contains(target) || player.contains(document.activeElement))) return;
     event.preventDefault(); event.stopImmediatePropagation();
   }
-  const relevant = '#movie_player, .html5-video-player, .ytp-right-controls, .ytp-autonav-toggle-button, ytd-transcript-renderer';
+  const nativeStructure = '#movie_player,.html5-video-player,.ytp-right-controls,.ytp-autonav-toggle-button,video';
   const observer = new MutationObserver(records => {
     // Retry unconfirmed native preferences only on meaningful readiness signals,
     // not class/ARIA animation churn or our own export-button insertion.
-    const nativeStructure = '#movie_player,.html5-video-player,.ytp-right-controls,.ytp-autonav-toggle-button,video';
-    if (records.some(record => record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
+    const structureChanged = records.some(record => record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
       node.nodeType === 1 && (node.matches(nativeStructure) ||
-        node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure))))) nativePreferenceEpoch++;
-    if (records.some(record => record.type === 'attributes'
+        node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure))));
+    if (structureChanged) nativePreferenceEpoch++;
+    // Modern toolbars rebuild nested groups without replacing the controls row.
+    // Transcript contents are read on demand and require no discovery.
+    if (structureChanged || records.some(record => record.type === 'attributes'
       ? record.target.matches?.('.ytp-autonav-toggle-button, #movie_player, .ytp-chrome-bottom, .ytp-chrome-controls, .ytp-right-controls')
-      : record.target.matches?.('.ytp-right-controls') || [...record.addedNodes, ...record.removedNodes].some(node =>
-        node.nodeType === 1 && (node.matches(relevant + ', video') ||
-          (node.matches('ytd-app, ytd-watch-flexy, ytd-player, #player-container') && node.querySelector(relevant)))))) schedule();
+      : exportsEnabled && owner?.contains(record.target) && record.target.closest?.('.ytp-right-controls'))) schedule();
   });
   function startObservation() {
-    if (disposed || observing) return;
+    if (!needsDiscovery || disposed || observing) return;
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-checked', 'class'] }); observing = true;
   }
   function suspend() {
@@ -429,11 +430,13 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     listen(document, 'click', manualNativePreference);
     listen(document, 'keydown', manualNativePreference);
   }
-  for (const type of ['loadedmetadata', 'emptied', 'durationchange']) listen(document, type, media);
+  if (needsDiscovery) for (const type of ['loadedmetadata', 'emptied', 'durationchange']) listen(document, type, media);
   listen(window, 'yt-navigate-start', navigateStart); listen(window, 'pagehide', pageHide);
   listen(window, 'yt-navigate-finish', navigateFinish); listen(window, 'pageshow', pageShow);
-  listen(window, 'yt-page-data-updated', () => { nativePreferenceEpoch++; resume(); });
-  listen(window, 'resize', resume);
+  if (needsDiscovery) {
+    listen(window, 'yt-page-data-updated', () => { nativePreferenceEpoch++; resume(); });
+    listen(window, 'resize', resume);
+  }
   listen(document, 'visibilitychange', visibility);
   startObservation(); schedule();
   return () => {

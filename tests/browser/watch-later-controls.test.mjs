@@ -251,6 +251,37 @@ for (const generated of [false, true]) test(`modern Liked videos search follows 
   }
 });
 
+for (const modern of [false, true]) test('library search survives an in-place sidebar restamp, modern ' + modern, async t => {
+  const page = await open(t, modern ? '/playlist?list=LL' : '/playlist?list=WL',
+    { modern, watchLater: !modern, playlistSidebar: true });
+  const search = page.getByRole('searchbox');
+  const status = page.locator('#secondary > p[role=status]');
+  await search.fill('no matches');
+  await status.waitFor({ state: 'visible' });
+  await page.evaluate(async () => {
+    const host = document.querySelector('#secondary');
+    const height = host.getBoundingClientRect().height;
+    host.style.height = height + 'px';
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    host.replaceChildren(...[...host.children].map(node => node.cloneNode(true)));
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await search.inputValue(), 'no matches');
+  assert.equal(await status.count(), 1);
+  await search.fill('north');
+  await page.locator('#one').waitFor({ state: 'visible', timeout: 1500 });
+  assert.equal(await page.locator('#two').isVisible(), false);
+  assert.equal(await status.isVisible(), false);
+  await page.evaluate(async () => {
+    document.querySelector('#secondary > p[role=status]').remove();
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await status.count(), 1);
+  assert.equal(await search.inputValue(), 'north');
+  await search.press('Escape');
+  await page.locator('#two').waitFor({ state: 'visible' });
+});
+
 test('a late usable sidebar adopts the fallback search without losing its filter', async t => {
   const page = await open(t, '/playlist?list=WL', { watchLater: true, playlistSidebar: false });
   await page.locator('#primary > #ytms-watch-later-search').waitFor();

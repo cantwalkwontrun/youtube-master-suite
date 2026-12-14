@@ -67,6 +67,27 @@ async function openFloatingFixture(t, viewport, { suite = false } = {}) {
   return page;
 }
 
+for (const suite of [false, true]) test(`compact queue follows the selected repeat of a video (${suite ? 'complete Suite' : 'source'})`, async t => {
+  const page = await openFloatingFixture(t, { width: 1280, height: 900 }, { suite });
+  await page.evaluate(() => {
+    const panel = document.querySelector('ytd-playlist-panel-renderer');
+    const repeat = panel.querySelector('ytd-playlist-panel-video-renderer').cloneNode(true);
+    repeat.setAttribute('selected', '');
+    panel.append(repeat);
+  });
+  await settlePlayerFrames(page);
+  assert.equal(await page.locator('.ytsmp-queue-position').textContent(), 'Queue 3 / 3');
+  await page.evaluate(() => {
+    const panel = document.querySelector('ytd-playlist-panel-renderer');
+    const rows = panel.querySelectorAll('ytd-playlist-panel-video-renderer');
+    rows[2].removeAttribute('selected');
+    rows[1].setAttribute('selected', '');
+  });
+  await settlePlayerFrames(page);
+  assert.equal(await page.locator('.ytsmp-queue-position').textContent(), 'Queue 1 / 3',
+    'A stale selection for a different video must not displace the playing video');
+});
+
 async function assertTopStrip(page) {
   const geometry = await page.evaluate(() => {
     const player = document.getElementById("movie_player");

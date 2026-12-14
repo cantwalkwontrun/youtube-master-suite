@@ -296,6 +296,23 @@ test("recycled author links release owned styling when they become ordinary vide
   ]), ["", "0.7", "important", "500", "purple", ""]);
 });
 
+test('a replacement author label picks up the current colour without rescanning neighbouring comments', async t => {
+  const page = await open(t, 100);
+  await install(page);
+  await page.waitForFunction(() => fixture.traversals === 2);
+  await page.evaluate(() => {
+    fixture.reset();
+    document.querySelector('ytd-comments a').innerHTML = '<span style="color:purple">New label</span>';
+  });
+  await settle(page);
+  const label = page.locator('ytd-comments a span').first();
+  assert.equal(await label.evaluate(node => node.style.color), 'rgb(255, 159, 28)');
+  assert.deepEqual(await page.evaluate(() => [fixture.traversals, fixture.visited]), [1, 1]);
+  await label.evaluate(node => node.closest('a').after(node));
+  await settle(page);
+  assert.equal(await page.locator('ytd-comments a + span').first().evaluate(node => node.style.color), 'purple');
+});
+
 test('moving an author label out of its coloured link restores its native style', async t => {
   const page = await open(t);
   await page.locator('ytd-comments a span').first().evaluate(node => {

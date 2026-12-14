@@ -461,6 +461,10 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     return cutoff(right, timestamp) - cutoff(left, timestamp);
   }
 
+  const monthNames = new Map([['sept', 8]]);
+  ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+    .forEach((name, index) => monthNames.set(name, index).set(name.slice(0, 3), index));
+
   function latestPublication(value, timestamp) {
     const source = String(value || "").replace(/\s+/g, " ").trim();
     const relative = /^(?:(?:streamed|premiered)\s+)?(\d{1,4})\s+(second|sec|minute|min|hour|hr|day|week|wk|month|mo|year|yr)s?\.?\s+ago$/i.exec(source);
@@ -484,12 +488,12 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
       if (new Date(result).toISOString().slice(0, 10) !== source.slice(0, 10)) return null;
       return source.length === 10 ? result + day - 1 : result;
     }
-    const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
-    const absolute = /^(?:(?:streamed|premiered)\s+(?:on\s+)?)?([A-Za-z]{3,9})\s+(\d{1,2}),\s+(\d{4})$/i.exec(source)
-      || /^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})$/.exec(source);
+    const dateText = source.replace(/^(?:streamed|premiered)\s+(?:on\s+)?/i, '');
+    const absolute = /^([A-Za-z]{3,9})\s+(\d{1,2}),\s+(\d{4})$/.exec(dateText)
+      || /^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})$/.exec(dateText);
     if (!absolute) return null;
     const monthFirst = /^[A-Za-z]/.test(absolute[1]);
-    const month = months[(monthFirst ? absolute[1] : absolute[2]).slice(0, 3).toLowerCase()];
+    const month = monthNames.get((monthFirst ? absolute[1] : absolute[2]).toLowerCase());
     const date = Number(monthFirst ? absolute[2] : absolute[1]);
     const year = Number(absolute[3]);
     if (month === undefined || year < 2005 || year > 9999 || date < 1 || date > 31) return null;
@@ -498,7 +502,7 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     return result.getTime() + day - 1;
   }
 
-  function isOlderThanRule(card, rule, data) {
+  function exceedsAgeLimit(card, rules, data) {
     const timestamp = Number(now());
     if (!Number.isFinite(timestamp)) return false;
     if (liveOrUpcoming(card, data)) return false;
@@ -514,7 +518,9 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     const publications = dates.map(value => latestPublication(value, timestamp)).filter(value => value !== null);
     // A fresh DOM date alongside stale renderer data must keep the card visible
     // while YouTube recycles it. Ambiguous dates therefore fail open.
-    return publications.length > 0 && Math.max(...publications) < cutoff(rule, timestamp);
+    if (!publications.length) return false;
+    const latest = Math.max(...publications);
+    return rules.some(rule => latest < cutoff(rule, timestamp));
   }
 
   function cardFilterReason(card) {
@@ -540,7 +546,7 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     // Deliberately hide all uploads, including undated/live cards, but only
     // on the feed surfaces selected by the caller.
     if (rules.some(rule => rule.blocked)) return "Channel hidden";
-    return rules.some(rule => isOlderThanRule(card, rule, data)) ? "Channel age" : null;
+    return exceedsAgeLimit(card, rules, data) ? "Channel age" : null;
   }
 
   function isCardTooOld(card) {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    Citizen.youtube.feed-ui-cleaner
-// @version      2.47
+// @version      2.48
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       Citizen
 // @updateURL    none
@@ -225,6 +225,16 @@
         .some(node => !node.closest(creatorLink) && !node.querySelector(creatorLink) && !isHiddenBadgePart(node) && label(node));
   }
 
+  // The feed and player styles share this route marker. YouTube can reuse
+  // already filtered cards, including their attributes, during navigation.
+  const CHANNEL_PAGE = 'data-ytms-channel-page';
+  function syncChannelPage() {
+    const channel = /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)(?:\/|$)/.test(location.pathname);
+    document.documentElement.toggleAttribute(CHANNEL_PAGE, channel);
+    return channel;
+  }
+  let onChannel = syncChannelPage();
+
   function getFilterProfileName() {
     if (location.pathname === '/' || location.pathname === '/feed/recommended') {
       return 'home';
@@ -256,8 +266,7 @@
 
   function isChannelAgeFeedRoute() {
     return location.pathname === '/' || location.pathname === '/feed/recommended' ||
-      location.pathname === '/feed/subscriptions' || location.pathname === '/results' ||
-      /^\/(?:channel\/UC[A-Za-z0-9_-]{22}|@[^/]+|c\/[^/]+|user\/[^/]+)(?:\/(?:videos|streams|featured))?\/?$/.test(location.pathname);
+      location.pathname === '/feed/subscriptions' || location.pathname === '/results';
   }
 
   const CARD_FILTERS = [
@@ -265,7 +274,7 @@
       key: 'channelAge',
       reason: 'Channel age',
       selector: `${OUTER_CONTAINER_SELECTORS},${INNER_CONTAINER_SELECTORS}`,
-      matches: (_el, card) => channelAge && isChannelAgeFeedRoute() && channelAge.cardFilterReason(card),
+      matches: (_el, card) => channelAge.cardFilterReason(card),
     },
     {
       key: 'mixes',
@@ -329,7 +338,8 @@
       if (selector.includes('guide-section') || selector.includes('guide-collapsible') || selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections !== false;
       return CONFIG.hideGuideFooter !== false;
     });
-    return enabled.length ? buildHideCss(enabled) : '';
+    return enabled.length ? buildHideCss(enabled.map(selector =>
+      selector.startsWith('ytd-browse ') ? `:root:not([${CHANNEL_PAGE}]) ${selector}` : selector)) : '';
   }
 
   function buildFeedGridCss() {
@@ -391,7 +401,7 @@
       display: none !important;
     }
 
-    :root:not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
+    :root:not([${CHANNEL_PAGE}]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
       display: none !important;
     }
 
@@ -638,8 +648,8 @@
     const profile = getFilterProfile();
 
     CARD_FILTERS.forEach((filter) => {
-      if (!filter.permanent && profile[filter.key] === false) return;
-      if (filter.key === 'channelAge' && !channelAge?.hasEnabledRules()) return;
+      if (!filter.permanent && (onChannel || profile[filter.key] === false)) return;
+      if (filter.key === 'channelAge' && (!isChannelAgeFeedRoute() || !channelAge?.hasEnabledRules())) return;
       const ageCheckedContainers = filter.key === 'channelAge' ? new Set() : null;
 
       collectMatchingElements(root, filter.selector).forEach((el) => {
@@ -753,7 +763,7 @@
   function updateFilterToggle() {
     filterToggleUpdateFrame = 0;
     const existing = document.getElementById(FILTER_TOGGLE_ID);
-    if (!CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
+    if (onChannel || !CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
       existing?.remove();
       setFilteredItemsRevealed(false);
       return;
@@ -1059,6 +1069,7 @@
   const routeKey = () => location.pathname + (location.search || '');
   let currentRoute = routeKey();
   function reconcileRoute(event) {
+    onChannel = syncChannelPage();
     reconcileConfirmations(document);
     const nextRoute = routeKey();
     if (currentRoute !== nextRoute || event?.type === 'pageshow') {

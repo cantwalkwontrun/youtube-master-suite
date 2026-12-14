@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    Citizen.youtube.player-preferences-lite
-// @version      1.153
+// @version      1.154
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
 // @author       Citizen
 // @updateURL    none
@@ -2332,6 +2332,7 @@
     }
 
     return `
+        :root:not([data-ytms-channel-page]) :is(
         grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2),
         ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
         ytd-rich-section-renderer:has(ytd-reel-shelf-renderer),
@@ -2347,7 +2348,7 @@
         ytm-shorts-lockup-view-model:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
         ytm-shorts-lockup-view-model-v2:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
         ytd-reel-shelf-renderer,
-        ytd-reel-item-renderer,
+        ytd-reel-item-renderer),
         ytd-guide-entry-renderer:has(a[title="Shorts"]),
         ytd-mini-guide-entry-renderer:has(a[title="Shorts"]) {
           display: none !important;
@@ -2360,7 +2361,7 @@
       `
         ${CARD_HIDE_ATTRIBUTE_SELECTORS.map(
           (selector) =>
-            `:root:not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}`,
+            `:root:not([data-ytms-channel-page]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}`,
         ).join(",\n        ")} {
           display: none !important;
         }
@@ -2369,8 +2370,8 @@
 
     if (CONFIG.hideBrandVideoShelf) {
       rules.push(`
-        ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
-        ytd-brand-video-shelf-renderer {
+        :root:not([data-ytms-channel-page]) :is(ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
+        ytd-brand-video-shelf-renderer) {
           display: none !important;
         }
       `);
@@ -4802,7 +4803,14 @@
     if (rootIntersectsSurface(root, SHORTS_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
       rewriteShortsLinks(root);
     }
-    if (rootIntersectsSurface(root, FEED_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
+    if (document.documentElement?.hasAttribute?.("data-ytms-channel-page")) {
+      // Release stale marks once on entry. New channel cards need no scans.
+      if (fullPageApply) {
+        for (const card of document.querySelectorAll(CARD_HIDE_ATTRIBUTE_SELECTORS.join(","))) {
+          for (const key of Object.keys(CARD_HIDE_ATTRIBUTES)) setCardHidden(card, key, false);
+        }
+      }
+    } else if (rootIntersectsSurface(root, FEED_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
       const feedApplyRoot = getFeedApplyRoot(root);
       hideUpcomingStreams(feedApplyRoot);
       hideLiveVideos(feedApplyRoot);

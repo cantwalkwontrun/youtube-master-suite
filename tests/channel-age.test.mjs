@@ -371,6 +371,16 @@ test("absolute British and YouTube dates and streamed recordings are recognised"
   assert.equal(service.isCardTooOld(card({ date: "Feb 31, 2025" })), false);
 });
 
+test('English month names must match in full or use a recognised abbreviation', () => {
+  const service = ageService();
+  for (const date of ['January 1, 2025', '5 Sept 2025', 'Sep 5, 2025', '5 September 2025', 'Streamed on 5 September 2025']) {
+    assert.equal(service.isCardTooOld(card({ date })), true, date);
+  }
+  for (const date of ['Maybe 1, 2025', '5 Marching 2025', 'Decoy 1, 2025', '2025-09-31']) {
+    assert.equal(service.isCardTooOld(card({ date })), false, date);
+  }
+});
+
 test("disabled and unmatched channels are unaffected even when display names match", () => {
   assert.equal(ageService({ enabled: false }).isCardTooOld(card()), false);
   assert.equal(ageService().isCardTooOld(card({ channel: OTHER_ID })), false);
@@ -475,6 +485,25 @@ test('verified legacy co-creators are listed separately and only explicitly save
   assert.equal(service.cardFilterReason(node),'Channel age');
   service.save([rule({ channelId:OTHER_ID,blocked:true })]);
   assert.equal(service.cardFilterReason(node),'Channel hidden');
+});
+
+test('multiple age limits share one publication scan and use the strictest calendar cutoff', () => {
+  const { service } = fixture();
+  const container = {};
+  const anchors = [ID, OTHER_ID].map(id => ({ textContent: 'Creator', getAttribute: () => `/channel/${id}`, closest: () => container }));
+  const node = card({ channel: null, anchors, date: '2 weeks ago' });
+  const query = node.querySelectorAll;
+  let scans = 0;
+  node.querySelectorAll = selector => {
+    if (selector.includes('#metadata-line')) scans++;
+    return query(selector);
+  };
+  service.save([rule({ unit: 'months' }), rule({ channelId: OTHER_ID })]);
+  assert.equal(service.cardFilterReason(node), 'Channel age');
+  assert.equal(scans, 1);
+  service.save([rule({ unit: 'months' }), rule({ channelId: OTHER_ID, maxAge: 2 })]);
+  assert.equal(service.cardFilterReason(node), null);
+  assert.equal(scans, 2);
 });
 
 test('modern collaboration command ranges supply each creator name without splitting display text heuristically', () => {

@@ -496,7 +496,8 @@ export function installWatchLaterControls({
       // A full pass supersedes any cancelled or outstanding incremental work.
       record.changedRows.clear();
       record.fullSearch = false;
-      const loaded = rows(record);
+      // With an empty query only copied or previously hidden markers need work.
+      const loaded = query ? rows(record) : [];
       const current = new Set(loaded);
       // Clones carry markers even when their link now identifies a channel
       // or playlist and the node is no longer returned by rows().
@@ -533,7 +534,7 @@ export function installWatchLaterControls({
       record.status.textContent = noMatches ? `No loaded ${record.route.label} videos match your search.` : '';
       record.status.hidden = statusHidden;
     }
-    record.clear.hidden = !query;
+    if (record.clear.hidden !== !query) record.clear.hidden = !query;
   }
 
   function scheduleSearch(changedRows = null) {
@@ -573,6 +574,10 @@ export function installWatchLaterControls({
     record.ui.remove();
   }
 
+  function hasSearchControls(record) {
+    return record.ui.parentElement === record.host && record.status.parentElement === record.host;
+  }
+
   function observeSearchSurface(record) {
     if (typeof MutationObserver !== 'function') return;
     const columns = activeBrowse()?.querySelector('ytd-two-column-browse-results-renderer');
@@ -603,9 +608,12 @@ export function installWatchLaterControls({
     if (secondary) {
       record.secondaryObserver = new MutationObserver(records => {
         if (!active() || searchRecord !== record || !sameLibraryRoute(record.route)) return;
-        if (records.some(change => change.type === 'attributes')) scheduleReconcile();
+        // YouTube can replace the sidebar children without resizing the host.
+        // A cloned search form has the original value but no event listeners.
+        if (!hasSearchControls(record) || records.some(change => change.type === 'attributes')) scheduleReconcile();
       });
       record.secondaryObserver.observe(secondary, {
+        childList: true,
         attributes: true,
         attributeFilter: ['class', 'hidden', 'inert', 'style'],
       });
@@ -670,12 +678,6 @@ export function installWatchLaterControls({
       observer: null, columns: null, secondary: null, surfaceObserver: null,
       secondaryObserver: null, secondaryResizeObserver: null,
     };
-    // A cached section can be mounted with markers copied from an older search.
-    for (const row of record.contents.querySelectorAll('[' + searchHiddenAttribute + '="1"]')) {
-      if (row.closest(record.modern ? modernList : legacyList) === record.list && !row.closest(excludedPlaylist)) {
-        row.removeAttribute(searchHiddenAttribute);
-      }
-    }
     ui.addEventListener('submit', event => event.preventDefault());
     input.addEventListener('input', () => scheduleSearch());
     input.addEventListener('keydown', event => {
@@ -747,7 +749,7 @@ export function installWatchLaterControls({
     const root = listRoot();
     const target = root && searchHost(root);
     if (searchRecord && (!target || searchRecord.list !== root.list || searchRecord.contents !== root.contents ||
-        searchRecord.route.key !== route.key || searchRecord.host !== target.host || !searchRecord.ui.isConnected)) {
+        searchRecord.route.key !== route.key || searchRecord.host !== target.host || !hasSearchControls(searchRecord))) {
       if (searchRecord.route.key === route.key) {
         const { input } = searchRecord;
         const focus = target && document.activeElement === input ? {

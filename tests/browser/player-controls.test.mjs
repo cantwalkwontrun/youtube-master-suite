@@ -221,6 +221,24 @@ test('blocked canvas export produces an accessible status without a download', a
   assert.equal(await page.evaluate(() => audit.downloads.length), 0);
 });
 
+test('number-key-only mode needs no background player discovery or page observer', async t => {
+  const page = await open(t, { disableNumberKeySeeking: true }, `() => {
+    audit.observations = 0;
+    window.testMutationObserver = class extends MutationObserver {
+      observe(...args) { audit.observations++; super.observe(...args); }
+    };
+  }`);
+  await page.locator('#movie_player').focus();
+  await page.keyboard.press('4');
+  await page.evaluate(() => window.dispatchEvent(new Event('yt-navigate-start')));
+  await page.keyboard.press('4');
+  await page.evaluate(() => window.dispatchEvent(new Event('yt-navigate-finish')));
+  await page.keyboard.press('4');
+  await page.evaluate(() => stopPlayerControls());
+  await page.keyboard.press('4');
+  assert.deepEqual(await page.evaluate(() => [audit.numberEvents, audit.observations]), [2, 0]);
+});
+
 test('number seeking suppression preserves editing and unrelated page keyboard events', async t => {
   const page = await open(t, { disableNumberKeySeeking: true });
   await page.locator('#movie_player').focus(); await page.keyboard.press('5');
@@ -321,6 +339,25 @@ test('rapid transcript activations keep no more than four outstanding download U
   assert.equal(await page.locator('#ytms-player-action-status').textContent(), 'Please wait for the previous exports to finish.');
   await page.evaluate(() => stopPlayerControls());
   assert.equal(await page.evaluate(() => audit.revoked.length), 4);
+});
+
+test('nested native controls can replace exports and rebuild their settings group', async t => {
+  const page = await open(t, { snapshotButton: true, transcriptDownload: true }, `() => {
+    const settings = document.querySelector('.ytp-settings-button');
+    const group = document.createElement('div'); group.className = 'ytp-right-controls-left';
+    settings.replaceWith(group); group.append(settings);
+  }`);
+  const group = page.locator('.ytp-right-controls-left');
+  await group.evaluate(node => node.insertAdjacentHTML('beforeend', '<button class="ytp-snapshot-button">Native snapshot</button>'));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.locator('#ytms-snapshot-button').count(), 0);
+  assert.equal(await page.locator('#ytms-transcript-button').count(), 1);
+  await group.evaluate(node => node.replaceChildren(node.querySelector('.ytp-settings-button')));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.deepEqual(await group.evaluate(node => [...node.children].map(btn => btn.id || 'settings')),
+    ['ytms-snapshot-button', 'ytms-transcript-button', 'settings']);
+  await page.locator('#ytms-transcript-button').click();
+  assert.equal(await page.evaluate(() => audit.downloads.length), 1);
 });
 
 test('late native export controls replace only the corresponding Suite action', async t => {
