@@ -120,7 +120,9 @@ when entered from a video menu. Failed saves keep the editor and its draft open.
 Saving from a supported feed card replaces that card with a confirmation showing
 the timeframe, plus **Undo** and **Edit filter**. Other matching cards are hidden.
 
-Filters affect supported Home, Search, Subscriptions and channel video cards.
+Filters apply to supported Home, Search and Subscriptions cards.
+Channel pages keep their native shelves and videos, including watched videos and Shorts.
+Ad hiding and the dedicated channel layout options still apply.
 They leave **Watch History, queues, saved playlists and directly opened videos**
 unchanged. Age-only rules keep live/upcoming videos and uploads whose dates
 cannot reliably establish their age; whole-channel rules also hide those cards.

@@ -77,7 +77,6 @@ export function createMenuEditor(document, layouts, options) {
     previewList.replaceChildren();
     function children(parent, target) {
       for (const node of layout.nodes.filter(item => item.parent === parent)) {
-        if (node.id === 'hype') continue;
         if (!isGroup(node) && !node.visible) continue;
         const item = el('li', label(node));
         if (isGroup(node)) {
@@ -112,7 +111,7 @@ export function createMenuEditor(document, layouts, options) {
     add.disabled = count >= layouts.limits.maxGroups || !layouts.validate(trial);
     add.title = `Up to ${layouts.limits.maxGroups} submenus and ${layouts.limits.maxDepth} nested submenu levels.`;
     list.replaceChildren();
-    const siblings = layout.nodes.filter(node => node.parent === current && node.id !== 'hype');
+    const siblings = layout.nodes.filter(node => node.parent === current);
     for (const [index, node] of siblings.entries()) {
       const item = el('li'); item.dataset.menuItem = node.id;
       const title = el('span', label(node), 'menu-editor-item-label');
@@ -154,7 +153,7 @@ export function createMenuEditor(document, layouts, options) {
       list.append(item);
       if (focusId === node.id) {
         const preferred = item.querySelector(direction === 'visibility' ? 'input[type="checkbox"]' : `[data-direction="${direction}"]`);
-        (preferred?.disabled ? item.querySelector('button:not(:disabled)') : preferred)?.focus();
+        (preferred?.disabled ? item.querySelector('.menu-order-move:not(:disabled)') : preferred)?.focus();
       }
     }
     if (!siblings.length) list.append(el('li', 'This submenu is empty. Move an action here using its Menu selector.', 'section-note'));
@@ -171,7 +170,7 @@ export function createMenuEditor(document, layouts, options) {
     node.name = name.value.trim();
     const checked = layouts.validate(next);
     invalid = !checked; name.setAttribute('aria-invalid', String(invalid));
-    announce(invalid ? `Enter a submenu name of 1–${layouts.limits.maxNameLength} characters without control characters.` : '', invalid);
+    announce(invalid ? `Enter a submenu name of 1–${layouts.limits.maxNameLength} characters without <, > or control characters.` : '', invalid);
     if (checked) { options.setLayout(checked); drawPreview(checked); }
     options.onChange();
   });
@@ -199,9 +198,9 @@ export function createMenuEditor(document, layouts, options) {
     if (!selected) return;
     const children = next.nodes.filter(node => node.parent === current);
     const remaining = next.nodes.filter(node => node.id !== current && node.parent !== current);
-    const index = next.nodes.filter(node => node.id !== current && node.parent !== current && next.nodes.indexOf(node) < next.nodes.indexOf(selected)).length;
+    const index = next.nodes.slice(0, next.nodes.indexOf(selected)).filter(node => node.parent !== current).length;
     children.forEach(node => { node.parent = selected.parent; }); remaining.splice(index, 0, ...children); next.nodes = remaining;
-    current = selected.parent; commit(next); announce('Submenu deleted. Its contents were moved to the parent menu. Save to apply.');
+    current = selected.parent; commit(next); location.focus(); announce('Submenu deleted. Its contents were moved to the parent menu. Save to apply.');
   });
   reset.addEventListener('click', () => { invalid = false; current = 'root'; options.onReset(); render(); announce('Default menu layout restored in this draft. Save to apply.'); });
   return Object.freeze({ element:section, heading, description:note, isValid:() => !invalid,

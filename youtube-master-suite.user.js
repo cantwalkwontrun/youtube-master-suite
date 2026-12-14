@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.186
+// @version      1.2.188
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      GNU GPLv3
@@ -92,7 +92,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.186";
+  const MASTER_VERSION = "1.2.188";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -2344,7 +2344,6 @@
     const order = [...new Set([...requested.filter(id => defaultOrder.includes(id)), ...defaultOrder])];
     const visibility = Object.fromEntries(Object.entries(actionSettings).map(([action, item]) =>
       [action, item.defaultVisible ? preferences[item.key] !== false : preferences[item.key] === true]));
-    visibility.hype = preferences.menuShowHype !== false;
     return { version: 1, nodes: order.flatMap(id => id === 'hype' ? [] : id === 'channelTools'
       ? grouped ? [{ id, name: 'Channel tools', parent: 'root' }] : []
       : [{ id, parent: grouped && ['channelAge', 'dontRecommend', 'report'].includes(id) ? 'channelTools' : 'root',
@@ -3110,6 +3109,10 @@
     return cutoff(right, timestamp) - cutoff(left, timestamp);
   }
 
+  const monthNames = new Map([['sept', 8]]);
+  ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+    .forEach((name, index) => monthNames.set(name, index).set(name.slice(0, 3), index));
+
   function latestPublication(value, timestamp) {
     const source = String(value || "").replace(/\s+/g, " ").trim();
     const relative = /^(?:(?:streamed|premiered)\s+)?(\d{1,4})\s+(second|sec|minute|min|hour|hr|day|week|wk|month|mo|year|yr)s?\.?\s+ago$/i.exec(source);
@@ -3133,12 +3136,12 @@
       if (new Date(result).toISOString().slice(0, 10) !== source.slice(0, 10)) return null;
       return source.length === 10 ? result + day - 1 : result;
     }
-    const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
-    const absolute = /^(?:(?:streamed|premiered)\s+(?:on\s+)?)?([A-Za-z]{3,9})\s+(\d{1,2}),\s+(\d{4})$/i.exec(source)
-      || /^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})$/.exec(source);
+    const dateText = source.replace(/^(?:streamed|premiered)\s+(?:on\s+)?/i, '');
+    const absolute = /^([A-Za-z]{3,9})\s+(\d{1,2}),\s+(\d{4})$/.exec(dateText)
+      || /^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})$/.exec(dateText);
     if (!absolute) return null;
     const monthFirst = /^[A-Za-z]/.test(absolute[1]);
-    const month = months[(monthFirst ? absolute[1] : absolute[2]).slice(0, 3).toLowerCase()];
+    const month = monthNames.get((monthFirst ? absolute[1] : absolute[2]).toLowerCase());
     const date = Number(monthFirst ? absolute[2] : absolute[1]);
     const year = Number(absolute[3]);
     if (month === undefined || year < 2005 || year > 9999 || date < 1 || date > 31) return null;
@@ -3147,7 +3150,7 @@
     return result.getTime() + day - 1;
   }
 
-  function isOlderThanRule(card, rule, data) {
+  function exceedsAgeLimit(card, rules, data) {
     const timestamp = Number(now());
     if (!Number.isFinite(timestamp)) return false;
     if (liveOrUpcoming(card, data)) return false;
@@ -3163,7 +3166,9 @@
     const publications = dates.map(value => latestPublication(value, timestamp)).filter(value => value !== null);
     // A fresh DOM date alongside stale renderer data must keep the card visible
     // while YouTube recycles it. Ambiguous dates therefore fail open.
-    return publications.length > 0 && Math.max(...publications) < cutoff(rule, timestamp);
+    if (!publications.length) return false;
+    const latest = Math.max(...publications);
+    return rules.some(rule => latest < cutoff(rule, timestamp));
   }
 
   function cardFilterReason(card) {
@@ -3189,7 +3194,7 @@
     // Deliberately hide all uploads, including undated/live cards, but only
     // on the feed surfaces selected by the caller.
     if (rules.some(rule => rule.blocked)) return "Channel hidden";
-    return rules.some(rule => isOlderThanRule(card, rule, data)) ? "Channel age" : null;
+    return exceedsAgeLimit(card, rules, data) ? "Channel age" : null;
   }
 
   function isCardTooOld(card) {
@@ -3821,7 +3826,6 @@
     previewList.replaceChildren();
     function children(parent, target) {
       for (const node of layout.nodes.filter(item => item.parent === parent)) {
-        if (node.id === 'hype') continue;
         if (!isGroup(node) && !node.visible) continue;
         const item = el('li', label(node));
         if (isGroup(node)) {
@@ -3856,7 +3860,7 @@
     add.disabled = count >= layouts.limits.maxGroups || !layouts.validate(trial);
     add.title = `Up to ${layouts.limits.maxGroups} submenus and ${layouts.limits.maxDepth} nested submenu levels.`;
     list.replaceChildren();
-    const siblings = layout.nodes.filter(node => node.parent === current && node.id !== 'hype');
+    const siblings = layout.nodes.filter(node => node.parent === current);
     for (const [index, node] of siblings.entries()) {
       const item = el('li'); item.dataset.menuItem = node.id;
       const title = el('span', label(node), 'menu-editor-item-label');
@@ -3898,7 +3902,7 @@
       list.append(item);
       if (focusId === node.id) {
         const preferred = item.querySelector(direction === 'visibility' ? 'input[type="checkbox"]' : `[data-direction="${direction}"]`);
-        (preferred?.disabled ? item.querySelector('button:not(:disabled)') : preferred)?.focus();
+        (preferred?.disabled ? item.querySelector('.menu-order-move:not(:disabled)') : preferred)?.focus();
       }
     }
     if (!siblings.length) list.append(el('li', 'This submenu is empty. Move an action here using its Menu selector.', 'section-note'));
@@ -3915,7 +3919,7 @@
     node.name = name.value.trim();
     const checked = layouts.validate(next);
     invalid = !checked; name.setAttribute('aria-invalid', String(invalid));
-    announce(invalid ? `Enter a submenu name of 1–${layouts.limits.maxNameLength} characters without control characters.` : '', invalid);
+    announce(invalid ? `Enter a submenu name of 1–${layouts.limits.maxNameLength} characters without <, > or control characters.` : '', invalid);
     if (checked) { options.setLayout(checked); drawPreview(checked); }
     options.onChange();
   });
@@ -3943,9 +3947,9 @@
     if (!selected) return;
     const children = next.nodes.filter(node => node.parent === current);
     const remaining = next.nodes.filter(node => node.id !== current && node.parent !== current);
-    const index = next.nodes.filter(node => node.id !== current && node.parent !== current && next.nodes.indexOf(node) < next.nodes.indexOf(selected)).length;
+    const index = next.nodes.slice(0, next.nodes.indexOf(selected)).filter(node => node.parent !== current).length;
     children.forEach(node => { node.parent = selected.parent; }); remaining.splice(index, 0, ...children); next.nodes = remaining;
-    current = selected.parent; commit(next); announce('Submenu deleted. Its contents were moved to the parent menu. Save to apply.');
+    current = selected.parent; commit(next); location.focus(); announce('Submenu deleted. Its contents were moved to the parent menu. Save to apply.');
   });
   reset.addEventListener('click', () => { invalid = false; current = 'root'; options.onReset(); render(); announce('Default menu layout restored in this draft. Save to apply.'); });
   return Object.freeze({ element:section, heading, description:note, isValid:() => !invalid,
@@ -4236,9 +4240,10 @@
     if (comparators[sort.value]) rows.sort(comparators[sort.value]);
     return rows;
   }
-  function fieldCell(className, label, value) {
+  const validAge = value => Number.isSafeInteger(value) && value >= 1 && value <= 1000;
+  function fieldCell(className, label) {
     return element('p', { class: className }, element('span', { class: 'channel-filter-field-label' }, `${label}: `),
-      element('span', { class: 'channel-filter-value' }, value));
+      element('span', { class: 'channel-filter-value' }));
   }
   function render(focusRule = editingRule, focus = false) {
     editingRule = draft.includes(focusRule) ? focusRule : null;
@@ -4253,12 +4258,11 @@
     for (const rule of rows) {
       const sequence = ++rowSequence, editing = rule === editingRule;
       const card = element('article', { class: 'ytms-age-rule channel-filter-card', role: 'listitem' });
-      const heading = element('h3', {}, rule.name || rule.channelId || 'New channel filter');
+      const heading = element('h3');
       const identity = element('div', { class: 'channel-filter-identity' }, heading,
-        element('p', { class: 'channel-filter-id ytms-age-channel-id' }, service.normaliseChannelId(rule.channelId) || rule.channelId));
-      const age = fieldCell('channel-filter-age', 'Allowed upload age', rule.blocked ? 'No uploads' :
-        `Up to ${rule.maxAge} ${rule.maxAge === 1 ? rule.unit.slice(0, -1) : rule.unit}`);
-      const ruleStatus = fieldCell('channel-filter-status', 'Status', rule.enabled ? 'Enabled' : 'Disabled');
+        element('p', { class: 'channel-filter-id ytms-age-channel-id' }));
+      const age = fieldCell('channel-filter-age', 'Allowed upload age');
+      const ruleStatus = fieldCell('channel-filter-status', 'Status');
       const labelField = (labelText, input, className = '') => {
         const label = element('span', { id: `${input.id}-label` }, labelText);
         input.setAttribute('aria-labelledby', label.id);
@@ -4300,7 +4304,14 @@
       maxAge.addEventListener('input', () => { rule.maxAge = Number(maxAge.value); changed(); });
       unit.addEventListener('change', () => { rule.unit = unit.value; changed(); });
       enabled.addEventListener('change', () => { rule.enabled = enabled.checked; changed(); });
-      blocked.addEventListener('change', () => { rule.blocked = blocked.checked; maxAge.disabled = unit.disabled = blocked.checked; changed(); });
+      blocked.addEventListener('change', () => {
+        if (blocked.checked && !validAge(rule.maxAge)) {
+          blocked.checked = false;
+          showStatus('Enter a whole-number age from 1 to 1,000 before hiding all uploads. The age is kept for later.', true);
+          maxAge.focus(); return;
+        }
+        rule.blocked = blocked.checked; maxAge.disabled = unit.disabled = blocked.checked; changed();
+      });
       edit.addEventListener('click', () => { if (validateDraft()) { search.value = ''; render(rule, true); } });
       apply.addEventListener('click', () => {
         if (!validateDraft()) return;
@@ -4309,9 +4320,14 @@
         rendered.get(rule)?.querySelector('.ytms-age-edit')?.focus();
       });
       remove.addEventListener('click', () => {
-        draft.splice(draft.indexOf(rule), 1); markChanged(); render(editingRule === rule ? null : editingRule);
+        const index = draft.indexOf(rule);
+        if (index < 0 || rendered.get(rule) !== card) return;
+        const position = rows.indexOf(rule);
+        draft.splice(index, 1); markChanged(); render(editingRule === rule ? null : editingRule);
         showStatus(`${rule.name || service.normaliseChannelId(rule.channelId) || 'Channel'} removed from this draft. Choose Save filters to apply it.`);
-        if (!draft.length) addButton.focus();
+        const neighbour = list.children[position] || list.lastElementChild;
+        (neighbour?.querySelector('.ytms-age-edit:not([hidden]), .ytms-age-fields:not([hidden]) input') ||
+          (search.value ? search : addButton)).focus();
       });
       const fields = element('div', { id: `ytms-age-fields-${sequence}`, class: 'ytms-age-fields', hidden: !editing },
         labelField('Channel name', name), labelField('Channel ID or channel URL', channel, 'ytms-age-wide'),
@@ -4384,7 +4400,7 @@
     const ids = new Set();
     const invalidIndex = draft.findIndex(rule => {
       const id = service.normaliseChannelId(rule.channelId);
-      const invalid = !id || ids.has(id) || !Number.isSafeInteger(rule.maxAge) || rule.maxAge < 1 || rule.maxAge > 1000 ||
+      const invalid = !id || ids.has(id) || !validAge(rule.maxAge) ||
         !['days', 'weeks', 'months', 'years'].includes(rule.unit) || typeof rule.name !== 'string' || typeof rule.enabled !== 'boolean' ||
         (rule.blocked !== undefined && typeof rule.blocked !== 'boolean');
       ids.add(id); return invalid;
@@ -7624,6 +7640,18 @@
     if (!started || disposed || pageSuspended || navigationPending || document.hidden || !playbackPage() ||
         !current || unrenderableData === current.dataUrl) { disconnectObservers(); clearMarker(); return; }
     const candidates = [...document.querySelectorAll('[id="movie_player"]')];
+    // A native toolbar clone copies the image and the flag hiding the native
+    // scrubber. Only the tracked image has load/error handlers and cleanup.
+    for (const player of candidates) {
+      for (const copy of player.querySelectorAll(`.ytp-scrubber-container > img.${markerClass}`)) {
+        if (copy === record?.image) continue;
+        const container = copy.parentElement;
+        if (container !== record?.container && container.getAttribute(markerAttribute) === '1') {
+          container.removeAttribute(markerAttribute);
+        }
+        copy.remove();
+      }
+    }
     const players = candidates.filter(player => visible(player) && !player.closest('ytd-miniplayer, ytd-video-preview, ytd-reel-video-renderer'));
     const scrubbers = players.length === 1 ? [...players[0].querySelectorAll('.ytp-scrubber-container')] : [];
     observePlayers(candidates, scrubbers);
@@ -8439,8 +8467,9 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (p.embedHideShare) css.push('#movie_player .ytp-share-button, #movie_player .ytp-share-panel { display:none !important; }');
     if (p.embedHidePauseOverlay) css.push('#movie_player .ytp-pause-overlay, #movie_player .ytp-pause-overlay-container { display:none !important; }');
   }
-  const needsRuntime = p.originalAudio || p.disableAutoplay || p.disableStableVolume ||
-    p.disableNumberKeySeeking || p.snapshotButton || p.transcriptDownload;
+  const exportsEnabled = p.snapshotButton || p.transcriptDownload;
+  const needsDiscovery = p.originalAudio || p.disableAutoplay || p.disableStableVolume || exportsEnabled;
+  const needsRuntime = needsDiscovery || p.disableNumberKeySeeking;
   if (!css.length && !needsRuntime) return () => {};
 
   const style = document.createElement('style');
@@ -8772,7 +8801,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (tooltip) positionTooltip();
   }
   function schedule() {
-    if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile);
+    if (needsDiscovery && !disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile);
   }
   function numberKey(event) {
     if (event.isTrusted && event.key === 'Escape') { hideTooltip(); return; }
@@ -8783,22 +8812,22 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (!player || !(player.contains(target) || player.contains(document.activeElement))) return;
     event.preventDefault(); event.stopImmediatePropagation();
   }
-  const relevant = '#movie_player, .html5-video-player, .ytp-right-controls, .ytp-autonav-toggle-button, ytd-transcript-renderer';
+  const nativeStructure = '#movie_player,.html5-video-player,.ytp-right-controls,.ytp-autonav-toggle-button,video';
   const observer = new MutationObserver(records => {
     // Retry unconfirmed native preferences only on meaningful readiness signals,
     // not class/ARIA animation churn or our own export-button insertion.
-    const nativeStructure = '#movie_player,.html5-video-player,.ytp-right-controls,.ytp-autonav-toggle-button,video';
-    if (records.some(record => record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
+    const structureChanged = records.some(record => record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
       node.nodeType === 1 && (node.matches(nativeStructure) ||
-        node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure))))) nativePreferenceEpoch++;
-    if (records.some(record => record.type === 'attributes'
+        node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure))));
+    if (structureChanged) nativePreferenceEpoch++;
+    // Modern toolbars rebuild nested groups without replacing the controls row.
+    // Transcript contents are read on demand and require no discovery.
+    if (structureChanged || records.some(record => record.type === 'attributes'
       ? record.target.matches?.('.ytp-autonav-toggle-button, #movie_player, .ytp-chrome-bottom, .ytp-chrome-controls, .ytp-right-controls')
-      : record.target.matches?.('.ytp-right-controls') || [...record.addedNodes, ...record.removedNodes].some(node =>
-        node.nodeType === 1 && (node.matches(relevant + ', video') ||
-          (node.matches('ytd-app, ytd-watch-flexy, ytd-player, #player-container') && node.querySelector(relevant)))))) schedule();
+      : exportsEnabled && owner?.contains(record.target) && record.target.closest?.('.ytp-right-controls'))) schedule();
   });
   function startObservation() {
-    if (disposed || observing) return;
+    if (!needsDiscovery || disposed || observing) return;
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-checked', 'class'] }); observing = true;
   }
   function suspend() {
@@ -8836,11 +8865,13 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     listen(document, 'click', manualNativePreference);
     listen(document, 'keydown', manualNativePreference);
   }
-  for (const type of ['loadedmetadata', 'emptied', 'durationchange']) listen(document, type, media);
+  if (needsDiscovery) for (const type of ['loadedmetadata', 'emptied', 'durationchange']) listen(document, type, media);
   listen(window, 'yt-navigate-start', navigateStart); listen(window, 'pagehide', pageHide);
   listen(window, 'yt-navigate-finish', navigateFinish); listen(window, 'pageshow', pageShow);
-  listen(window, 'yt-page-data-updated', () => { nativePreferenceEpoch++; resume(); });
-  listen(window, 'resize', resume);
+  if (needsDiscovery) {
+    listen(window, 'yt-page-data-updated', () => { nativePreferenceEpoch++; resume(); });
+    listen(window, 'resize', resume);
+  }
   listen(document, 'visibilitychange', visibility);
   startObservation(); schedule();
   return () => {
@@ -8869,9 +8900,13 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   const text = el => el?.textContent?.replace(/\s+/g,' ').trim() || '';
   const route = () => window.location.pathname;
   const channelBase = () => /^\/(?:@[\w.%-]+|channel\/UC[\w-]{22}|c\/[^/]+|user\/[^/]+)\/?$/.test(route());
-  const isChannel = () => /^\/(?:@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)(?:\/(?:featured|videos|streams|shorts|playlists|community|posts|about))?\/?$/.test(route());
+  const isChannel = () => /^\/(?:@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)(?:\/|$)/.test(route());
   const routeKind = () => ['/', '/feed/recommended'].includes(route()) ? 'home' : route() === '/feed/subscriptions' ? 'subscriptions' : route() === '/results' ? 'search' : route().startsWith('/shorts/') ? 'shorts' : isChannel() ? 'channel' : 'other';
-  const eligibleFeed = () => ['home','subscriptions','search','channel'].includes(routeKind());
+  const decorateChannel = p.hideThumbnailBadges || p.hideViewsIcon || p.viewsSeparateLine;
+  const eligibleFeed = () => {
+    const kind = routeKind();
+    return ['home','subscriptions','search'].includes(kind) || (kind === 'channel' && decorateChannel);
+  };
   const setRoot = (name, value) => {
     if (!rootOwned.has(name)) rootOwned.set(name, { previous: root.getAttribute(name), value: null });
     const record = rootOwned.get(name); record.value = value;
@@ -8886,7 +8921,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   const style = document.createElement('style'); style.id = 'ytms-discovery-controls-style';
   const rules = [];
   const add = (enabled, selector, css = 'display:none!important') => { if (enabled) rules.push(`${selector}{${css}}`); };
-  add(true, `:root:not([data-yt-master-show-filtered="1"]) [${attr}="1"]`);
+  add(true, `:root:not([data-ytms-discovery-route="channel"]):not([data-yt-master-show-filtered="1"]) [${attr}="1"]`);
   // Temporary card reveal must not override independent sidebar/AI settings.
   add(true, `[${uiAttr}="1"]`);
   add(p.hideAllComments, ':is(ytd-watch-flexy,ytd-watch-grid) :is(ytd-comments,[data-iow-stale-notice="1"])');
@@ -9183,7 +9218,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
           }
         }
         decorateCard(card);
-        const reason = filterReason(card);
+        const reason = kind === 'channel' ? '' : filterReason(card);
         if (reason) { filteredCards.add(card); if (card.getAttribute(attr) !== '1') card.setAttribute(attr,'1'); if (card.getAttribute(reasonAttr) !== reason) card.setAttribute(reasonAttr,reason); }
         else { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
       }
@@ -9223,8 +9258,10 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     } catch (error) { reportError('discoveryControls','reconcile',error); }
   }
   function schedule(full = true) { if (full !== false) { scanAllCards = true; filmResults = new WeakMap(); } if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile); }
-  const filters = ['free','paid','none'].includes(p.filmVisibility) || ['hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideThumbnailBadges','hideViewsIcon','viewsSeparateLine','listChannelHeaders'].some(k=>p[k]);
-  const filmOnly = ['free','paid','none'].includes(p.filmVisibility) && !['hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideThumbnailBadges','hideViewsIcon','viewsSeparateLine','listChannelHeaders'].some(key=>p[key]);
+  const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
+  const otherFilters = ['hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','listChannelHeaders'].some(key=>p[key]) || decorateChannel;
+  const filters = watchFilm || otherFilters;
+  const filmOnly = watchFilm && !otherFilters;
   const filmBadges = 'ytd-badge-supported-renderer,.badge-style-type-ypc,.badge-style-type-ypc-green,.badge-style-type-ypc-transparent,.badge,.badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
   const filmStructure = cardSelector + ',ytd-rich-grid-media,' + filmBadges;
   const searchAiSurfaces = ['yt-ai-search-input-view-model','yt-ai-search-result-section-renderer','yt-ai-search-ghost-card-view-model','ytd-shelf-renderer'].map(selector => 'ytd-search '+selector).join(',');
@@ -9243,7 +9280,6 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   }
   const observer = new MutationObserver(mutations => {
     const targets = new Map(), checkedSurfaces = new Set();
-    const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
     const watchTheme = ['dark','light'].includes(p.interfaceTheme);
     const onSearch = p.hideSearchAI && routeKind() === 'search';
     const feedIsEligible = filters && eligibleFeed();
@@ -9300,14 +9336,15 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       }
       if (scope.isNavigation) changed = true;
       for (const node of m.addedNodes) if (node.nodeType === 1) {
-        if (filters && node.matches(cardSelector)) { const card = canonicalCard(node); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
-        if (filters) for (const child of node.querySelectorAll(cardSelector)) { const card = canonicalCard(child); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
+        if (feedIsEligible && node.matches(cardSelector)) { const card = canonicalCard(node); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
+        if (feedIsEligible) for (const child of node.querySelectorAll(cardSelector)) { const card = canonicalCard(child); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
         if (node.matches('ytd-browse,ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || node.querySelector('ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab')) changed = true;
+        if (p.hideAIChapters && node.querySelector('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) changed = true;
         if (onSearch && (node.matches(searchAiSurfaces) || node.querySelector(searchAiSurfaces))) changed = true;
       }
       // Native virtualisation can remove cards without adding a replacement.
       // Release detached owned markers in the next batch, without a feed scan.
-      for (const node of m.removedNodes) if (filters && node.nodeType === 1 &&
+      for (const node of m.removedNodes) if (feedIsEligible && node.nodeType === 1 &&
         (node.matches(cardSelector) || node.querySelector(cardSelector))) changed = true;
       if (!changed && m.removedNodes.length && [...owned].some(node => !node.isConnected)) changed = true;
       if (watchTheme && [...m.removedNodes].some(node => node.nodeType === 1 &&
@@ -9317,7 +9354,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   });
   function syncObservation() {
     const needed = !disposed && !suspended && (filters && eligibleFeed() || p.logoToSubscriptions || p.restoreSubscriptionsLink || p.homeRedirect && routeKind() === 'home' || p.channelDefaultVideos && channelBase() || p.hideSearchAI && routeKind() === 'search' || p.hideAIChapters || p.hideSidebarSubscriptions || ['dark','light'].includes(p.interfaceTheme));
-    if (needed && !observerActive) { observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:['free','paid','none'].includes(p.filmVisibility),attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideFeedAiContent || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
+    if (needed && !observerActive) { observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:['free','paid','none'].includes(p.filmVisibility),attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
     else if (!needed && observerActive) { observer.disconnect(); observerActive = false; }
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };
@@ -11719,7 +11756,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   function menuMutated(records) {
     let changedTopology=false, relevant=false;
     for(const record of records) {
-      if(ancestors.has(record.target)||record.target.closest?.(popupSelector))relevant=true;
+      // Recycling a native row can update the model and its existing text
+      // node together without inserting children or changing attributes.
+      const target=record.type==='characterData'?record.target.parentElement:record.target;
+      if(ancestors.has(target)||target?.closest?.(popupSelector))relevant=true;
       if([...record.addedNodes,...record.removedNodes].some(node=>node.matches?.(popupSelector)||node.querySelector?.(popupSelector)))changedTopology=true;
     }
     if(changedTopology)refreshRoots();else if(relevant)schedule();
@@ -11741,7 +11781,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         ...(external?{attributeFilter:['hidden','aria-hidden','inert','class','style']}: {})});
     }
     if(next.length!==roots.length||next.some((node,i)=>node!==roots[i])){
-      observer.disconnect();roots=next;for(const node of roots)observer.observe(node,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','aria-hidden','inert','class','style','data-ytms-video-menu']});
+      observer.disconnect();roots=next;for(const node of roots)observer.observe(node,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','aria-hidden','inert','class','style','data-ytms-video-menu']});
     }
     schedule();
   }
@@ -12248,7 +12288,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
       // A full pass supersedes any cancelled or outstanding incremental work.
       record.changedRows.clear();
       record.fullSearch = false;
-      const loaded = rows(record);
+      // With an empty query only copied or previously hidden markers need work.
+      const loaded = query ? rows(record) : [];
       const current = new Set(loaded);
       // Clones carry markers even when their link now identifies a channel
       // or playlist and the node is no longer returned by rows().
@@ -12285,7 +12326,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
       record.status.textContent = noMatches ? `No loaded ${record.route.label} videos match your search.` : '';
       record.status.hidden = statusHidden;
     }
-    record.clear.hidden = !query;
+    if (record.clear.hidden !== !query) record.clear.hidden = !query;
   }
 
   function scheduleSearch(changedRows = null) {
@@ -12325,6 +12366,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     record.ui.remove();
   }
 
+  function hasSearchControls(record) {
+    return record.ui.parentElement === record.host && record.status.parentElement === record.host;
+  }
+
   function observeSearchSurface(record) {
     if (typeof MutationObserver !== 'function') return;
     const columns = activeBrowse()?.querySelector('ytd-two-column-browse-results-renderer');
@@ -12355,9 +12400,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     if (secondary) {
       record.secondaryObserver = new MutationObserver(records => {
         if (!active() || searchRecord !== record || !sameLibraryRoute(record.route)) return;
-        if (records.some(change => change.type === 'attributes')) scheduleReconcile();
+        // YouTube can replace the sidebar children without resizing the host.
+        // A cloned search form has the original value but no event listeners.
+        if (!hasSearchControls(record) || records.some(change => change.type === 'attributes')) scheduleReconcile();
       });
       record.secondaryObserver.observe(secondary, {
+        childList: true,
         attributes: true,
         attributeFilter: ['class', 'hidden', 'inert', 'style'],
       });
@@ -12422,12 +12470,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
       observer: null, columns: null, secondary: null, surfaceObserver: null,
       secondaryObserver: null, secondaryResizeObserver: null,
     };
-    // A cached section can be mounted with markers copied from an older search.
-    for (const row of record.contents.querySelectorAll('[' + searchHiddenAttribute + '="1"]')) {
-      if (row.closest(record.modern ? modernList : legacyList) === record.list && !row.closest(excludedPlaylist)) {
-        row.removeAttribute(searchHiddenAttribute);
-      }
-    }
     ui.addEventListener('submit', event => event.preventDefault());
     input.addEventListener('input', () => scheduleSearch());
     input.addEventListener('keydown', event => {
@@ -12499,7 +12541,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     const root = listRoot();
     const target = root && searchHost(root);
     if (searchRecord && (!target || searchRecord.list !== root.list || searchRecord.contents !== root.contents ||
-        searchRecord.route.key !== route.key || searchRecord.host !== target.host || !searchRecord.ui.isConnected)) {
+        searchRecord.route.key !== route.key || searchRecord.host !== target.host || !hasSearchControls(searchRecord))) {
       if (searchRecord.route.key === route.key) {
         const { input } = searchRecord;
         const focus = target && document.activeElement === input ? {
@@ -12636,11 +12678,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "commentCleaner",
-    "Comment Cleaner v1.36",
+    "Comment Cleaner v1.37",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
       const GM_addStyle = (css) => suite.setStyle("commentCleaner", css);
+
 
       "use strict";
 
@@ -13879,7 +13922,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 node,
               );
               if (applyRoot) {
-                scheduleApply(applyRoot);
+                // A replacement label can arrive without a change to the author's
+                // href. Include its link so the colour and restoration state follow it.
+                const author = CONFIG.colourCommenters && applyRoot.closest(COMMENT_AUTHOR_SELECTOR);
+                scheduleApply(author || applyRoot);
               }
 
               if (containsUploaderSource(node)) {
@@ -14004,11 +14050,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.47",
+    "Feed UI Cleaner v2.48",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
       const GM_addStyle = (css) => suite.setStyle("feedUiCleaner", css);
+
 
       'use strict';
 
@@ -14223,6 +14270,16 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               .some(node => !node.closest(creatorLink) && !node.querySelector(creatorLink) && !isHiddenBadgePart(node) && label(node));
         }
 
+        // The feed and player styles share this route marker. YouTube can reuse
+        // already filtered cards, including their attributes, during navigation.
+        const CHANNEL_PAGE = 'data-ytms-channel-page';
+        function syncChannelPage() {
+          const channel = /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)(?:\/|$)/.test(location.pathname);
+          document.documentElement.toggleAttribute(CHANNEL_PAGE, channel);
+          return channel;
+        }
+        let onChannel = syncChannelPage();
+
         function getFilterProfileName() {
           if (location.pathname === '/' || location.pathname === '/feed/recommended') {
             return 'home';
@@ -14254,8 +14311,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
         function isChannelAgeFeedRoute() {
           return location.pathname === '/' || location.pathname === '/feed/recommended' ||
-            location.pathname === '/feed/subscriptions' || location.pathname === '/results' ||
-            /^\/(?:channel\/UC[A-Za-z0-9_-]{22}|@[^/]+|c\/[^/]+|user\/[^/]+)(?:\/(?:videos|streams|featured))?\/?$/.test(location.pathname);
+            location.pathname === '/feed/subscriptions' || location.pathname === '/results';
         }
 
         const CARD_FILTERS = [
@@ -14263,7 +14319,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             key: 'channelAge',
             reason: 'Channel age',
             selector: `${OUTER_CONTAINER_SELECTORS},${INNER_CONTAINER_SELECTORS}`,
-            matches: (_el, card) => channelAge && isChannelAgeFeedRoute() && channelAge.cardFilterReason(card),
+            matches: (_el, card) => channelAge.cardFilterReason(card),
           },
           {
             key: 'mixes',
@@ -14327,7 +14383,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (selector.includes('guide-section') || selector.includes('guide-collapsible') || selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections !== false;
             return CONFIG.hideGuideFooter !== false;
           });
-          return enabled.length ? buildHideCss(enabled) : '';
+          return enabled.length ? buildHideCss(enabled.map(selector =>
+            selector.startsWith('ytd-browse ') ? `:root:not([${CHANNEL_PAGE}]) ${selector}` : selector)) : '';
         }
 
         function buildFeedGridCss() {
@@ -14389,7 +14446,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             display: none !important;
           }
 
-          :root:not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
+          :root:not([${CHANNEL_PAGE}]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
             display: none !important;
           }
 
@@ -14636,8 +14693,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const profile = getFilterProfile();
 
           CARD_FILTERS.forEach((filter) => {
-            if (!filter.permanent && profile[filter.key] === false) return;
-            if (filter.key === 'channelAge' && !channelAge?.hasEnabledRules()) return;
+            if (!filter.permanent && (onChannel || profile[filter.key] === false)) return;
+            if (filter.key === 'channelAge' && (!isChannelAgeFeedRoute() || !channelAge?.hasEnabledRules())) return;
             const ageCheckedContainers = filter.key === 'channelAge' ? new Set() : null;
 
             collectMatchingElements(root, filter.selector).forEach((el) => {
@@ -14751,7 +14808,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         function updateFilterToggle() {
           filterToggleUpdateFrame = 0;
           const existing = document.getElementById(FILTER_TOGGLE_ID);
-          if (!CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
+          if (onChannel || !CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
             existing?.remove();
             setFilteredItemsRevealed(false);
             return;
@@ -15057,6 +15114,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const routeKey = () => location.pathname + (location.search || '');
         let currentRoute = routeKey();
         function reconcileRoute(event) {
+          onChannel = syncChannelPage();
           reconcileConfirmations(document);
           const nextRoute = routeKey();
           if (currentRoute !== nextRoute || event?.type === 'pageshow') {
@@ -15107,13 +15165,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
-      const GM_addStyle = (css) => suite.setStyle("miniplayerButtonRestorer", css);
+
 
       "use strict";
 
         const BTN_ID = "tmk-miniplayer-button";
         const TOOLTIP_ID = "tmk-miniplayer-tooltip";
-        const STYLE_ID = "tmk-miniplayer-style";
         const CONFIG = {
           enabled: true,
           iconPx: 36,
@@ -15883,11 +15940,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "pageCoherence",
-    "Page Coherence Guard v1.17",
+    "Page Coherence Guard v1.18",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
-      const GM_addStyle = (css) => suite.setStyle("pageCoherence", css);
+
 
       "use strict";
 
@@ -16016,8 +16073,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
         };
 
-        const getPlayerData = (player = getActivePlayer()) => readPlayerData(player);
-
         const isRenderedWatchFlexy = (flexy) => isRenderedElement(flexy);
 
         const getActiveWatchFlexy = (player = getActivePlayer()) => {
@@ -16086,7 +16141,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const link = item?.querySelector('a[href*="/watch?"], a[href^="/live/"]');
           return {
             videoId: getVideoIdFromUrl(link?.href || link?.getAttribute("href")),
-            title: item?.querySelector("#video-title")?.textContent?.trim() || "",
+            title: INCLUDE_DETAILED_DIAGNOSTICS ? item?.querySelector("#video-title")?.textContent?.trim() || "" : "",
           };
         };
 
@@ -16220,7 +16275,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
         const buildSnapshot = () => {
           const player = getActivePlayer();
-          const playerData = getPlayerData(player);
+          const playerData = readPlayerData(player);
           const queue = getQueueState();
           const urlVideoId = getVideoIdFromUrl(location.href);
           const playerVideoId = playerData.video_id || "";
@@ -16264,14 +16319,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
 
           return {
-            url: location.href,
+            ...(INCLUDE_DETAILED_DIAGNOSTICS && {
+              url: location.href,
+              playerTitle: playerData.title || "",
+              documentTitle: document.title,
+              metadataTitle: document.querySelector(METADATA_TITLE_SELECTOR)?.textContent?.trim() || "",
+              queueTitle: queue.title,
+            }),
             urlVideoId,
             playerVideoId,
-            playerTitle: playerData.title || "",
-            documentTitle: document.title,
-            metadataTitle:
-              document.querySelector(METADATA_TITLE_SELECTOR)?.textContent?.trim() ||
-              "",
             flexyVideoId,
             flexyDataVideoId: flexyIdentity.dataVideoId,
             flexyAttributeVideoId: flexyIdentity.attributeVideoId,
@@ -16279,7 +16335,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             nativeLoading: activeFlexy?.loading === true,
             watchControllerVideoId,
             queueVideoId: queue.videoId,
-            queueTitle: queue.title,
             identityStatus: identity.status,
             identityReasons: identity.reasons,
             identityComparisons: identity.comparisons,
@@ -16306,8 +16361,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return { identityStatus, nativeLoading, confirmedMismatch, confirmedCoherent,
             commentsPresent, commentsHiddenAsStale, confirmedStaleComments, mismatchChecks, loadingRecoveryStatus };
         };
-        const diagnosticEvents = () => navigationEvents.map(entry => INCLUDE_DETAILED_DIAGNOSTICS
-          ? { ...entry } : { type: entry.type, identityStatus: entry.identityStatus });
+        const diagnosticEvents = () => navigationEvents.map(entry => ({ ...entry }));
         const publishState = (snapshot = buildSnapshot()) => {
           const root = document.documentElement;
           if (!root) return snapshot;
@@ -16540,13 +16594,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const snapshot = buildSnapshot();
           navigationEvents.push({
             type,
-            timestamp: Date.now(),
-            urlVideoId: snapshot.urlVideoId,
-            playerVideoId: snapshot.playerVideoId,
-            flexyVideoId: snapshot.flexyVideoId,
-            queueVideoId: snapshot.queueVideoId,
             identityStatus: snapshot.identityStatus,
-            identityReasons: snapshot.identityReasons,
+            ...(INCLUDE_DETAILED_DIAGNOSTICS && {
+              timestamp: Date.now(),
+              urlVideoId: snapshot.urlVideoId,
+              playerVideoId: snapshot.playerVideoId,
+              flexyVideoId: snapshot.flexyVideoId,
+              queueVideoId: snapshot.queueVideoId,
+              identityReasons: snapshot.identityReasons,
+            }),
           });
           if (navigationEvents.length > CONFIG.eventHistoryLimit) {
             navigationEvents.splice(0, navigationEvents.length - CONFIG.eventHistoryLimit);
@@ -16656,17 +16712,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         );
 
         const flexyIdentityObserver = new MutationObserver((mutations) => {
-          if (!isWatchPath()) return;
-
-          const activeFlexy = getActiveWatchFlexy();
-          if (
-            !mutations.some(
-              (mutation) =>
-                mutation.type === "attributes" && mutation.target === activeFlexy,
-            )
-          ) {
-            return;
-          }
+          if (pageSuspended || !isWatchPath()) return;
+          // Feed cards also change video-id. Avoid layout and player reads for
+          // unrelated mutations, and resolve the current watch host at most once.
+          let activeFlexy;
+          if (!mutations.some(({ type, target }) => {
+            if (type !== "attributes" || target.localName !== "ytd-watch-flexy") return false;
+            if (activeFlexy === undefined) activeFlexy = getActiveWatchFlexy();
+            return target === activeFlexy;
+          })) return;
 
           alignNavigationGenerationToCurrentUrl();
           runCoherenceCheck();
@@ -16687,11 +16741,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.153",
+    "Player Preferences Lite v1.154",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
-      const GM_addStyle = (css) => suite.setStyle("playerPreferencesLite", css);
+
 
       "use strict";
 
@@ -16771,7 +16825,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         };
         Object.assign(CONFIG, suite.settings.overrides("playerPreferencesLite", CONFIG));
 
-        const STYLE_ID = "ytppl-style";
         const VIDEO_MIRROR_BUTTON_ID = "ytppl-video-mirror-button";
         const VIDEO_MIRROR_TOOLTIP_ID = "ytppl-video-mirror-tooltip";
         const VIDEO_MIRROR_ATTRIBUTE = "data-ytppl-video-mirrored";
@@ -19013,6 +19066,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
 
           return `
+              :root:not([data-ytms-channel-page]) :is(
               grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2),
               ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
               ytd-rich-section-renderer:has(ytd-reel-shelf-renderer),
@@ -19028,7 +19082,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               ytm-shorts-lockup-view-model:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
               ytm-shorts-lockup-view-model-v2:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
               ytd-reel-shelf-renderer,
-              ytd-reel-item-renderer,
+              ytd-reel-item-renderer),
               ytd-guide-entry-renderer:has(a[title="Shorts"]),
               ytd-mini-guide-entry-renderer:has(a[title="Shorts"]) {
                 display: none !important;
@@ -19041,7 +19095,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             `
               ${CARD_HIDE_ATTRIBUTE_SELECTORS.map(
                 (selector) =>
-                  `:root:not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}`,
+                  `:root:not([data-ytms-channel-page]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}`,
               ).join(",\n        ")} {
                 display: none !important;
               }
@@ -19050,8 +19104,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
           if (CONFIG.hideBrandVideoShelf) {
             rules.push(`
-              ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
-              ytd-brand-video-shelf-renderer {
+              :root:not([data-ytms-channel-page]) :is(ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
+              ytd-brand-video-shelf-renderer) {
                 display: none !important;
               }
             `);
@@ -21476,7 +21530,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (rootIntersectsSurface(root, SHORTS_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
             rewriteShortsLinks(root);
           }
-          if (rootIntersectsSurface(root, FEED_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
+          if (document.documentElement?.hasAttribute?.("data-ytms-channel-page")) {
+            // Release stale marks once on entry. New channel cards need no scans.
+            if (fullPageApply) {
+              for (const card of document.querySelectorAll(CARD_HIDE_ATTRIBUTE_SELECTORS.join(","))) {
+                for (const key of Object.keys(CARD_HIDE_ATTRIBUTES)) setCardHidden(card, key, false);
+              }
+            }
+          } else if (rootIntersectsSurface(root, FEED_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
             const feedApplyRoot = getFeedApplyRoot(root);
             hideUpcomingStreams(feedApplyRoot);
             hideLiveVideos(feedApplyRoot);
@@ -22600,11 +22661,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "scrollMiniplayer",
-    "Scroll Miniplayer v5.47",
+    "Scroll Miniplayer v5.48",
     "document-idle",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
-      const GM_addStyle = (css) => suite.setStyle("scrollMiniplayer", css);
+
 
       "use strict";
 
@@ -22629,7 +22690,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         };
         Object.assign(CONFIG, suite.settings.overrides("scrollMiniplayer", CONFIG));
 
-        const STYLE_ID = "ytsmp-style";
         const ACTIVE_CLASS = "ytsmp-scroll-miniplayer-active";
         const EXITING_CLASS = "ytsmp-scroll-miniplayer-exiting";
         const CLOSE_BUTTON_ID = "ytsmp-close-button";
@@ -24113,9 +24173,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               let matchedVideoPriority = -1;
 
               currentVideoIds.some((videoId, priority) => {
-                matchedItem = items.find(
-                  (item) => getQueueItemVideoId(item) === videoId,
-                ) || null;
+                // Repeated videos share an ID. Prefer the selected occurrence only
+                // when it agrees with the current video, since selection can lag.
+                matchedItem = selectedItem && getQueueItemVideoId(selectedItem) === videoId
+                  ? selectedItem
+                  : items.find((item) => getQueueItemVideoId(item) === videoId) || null;
                 if (!matchedItem) return false;
                 matchedVideoPriority = priority;
                 return true;
@@ -24825,7 +24887,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     "document-start",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
-      const GM_addStyle = (css) => suite.setStyle("watchLayoutCleaner", css);
+
 
       "use strict";
 
@@ -24838,7 +24900,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         };
         Object.assign(CONFIG, suite.settings.overrides("watchLayoutCleaner", CONFIG));
 
-        const STYLE_ID = "tm-youtube-watch-layout-cleaner";
         const PLAYLIST_PANEL_SELECTORS = [
           "ytd-playlist-panel-renderer",
           "yt-playlist-panel-renderer",
@@ -28710,7 +28771,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     "document-start",
     () => {
       const MutationObserver = suite.SharedMutationObserver;
-      const GM_addStyle = (css) => suite.setStyle("suiteSettings", css);
+
 
       "use strict";
         // This canonical module uses the master's validated preference service and embedded assets.

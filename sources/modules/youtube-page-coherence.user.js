@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Page Coherence Guard
 // @namespace    Citizen.youtube.page-coherence
-// @version      1.17
+// @version      1.18
 // @description  Detects incomplete YouTube queue navigation, publishes identity diagnostics, and rechecks restored foreground pages without hiding native page content.
 // @author       Citizen
 // @license      GNU GPLv3
@@ -141,8 +141,6 @@
     );
   };
 
-  const getPlayerData = (player = getActivePlayer()) => readPlayerData(player);
-
   const isRenderedWatchFlexy = (flexy) => isRenderedElement(flexy);
 
   const getActiveWatchFlexy = (player = getActivePlayer()) => {
@@ -211,7 +209,7 @@
     const link = item?.querySelector('a[href*="/watch?"], a[href^="/live/"]');
     return {
       videoId: getVideoIdFromUrl(link?.href || link?.getAttribute("href")),
-      title: item?.querySelector("#video-title")?.textContent?.trim() || "",
+      title: INCLUDE_DETAILED_DIAGNOSTICS ? item?.querySelector("#video-title")?.textContent?.trim() || "" : "",
     };
   };
 
@@ -345,7 +343,7 @@
 
   const buildSnapshot = () => {
     const player = getActivePlayer();
-    const playerData = getPlayerData(player);
+    const playerData = readPlayerData(player);
     const queue = getQueueState();
     const urlVideoId = getVideoIdFromUrl(location.href);
     const playerVideoId = playerData.video_id || "";
@@ -389,14 +387,15 @@
     );
 
     return {
-      url: location.href,
+      ...(INCLUDE_DETAILED_DIAGNOSTICS && {
+        url: location.href,
+        playerTitle: playerData.title || "",
+        documentTitle: document.title,
+        metadataTitle: document.querySelector(METADATA_TITLE_SELECTOR)?.textContent?.trim() || "",
+        queueTitle: queue.title,
+      }),
       urlVideoId,
       playerVideoId,
-      playerTitle: playerData.title || "",
-      documentTitle: document.title,
-      metadataTitle:
-        document.querySelector(METADATA_TITLE_SELECTOR)?.textContent?.trim() ||
-        "",
       flexyVideoId,
       flexyDataVideoId: flexyIdentity.dataVideoId,
       flexyAttributeVideoId: flexyIdentity.attributeVideoId,
@@ -404,7 +403,6 @@
       nativeLoading: activeFlexy?.loading === true,
       watchControllerVideoId,
       queueVideoId: queue.videoId,
-      queueTitle: queue.title,
       identityStatus: identity.status,
       identityReasons: identity.reasons,
       identityComparisons: identity.comparisons,
@@ -431,8 +429,7 @@
     return { identityStatus, nativeLoading, confirmedMismatch, confirmedCoherent,
       commentsPresent, commentsHiddenAsStale, confirmedStaleComments, mismatchChecks, loadingRecoveryStatus };
   };
-  const diagnosticEvents = () => navigationEvents.map(entry => INCLUDE_DETAILED_DIAGNOSTICS
-    ? { ...entry } : { type: entry.type, identityStatus: entry.identityStatus });
+  const diagnosticEvents = () => navigationEvents.map(entry => ({ ...entry }));
   const publishState = (snapshot = buildSnapshot()) => {
     const root = document.documentElement;
     if (!root) return snapshot;
@@ -665,13 +662,15 @@
     const snapshot = buildSnapshot();
     navigationEvents.push({
       type,
-      timestamp: Date.now(),
-      urlVideoId: snapshot.urlVideoId,
-      playerVideoId: snapshot.playerVideoId,
-      flexyVideoId: snapshot.flexyVideoId,
-      queueVideoId: snapshot.queueVideoId,
       identityStatus: snapshot.identityStatus,
-      identityReasons: snapshot.identityReasons,
+      ...(INCLUDE_DETAILED_DIAGNOSTICS && {
+        timestamp: Date.now(),
+        urlVideoId: snapshot.urlVideoId,
+        playerVideoId: snapshot.playerVideoId,
+        flexyVideoId: snapshot.flexyVideoId,
+        queueVideoId: snapshot.queueVideoId,
+        identityReasons: snapshot.identityReasons,
+      }),
     });
     if (navigationEvents.length > CONFIG.eventHistoryLimit) {
       navigationEvents.splice(0, navigationEvents.length - CONFIG.eventHistoryLimit);
@@ -781,17 +780,15 @@
   );
 
   const flexyIdentityObserver = new MutationObserver((mutations) => {
-    if (!isWatchPath()) return;
-
-    const activeFlexy = getActiveWatchFlexy();
-    if (
-      !mutations.some(
-        (mutation) =>
-          mutation.type === "attributes" && mutation.target === activeFlexy,
-      )
-    ) {
-      return;
-    }
+    if (pageSuspended || !isWatchPath()) return;
+    // Feed cards also change video-id. Avoid layout and player reads for
+    // unrelated mutations, and resolve the current watch host at most once.
+    let activeFlexy;
+    if (!mutations.some(({ type, target }) => {
+      if (type !== "attributes" || target.localName !== "ytd-watch-flexy") return false;
+      if (activeFlexy === undefined) activeFlexy = getActiveWatchFlexy();
+      return target === activeFlexy;
+    })) return;
 
     alignNavigationGenerationToCurrentUrl();
     runCoherenceCheck();

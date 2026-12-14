@@ -914,3 +914,19 @@ test('a copied hidden New badge is reclassified before filtering', async t => {
   assert.equal(await page.locator('#live .yt-badge-shape__text').isVisible(),true);
   assert.equal(await page.locator('#template .yt-badge-shape__text').isVisible(),false);
 });
+
+test('AI chapter filtering follows a wrapped panel and releases a reused target', async t => {
+  const page = await open(t, {hideAIChapters:true}, '/watch?v=aaaaaaaaaaa');
+  await settle(page);
+  await page.evaluate(() => {
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = '<ytd-engagement-panel-section-list-renderer id="chapters" target-id="engagement-panel-macro-markers-description-chapters"><h2 id="header">AI-generated chapters</h2></ytd-engagement-panel-section-list-renderer>';
+    document.body.append(wrapper);
+  });
+  await settle(page);
+  const panel = page.locator('#chapters');
+  assert.equal(await panel.isVisible(), false);
+  await panel.evaluate(el => el.setAttribute('target-id','unrelated'));
+  await settle(page);
+  assert.equal(await panel.isVisible(), true);
+});

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Scroll Miniplayer
 // @namespace    Citizen.youtube.scroll-miniplayer
-// @version      5.47
+// @version      5.48
 // @description  Floats the active YouTube player with compact queue context, YouTube-style controls, and synchronised corner selection across open windows.
 // @author       Citizen
 // @updateURL    none
@@ -1525,9 +1525,11 @@
         let matchedVideoPriority = -1;
 
         currentVideoIds.some((videoId, priority) => {
-          matchedItem = items.find(
-            (item) => getQueueItemVideoId(item) === videoId,
-          ) || null;
+          // Repeated videos share an ID. Prefer the selected occurrence only
+          // when it agrees with the current video, since selection can lag.
+          matchedItem = selectedItem && getQueueItemVideoId(selectedItem) === videoId
+            ? selectedItem
+            : items.find((item) => getQueueItemVideoId(item) === videoId) || null;
           if (!matchedItem) return false;
           matchedVideoPriority = priority;
           return true;

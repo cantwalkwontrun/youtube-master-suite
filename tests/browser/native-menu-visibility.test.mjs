@@ -50,6 +50,23 @@ test('disposal and suspension remove only owned visibility markers',async t=>{
  await page.evaluate(()=>f.dispose());assert.equal(await page.locator('[data-action="Download"]').isVisible(),true);assert.deepEqual(await page.evaluate(()=>f.calls),[]);
 });
 test('unsupported native row bindings stay untouched',async t=>{const page=await open(t,{invalid:true,hype:false});assert.equal(await page.locator('[data-ytms-native-menu-hidden]').count(),0);});
+for (const sheet of [false, true]) test(`native visibility follows a text-only row rebind (${sheet ? 'sheet' : 'legacy'})`, async t => {
+ const page = await open(t, { sheet, hype: false });
+ const row = page.locator('[data-action="Hype"]');
+ assert.equal(await row.isVisible(), false);
+ await page.evaluate(async sheet => {
+  const items = sheet ? f.popup.componentProps.data().content.listViewModel.listItems : f.popup.data.items;
+  const rows = f.popup.querySelectorAll('[data-action]');
+  [items[1], items[3]] = [items[3], items[1]];
+  for (const index of [1, 3]) {
+   if (!sheet) rows[index].data = items[index].menuServiceItemRenderer;
+   rows[index].querySelector('button').firstChild.data = index === 1 ? 'Report' : 'Hype';
+  }
+  await new Promise(requestAnimationFrame);
+ }, sheet);
+ assert.equal(await row.isVisible(), true, 'The recycled Report row should be visible');
+ assert.equal(await page.locator('[data-action="Report"]').isVisible(), false, 'The new Hype row should be hidden');
+});
 test('a recycled row cannot retain another action visibility marker',async t=>{
  const page=await open(t,{hype:false});
  await page.evaluate(()=>{

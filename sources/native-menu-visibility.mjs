@@ -112,7 +112,10 @@ export function installNativeMenuVisibility({ document, window, preferences = {}
   function menuMutated(records) {
     let changedTopology=false, relevant=false;
     for(const record of records) {
-      if(ancestors.has(record.target)||record.target.closest?.(popupSelector))relevant=true;
+      // Recycling a native row can update the model and its existing text
+      // node together without inserting children or changing attributes.
+      const target=record.type==='characterData'?record.target.parentElement:record.target;
+      if(ancestors.has(target)||target?.closest?.(popupSelector))relevant=true;
       if([...record.addedNodes,...record.removedNodes].some(node=>node.matches?.(popupSelector)||node.querySelector?.(popupSelector)))changedTopology=true;
     }
     if(changedTopology)refreshRoots();else if(relevant)schedule();
@@ -134,7 +137,7 @@ export function installNativeMenuVisibility({ document, window, preferences = {}
         ...(external?{attributeFilter:['hidden','aria-hidden','inert','class','style']}: {})});
     }
     if(next.length!==roots.length||next.some((node,i)=>node!==roots[i])){
-      observer.disconnect();roots=next;for(const node of roots)observer.observe(node,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','aria-hidden','inert','class','style','data-ytms-video-menu']});
+      observer.disconnect();roots=next;for(const node of roots)observer.observe(node,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','aria-hidden','inert','class','style','data-ytms-video-menu']});
     }
     schedule();
   }

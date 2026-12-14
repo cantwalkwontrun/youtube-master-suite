@@ -340,7 +340,17 @@ for (const route of ["/feed/history", "/feed/library", "/feed/playlists", "/play
   });
 }
 
-for (const route of ["/feed/subscriptions", "/results?search_query=news", `/channel/${ID}/videos`, "/@fixture/streams"]) {
+for (const route of [`/channel/${ID}/videos`, "/@fixture/streams"]) {
+  test(`channel age rules leave creator pages intact on ${route}`, async t => {
+    const page = await open(t, { route });
+    await page.evaluate(() => window.ageFixture.add("visible"));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.locator("#visible").isVisible(), true);
+    assert.equal(await page.locator("#yt-master-filter-toggle").count(), 0);
+  });
+}
+
+for (const route of ["/feed/subscriptions", "/results?search_query=news"]) {
   test(`channel age rules apply on ${route}`, async t => {
     const page = await open(t, { route });
     await page.evaluate(() => window.ageFixture.add("filtered"));
