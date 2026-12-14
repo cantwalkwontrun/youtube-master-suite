@@ -436,6 +436,37 @@ test('integrated Feed manager does not save unrelated draft changes and menu ord
   assert.equal(await page.getByLabel('Menu for Report', { exact: true }).inputValue(), 'root');
 });
 
+test('an invalid upload age stays editable when trying to hide all uploads', async t => {
+  const page = await openFixture(t);
+  await addRule(page);
+  const age = field(page, 'Maximum age'), hide = field(page, 'Hide this channel — all uploads');
+  await age.fill('1001');
+  await hide.click();
+  assert.equal(await hide.isChecked(), false);
+  assert.equal(await age.isEnabled(), true);
+  assert.equal(await age.evaluate(node => node === document.activeElement), true);
+  assert.match(await page.locator('#ytms-age-status').textContent(), /whole-number age/);
+  await age.fill('2');
+  await hide.check();
+  await page.locator('#ytms-age-save').click();
+  assert.equal(await page.evaluate(() => ageService.getRules()[0].blocked), true);
+});
+
+test('removing a channel focuses a surviving action and stale controls cannot remove another rule', async t => {
+  const page = await openFixture(t);
+  await addRule(page, FIRST, '1', 'weeks', 'First');
+  await addRule(page, SECOND, '2', 'weeks', 'Second');
+  const remove = page.getByRole('button', { name: 'Remove filter for Second' });
+  const stale = await remove.elementHandle();
+  await remove.press('Enter');
+  await stale.evaluate(node => node.click());
+  assert.deepEqual(await page.locator('.ytms-age-rule h3').allTextContents(), ['First']);
+  assert.equal(await page.getByRole('button', { name: 'Edit filter for First' }).evaluate(node => node === document.activeElement), true);
+  await page.getByRole('button', { name: 'Remove filter for First' }).press('Enter');
+  assert.equal(await page.locator('#ytms-age-add').evaluate(node => node === document.activeElement), true);
+  assert.equal(await page.evaluate(() => ageService.getRules().length), 0);
+});
+
 test('Hide this channel keeps the age selection but disables it and persists only after explicit Save', async t => {
   const page = await openFixture(t);
   await addRule(page, FIRST, '3', 'months');

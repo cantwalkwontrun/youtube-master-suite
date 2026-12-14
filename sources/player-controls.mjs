@@ -7,7 +7,7 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
   if (p.hideNextButton) css.push('#movie_player .ytp-next-button { display: none !important; }');
   if (p.hidePlayerWatermark) css.push('#movie_player .ytp-watermark { display: none !important; }');
   if (p.hideJumpAhead) css.push('#movie_player .ytp-skip-forward-button, #movie_player .ytp-skip-ahead-button { display: none !important; }');
-  if (p.hidePlayerAnnotations) css.push('#movie_player .annotation, #movie_player .ytp-cards-teaser { display: none !important; }');
+  if (p.hidePlayerAnnotations) css.push('#movie_player .annotation { display: none !important; }');
   if (p.classicProgressColour) css.push('#movie_player .ytp-play-progress, #movie_player .ytp-scrubber-container:not([data-ytms-playhead-marker="1"]) > .ytp-scrubber-button { background:#f00 !important; }');
   if (p.playerBackground === 'black' || p.playerBackground === 'transparent') {
     css.push(`#movie_player.html5-video-player { background-color: ${p.playerBackground === 'black' ? '#000' : 'transparent'} !important; }`);
@@ -32,8 +32,9 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     if (p.embedHideShare) css.push('#movie_player .ytp-share-button, #movie_player .ytp-share-panel { display:none !important; }');
     if (p.embedHidePauseOverlay) css.push('#movie_player .ytp-pause-overlay, #movie_player .ytp-pause-overlay-container { display:none !important; }');
   }
-  const needsRuntime = p.originalAudio || p.disableAutoplay || p.disableStableVolume ||
-    p.disableNumberKeySeeking || p.snapshotButton || p.transcriptDownload;
+  const exportsEnabled = p.snapshotButton || p.transcriptDownload;
+  const needsDiscovery = p.originalAudio || p.disableAutoplay || p.disableStableVolume || exportsEnabled;
+  const needsRuntime = needsDiscovery || p.disableNumberKeySeeking;
   if (!css.length && !needsRuntime) return () => {};
 
   const style = document.createElement('style');
@@ -90,7 +91,12 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
       if (!record.id && id) record.id = id;
       return record;
     }
-    if (!record || !record.id || record.id !== id || record.video !== video) {
+    if (id && record?.id === id && record.video !== video) {
+      // A player can replace its media element mid-video. Preserve the user's
+      // choices and retry budget only when the video identity is confirmed.
+      Object.assign(record, { video, route, source, generation: manualIdentityGeneration });
+    }
+    if (!record || !record.id || record.id !== id) {
       record = { id, video, done: new Set(), counts: new Map(), epochs: new Map(), reported: new Set(), route, source, generation: manualIdentityGeneration }; attempts.set(player, record);
     }
     return record;
@@ -147,13 +153,17 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
       const selected = player.getAudioTrack(), selectedId = selected?.getLanguageInfo?.()?.getId?.();
       return selected === originals[0] || typeof originalId === 'string' && originalId.length > 0 && selectedId === originalId;
     });
-    if (p.disableAutoplay) attempt(player, 'autoplay', () => {
+    if (p.disableAutoplay) {
       const toggle = player.querySelector('.ytp-autonav-toggle-button[aria-checked]');
       const checked = toggle?.getAttribute('aria-checked');
-      if (!['true', 'false'].includes(checked) || typeof player.setAutonav !== 'function') return false;
-      if (checked === 'true') player.setAutonav(false, true);
-      return toggle.getAttribute('aria-checked') === 'false';
-    });
+      // The native button can appear before its state. Don't spend a retry
+      // until aria-checked is readable, or advance other preference budgets.
+      if (['true', 'false'].includes(checked)) attempt(player, 'autoplay', () => {
+        if (typeof player.setAutonav !== 'function') return false;
+        if (checked === 'true') player.setAutonav(false, true);
+        return toggle.getAttribute('aria-checked') === 'false';
+      });
+    }
     if (p.disableStableVolume) attempt(player, 'stable volume', () => {
       if (typeof player.getDrcUserPreference !== 'function' || typeof player.setDrcUserPreference !== 'function') return false;
       const current = player.getDrcUserPreference();
@@ -241,11 +251,18 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     const button = document.getElementById('ytms-snapshot-button');
     if (button && buttons.has(button)) { button.disabled = false; button.removeAttribute('aria-busy'); }
   }
+  function snapshotVideo(player) {
+    if (!player) return null;
+    const main = player.querySelectorAll('video.html5-main-video');
+    const candidates = [...(main.length ? main : player.querySelectorAll('video'))]
+      .filter(video => video.closest('#movie_player') === player && visible(video));
+    return candidates.length === 1 ? candidates[0] : null;
+  }
   function snapshot(event) {
     if (!event.isTrusted) return;
     event.preventDefault(); event.stopPropagation();
     if (snapshotPending) return;
-    const player = selectedPlayer(), video = player?.querySelector('video.html5-main-video, video');
+    const player = selectedPlayer(), video = snapshotVideo(player);
     if (player !== owner || !video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
       message('A video frame is not available yet.'); return;
     }
@@ -263,7 +280,7 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
       canvas.toBlob(blob => {
         releaseSnapshot();
         if (disposed || suspended || generation !== captureGeneration || player !== owner || !player.isConnected ||
-            video !== player.querySelector('video.html5-main-video, video') || (capturedId && capturedId !== identity(player))) return;
+            player !== selectedPlayer() || video !== snapshotVideo(player) || (capturedId && capturedId !== identity(player))) return;
         if (!blob) { message('The browser could not export this frame.'); return; }
         if (download(blob, `youtube-frame.${jpeg ? 'jpg' : 'png'}`)) message('Snapshot saved.');
       }, type, quality);
@@ -295,6 +312,11 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     // over hidden retained controls when YouTube restamps the player.
     const controls = rows.find(visible) || (rows.length === 1 ? rows[0] : null);
     if (!controls) return;
+    // Copied toolbars include the IDs but none of the event listeners. Only
+    // remove copies bearing our own marker, leaving unrelated controls alone.
+    for (const copy of player.querySelectorAll(`button#${id}[data-ytms-export]`)) {
+      if (!buttons.has(copy)) copy.remove();
+    }
     let button = document.getElementById(id);
     const competing = [...player.querySelectorAll(competingSelector)].some(candidate => visible(candidate) ||
       (player.classList.contains('ytp-autohide') && controls.contains(candidate) &&
@@ -309,6 +331,7 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     if (button && !buttons.has(button)) return;
     if (!button) {
       button = document.createElement('button'); button.id = id; button.type = 'button'; button.className = 'ytp-button';
+      button.setAttribute('data-ytms-export', '');
       button.setAttribute('aria-label', label);
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('viewBox', '0 0 36 36'); svg.setAttribute('width', '36'); svg.setAttribute('height', '36'); svg.setAttribute('aria-hidden', 'true');
@@ -343,7 +366,7 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     if (tooltip) positionTooltip();
   }
   function schedule() {
-    if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile);
+    if (needsDiscovery && !disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile);
   }
   function numberKey(event) {
     if (event.isTrusted && event.key === 'Escape') { hideTooltip(); return; }
@@ -354,22 +377,22 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     if (!player || !(player.contains(target) || player.contains(document.activeElement))) return;
     event.preventDefault(); event.stopImmediatePropagation();
   }
-  const relevant = '#movie_player, .html5-video-player, .ytp-right-controls, .ytp-autonav-toggle-button, ytd-transcript-renderer';
+  const nativeStructure = '#movie_player,.html5-video-player,.ytp-right-controls,.ytp-autonav-toggle-button,video';
   const observer = new MutationObserver(records => {
     // Retry unconfirmed native preferences only on meaningful readiness signals,
     // not class/ARIA animation churn or our own export-button insertion.
-    const nativeStructure = '#movie_player,.html5-video-player,.ytp-right-controls,.ytp-autonav-toggle-button,video';
-    if (records.some(record => record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
+    const structureChanged = records.some(record => record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
       node.nodeType === 1 && (node.matches(nativeStructure) ||
-        node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure))))) nativePreferenceEpoch++;
-    if (records.some(record => record.type === 'attributes'
+        node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure))));
+    if (structureChanged) nativePreferenceEpoch++;
+    // Modern toolbars rebuild nested groups without replacing the controls row.
+    // Transcript contents are read on demand and require no discovery.
+    if (structureChanged || records.some(record => record.type === 'attributes'
       ? record.target.matches?.('.ytp-autonav-toggle-button, #movie_player, .ytp-chrome-bottom, .ytp-chrome-controls, .ytp-right-controls')
-      : record.target.matches?.('.ytp-right-controls') || [...record.addedNodes, ...record.removedNodes].some(node =>
-        node.nodeType === 1 && (node.matches(relevant + ', video') ||
-          (node.matches('ytd-app, ytd-watch-flexy, ytd-player, #player-container') && node.querySelector(relevant)))))) schedule();
+      : exportsEnabled && owner?.contains(record.target) && record.target.closest?.('.ytp-right-controls'))) schedule();
   });
   function startObservation() {
-    if (disposed || observing) return;
+    if (!needsDiscovery || disposed || observing) return;
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-checked', 'class'] }); observing = true;
   }
   function suspend() {
@@ -407,11 +430,13 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     listen(document, 'click', manualNativePreference);
     listen(document, 'keydown', manualNativePreference);
   }
-  for (const type of ['loadedmetadata', 'emptied', 'durationchange']) listen(document, type, media);
+  if (needsDiscovery) for (const type of ['loadedmetadata', 'emptied', 'durationchange']) listen(document, type, media);
   listen(window, 'yt-navigate-start', navigateStart); listen(window, 'pagehide', pageHide);
   listen(window, 'yt-navigate-finish', navigateFinish); listen(window, 'pageshow', pageShow);
-  listen(window, 'yt-page-data-updated', () => { nativePreferenceEpoch++; resume(); });
-  listen(window, 'resize', resume);
+  if (needsDiscovery) {
+    listen(window, 'yt-page-data-updated', () => { nativePreferenceEpoch++; resume(); });
+    listen(window, 'resize', resume);
+  }
   listen(document, 'visibilitychange', visibility);
   startObservation(); schedule();
   return () => {

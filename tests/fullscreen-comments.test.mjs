@@ -55,7 +55,7 @@ class Element {
   }
 }
 
-function createHarness() {
+function createHarness(options = {}) {
   const root = new Element("html");
   const app = new Element("ytd-app", root, ["ytd-app[fullscreen]"]);
   app.clientHeight = 1440;
@@ -79,7 +79,7 @@ function createHarness() {
     addEventListener: register(documentListeners),
   };
   const context = vm.createContext({
-    CONFIG: { enableFullscreenComments: true },
+    CONFIG: { enableFullscreenComments: true, enablePlayerWheelVolume: true, ...options },
     FULLSCREEN_COMMENTS_ATTRIBUTE: ATTRIBUTE,
     Node: { ELEMENT_NODE: 1 },
     document,
@@ -300,3 +300,12 @@ test("fullscreen comments fail closed if fullscreen or route state changes befor
   assert.equal(h.wheel().stopped, false);
   assert.equal(h.app.scrollTop, 0);
 });
+
+for (const enableFullscreenComments of [false, true]) for (const enablePlayerWheelVolume of [false, true]) {
+  test('register only enabled wheel handlers ' + [enableFullscreenComments, enablePlayerWheelVolume], () => {
+    const h = createHarness({ enableFullscreenComments, enablePlayerWheelVolume });
+    const handlers = (h.documentListeners.get('wheel') || []).map(listener => listener.handler);
+    assert.equal(handlers.includes(h.context.handleFullscreenCommentsWheel), enableFullscreenComments);
+    assert.equal(handlers.includes(h.context.handleWheelVolume), enablePlayerWheelVolume);
+  });
+}

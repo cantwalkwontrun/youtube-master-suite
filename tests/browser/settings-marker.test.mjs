@@ -74,6 +74,32 @@ test('page-script clicks cannot save a prepared marker or remove a saved marker'
   assert.equal((await stored(page)).marker,null);
 });
 
+test('marker save and removal can retry confirmation without repeating the marker write', async t => {
+  const page = await open(t);
+  await choose(page);
+  for (const action of ['save', 'remove']) {
+    await page.evaluate(key => {
+      fixtureGMStorage.startAudit(key);
+      fixtureGMStorage.failWrites('yt-master-suite.marker-write.v1');
+    }, markerKey);
+    const button = page.locator('#ytms-marker-' + action);
+    await button.click();
+    await page.waitForFunction(() => /unconfirmed/.test(document.getElementById('ytms-marker-status').textContent));
+    assert.equal(await button.isEnabled(), true);
+    await page.evaluate(() => fixtureGMStorage.failWrites('yt-master-suite.marker-write.v1', false));
+    await button.click();
+    await page.waitForFunction(() => /saved|restored/i.test(document.getElementById('ytms-marker-status').textContent));
+    const result = await page.evaluate(key => ({
+      writes: fixtureGMStorage.finishAudit().writes,
+      record: fixtureGMStorage.getItem(key),
+      receipt: JSON.parse(GM_getValue('yt-master-suite.marker-write.v1', 'null')),
+    }), markerKey);
+    assert.equal(result.writes, 1);
+    assert.equal(result.receipt.value, result.record);
+    assert.equal(result.record === null, action === 'remove');
+  }
+});
+
 test('choosing an image prepares a thumbnail without saving or dirtying preferences, and Save image applies without reload',async t=>{
   const page=await open(t),before=await stored(page);
   assert.equal(await page.locator('#ytms-marker-preview').isVisible(),false);

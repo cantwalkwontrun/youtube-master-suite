@@ -116,6 +116,15 @@ test('actions can be reordered, moved and hidden while keyboard focus and siblin
   assert.doesNotMatch(await preview.textContent(), /Share/);
 });
 
+test('keyboard focus stays in the editor after moving a submenu to the edge and deleting it', async t => {
+  const page = await open(t, { menuItemOrder: ['share', 'channelTools'] });
+  await page.getByRole('button', { name: 'Move Channel tools up' }).press('Enter');
+  assert.equal(await page.getByRole('button', { name: 'Move Channel tools down' }).evaluate(node => node === document.activeElement), true);
+  await page.getByRole('button', { name: 'Edit Channel tools submenu' }).press('Enter');
+  await page.getByRole('button', { name: 'Delete submenu' }).press('Enter');
+  assert.equal(await page.getByLabel('Editing menu', { exact: true }).evaluate(node => node === document.activeElement), true);
+});
+
 test('preview excludes default hidden actions and recursively empty groups while retaining editable items', async t => {
   const value = createMenuLayout().fromPreferences({});
   value.nodes.push({ id: 'submenu-empty', name: 'Empty parent', parent: 'root' });

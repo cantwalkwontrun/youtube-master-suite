@@ -232,6 +232,11 @@ export function installMiniplayerControls({ document, window, preferences = {}, 
     visibilityPaths.clear();
     const playControls = new Map();
     for (const player of players) {
+      // A cloned toolbar copies the fallback buttons but not their handlers.
+      // Keep tracked controls so the placement pass can reuse them below.
+      for (const button of player.querySelectorAll('.ytp-miniplayer-controls button[data-ytms-mini-nav-button]')) {
+        if (!records.has(button)) button.remove();
+      }
       const plays = [...player.querySelectorAll('.ytp-miniplayer-controls .ytp-play-button')];
       playControls.set(player, plays);
       // Retained players and arbitrary native wrappers can change visibility

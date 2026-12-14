@@ -98,6 +98,10 @@ for (const bundled of [false, true]) for (const hiddenBy of ['opacity', 'scale',
   test(`Mirror selects the current watch player instead of a ${hiddenBy}-hidden retained owner (${bundled ? 'Suite' : 'source'})`, async t => {
     const page = await open(t);
     await page.addScriptTag({ content: bundled ? SUITE : SOURCE });
+    if (bundled) await waitForSuiteHealth(page, 8, { timeoutMs: 7000 });
+    // Keep both surfaces in the viewport so a trusted click cannot trigger
+    // the separate scroll-miniplayer transition during the ownership test.
+    await page.setViewportSize({ width: 1280, height: 1600 });
     await page.locator('#ytppl-video-mirror-button').waitFor();
     await page.evaluate(hiddenBy => {
       const old = document.querySelector('ytd-watch-flexy');
@@ -159,8 +163,10 @@ test('complete Suite batches Mirror tooltip registrations without changing nativ
   assert.equal(batched.replacements, 20, 'Each tooltip needs one registration transaction and one disconnect');
   assert.ok(batched.refreshes >= batched.replacements, 'Every replacement must be accounted for by a refresh');
   assert.ok(reference.refreshes > batched.refreshes);
-  assert.ok(reference.replacements > batched.replacements);
-  assert.ok(reference.nativeObserves > batched.nativeObserves);
+  // Ancestors already covered by other modules can reuse the native observer
+  // even for the sequential reference. Only logical refreshes must decrease.
+  assert.ok(reference.replacements >= batched.replacements);
+  assert.ok(reference.nativeObserves >= batched.nativeObserves && batched.nativeObserves > 0);
   assert.equal(batched.batches, reference.batches, 'Do not discard or invent native mutation batches');
   assert.equal(batched.records, reference.records, 'Do not discard or invent native mutation records');
   for (const result of results) assert.equal(result.activeObservers, result.initialObservers, 'Repeated tooltip hovers must not retain logical observers');
@@ -219,4 +225,25 @@ test('standalone Mirror keeps every ancestor observed and disconnects after hidd
   assert.equal(await page.evaluate(() => mirrorOwnerAudit.active.size), 1);
   await page.locator('video').hover();
   assert.equal(await page.evaluate(() => mirrorOwnerAudit.active.size), 0);
+});
+
+test('copied toolbar retains one working Mirror and Suite settings shortcut', async t => {
+  const page = await open(t);
+  await page.addScriptTag({content:SUITE});
+  const mirror = page.locator('#ytppl-video-mirror-button');
+  const settings = page.locator('#ytms-player-settings-button');
+  await mirror.waitFor();
+  await settings.waitFor();
+  await page.evaluate(()=>{
+    const row=document.querySelector('#movie_player .ytp-right-controls');
+    const old=document.createElement('div'); old.hidden=true;
+    const copy=row.cloneNode(true);
+    row.replaceWith(old,copy); old.append(row);
+  });
+  await page.waitForFunction(()=>['ytppl-video-mirror-button','ytms-player-settings-button'].every(id=>
+    document.querySelectorAll('#'+id).length===1 && document.getElementById(id).getClientRects().length));
+  await mirror.click();
+  assert.equal(await page.locator('video.html5-main-video').getAttribute('data-ytppl-video-mirrored'),'1');
+  await settings.click();
+  await page.locator('#ytms-settings-search').waitFor();
 });

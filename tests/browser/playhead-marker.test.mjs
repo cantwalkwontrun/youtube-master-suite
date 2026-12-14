@@ -43,6 +43,18 @@ async function open(t,{saved=true}={}) {
 async function applied(page){await page.locator('[data-ytms-playhead-marker="1"] > .ytms-playhead-marker').waitFor();}
 async function settle(page){await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));}
 
+test('a cloned scrubber has one marker and restores the native button when removed', async t => {
+  const page = await open(t);
+  await page.evaluate(() => originalContainer.replaceWith(originalContainer.cloneNode(true)));
+  await settle(page);
+  assert.equal(await page.locator('.ytms-playhead-marker').count(), 1);
+  await applied(page);
+  assert.equal(await page.evaluate(() => marker.remove().ok), true);
+  await settle(page);
+  assert.equal(await page.locator('.ytms-playhead-marker, [data-ytms-playhead-marker]').count(), 0);
+  assert.equal(await page.locator('.ytp-scrubber-button').evaluate(node => getComputedStyle(node).opacity), '1');
+});
+
 test('late native video insertion and removal reconcile an existing scrubber', async t => {
   const page = await open(t, { saved: false });
   await page.evaluate(() => {

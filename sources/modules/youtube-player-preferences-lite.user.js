@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    Citizen.youtube.player-preferences-lite
-// @version      1.143
+// @version      1.154
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
 // @author       Citizen
 // @updateURL    none
@@ -134,6 +134,8 @@
   const SHORTS_CONVERTED_ATTRIBUTE = "data-ytppl-shorts-converted";
   const SHORTS_CONVERTED_LINK_SELECTOR =
     `a[${SHORTS_CONVERTED_ATTRIBUTE}]`;
+  const SHORTS_NAVIGATION_KEY = "ytppl-shorts-navigation";
+  const SHORTS_NAVIGATION_WINDOW_MS = 60_000;
   const TOPBAR_LOGO_RENDERER_SELECTOR =
     "ytd-masthead ytd-topbar-logo-renderer";
   const FEED_CARD_CONTAINER_SELECTOR = [
@@ -471,6 +473,8 @@
   let cleanVideoUrlCopyMenu = null;
   let cleanVideoUrlCopyTimer = 0;
   let volumeOverlayHideTimer = 0;
+  const needsTileFocusGuard = CONFIG.hideEndScreenRecommendationGrid &&
+    !window.CSS?.supports?.("interactivity: inert");
   let videoMirrorFrame = 0;
   let videoMirrorVideoId = "";
   let videoMirrorEnabled = false;
@@ -568,13 +572,15 @@
       return "";
     }
 
-    const match = url.pathname.match(/^\/shorts\/([^/?#]+)/);
+    if (url.origin !== location.origin) return "";
+    const match = url.pathname.match(/^\/shorts\/([^/]+)\/?$/);
     if (!match) {
       return "";
     }
 
     try {
-      return decodeURIComponent(match[1]);
+      const id = decodeURIComponent(match[1]);
+      return /^[\w-]{11}$/.test(id) ? id : "";
     } catch {
       return "";
     }
@@ -663,17 +669,107 @@
     );
   }
 
+  let handledShortsId = "";
+  let shortsWatchConfirmation = 0;
+
+  function getRecentShortsNavigation(storage, now) {
+    const previous = JSON.parse(storage.getItem(SHORTS_NAVIGATION_KEY));
+    return Number.isFinite(previous?.at) &&
+      now >= previous.at && now - previous.at < SHORTS_NAVIGATION_WINDOW_MS
+      ? previous : null;
+  }
+
+  function getShortsWatchId() {
+    return getWatchIdFromUrl(location.href) ||
+      location.pathname.match(/^\/watch\/([\w-]{11})\/?$/)?.[1] || "";
+  }
+
+  function trackScriptedReturnToShorts(event) {
+    if (event.userInitiated) return;
+    const shortId = getShortsIdFromUrl(event.destination.url);
+    if (!shortId || shortId !== getShortsWatchId()) return;
+    clearTimeout(shortsWatchConfirmation);
+    try {
+      const storage = window.sessionStorage;
+      const previous = getRecentShortsNavigation(storage, Date.now());
+      if (previous?.id !== shortId || !previous.watchEntry) return;
+      delete previous.watchEntry;
+      storage.setItem(SHORTS_NAVIGATION_KEY, JSON.stringify(previous));
+    } catch {
+      // The stored attempt still limits same-entry redirects.
+    }
+  }
+
+  function confirmShortsWatchResult() {
+    clearTimeout(shortsWatchConfirmation);
+    shortsWatchConfirmation = 0;
+    const watchEntry = window.navigation?.currentEntry?.key;
+    const watchId = getShortsWatchId();
+    if (!watchEntry || !watchId) return;
+    try {
+      const storage = window.sessionStorage;
+      const previous = getRecentShortsNavigation(storage, Date.now());
+      if (previous?.id !== watchId || previous.watchEntry === watchEntry) return;
+      // Some browsers omit pagehide when a pasted link reaches YouTube through
+      // its bare domain. Confirm the watch result while the player is here.
+      const check = remaining => {
+        try {
+          if (watchId !== getShortsWatchId() || watchEntry !== window.navigation.currentEntry?.key) return;
+          const current = getRecentShortsNavigation(storage, Date.now());
+          if (current?.id !== watchId || current.at !== previous.at ||
+              current.watchEntry === watchEntry) return;
+          const player = document.getElementById("movie_player");
+          if (player?.closest("ytd-watch-flexy:not([hidden])") &&
+              !player.closest("ytd-miniplayer, ytd-reel-video-renderer") &&
+              player.getVideoData?.()?.video_id === watchId) {
+            storage.setItem(SHORTS_NAVIGATION_KEY, JSON.stringify({ ...current, watchEntry }));
+          } else if (remaining > 0) {
+            shortsWatchConfirmation = window.setTimeout(() => check(remaining - 1), 250);
+          }
+        } catch {
+          // Keep the existing redirect bound when the player or storage is unavailable.
+        }
+      };
+      check(12);
+    } catch {
+      // Keep the existing redirect bound when the player or storage is unavailable.
+    }
+  }
+
   function convertCurrentShortsPage() {
+    clearTimeout(shortsWatchConfirmation);
     if (!CONFIG.convertShortsToWatch || !isShortsPath()) {
+      handledShortsId = "";
+      if (CONFIG.convertShortsToWatch) confirmShortsWatchResult();
       return;
     }
 
     const shortId = getShortsIdFromUrl(location.href);
-    if (!shortId) {
-      return;
-    }
+    if (!shortId || shortId === handledShortsId) return;
+    handledShortsId = shortId;
 
-    location.replace(getWatchUrlForShort(shortId));
+    try {
+      // A watch request can be sent back to Shorts. Remember the attempts
+      // across document loads in this tab so neither watch route can loop.
+      const storage = window.sessionStorage;
+      const now = Date.now();
+      const previous = getRecentShortsNavigation(storage, now);
+      const entry = window.navigation?.currentEntry?.key;
+      const freshVisit = entry && previous?.watchEntry && entry !== previous.watchEntry;
+      // A redirect to a different Short in the same history entry has not
+      // started another visit. Stop before opening a new pair of watch routes.
+      if (previous && previous.id !== shortId && entry &&
+          (previous.entry === entry || previous.watchEntry === entry)) return;
+      const returning = Boolean(previous?.id === shortId && !freshVisit);
+      if (returning && previous.alternate) return;
+
+      const target = returning ? new URL(`/watch/${shortId}`, location.origin).href : getWatchUrlForShort(shortId);
+      const attempt = JSON.stringify({ id: shortId, at: now, alternate: returning, entry });
+      storage.setItem(SHORTS_NAVIGATION_KEY, attempt);
+      if (storage.getItem(SHORTS_NAVIGATION_KEY) === attempt) location.replace(target);
+    } catch {
+      // Without a recorded attempt, automatic navigation could restart the loop.
+    }
   }
 
   function rewriteShortsLinks(root = document) {
@@ -2236,6 +2332,7 @@
     }
 
     return `
+        :root:not([data-ytms-channel-page]) :is(
         grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2),
         ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
         ytd-rich-section-renderer:has(ytd-reel-shelf-renderer),
@@ -2251,8 +2348,7 @@
         ytm-shorts-lockup-view-model:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
         ytm-shorts-lockup-view-model-v2:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
         ytd-reel-shelf-renderer,
-        ytd-reel-item-renderer,
-        ytd-shorts,
+        ytd-reel-item-renderer),
         ytd-guide-entry-renderer:has(a[title="Shorts"]),
         ytd-mini-guide-entry-renderer:has(a[title="Shorts"]) {
           display: none !important;
@@ -2265,7 +2361,7 @@
       `
         ${CARD_HIDE_ATTRIBUTE_SELECTORS.map(
           (selector) =>
-            `:root:not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}`,
+            `:root:not([data-ytms-channel-page]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}`,
         ).join(",\n        ")} {
           display: none !important;
         }
@@ -2274,8 +2370,8 @@
 
     if (CONFIG.hideBrandVideoShelf) {
       rules.push(`
-        ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
-        ytd-brand-video-shelf-renderer {
+        :root:not([data-ytms-channel-page]) :is(ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
+        ytd-brand-video-shelf-renderer) {
           display: none !important;
         }
       `);
@@ -2690,29 +2786,39 @@
     // Keep end-screen geometry native because YouTube uses it while preparing
     // the autoplay handoff. Hide only the individual recommendation tiles;
     // never hide their fullscreen grid container or remove tiles from layout.
+    // Opacity and pointer-events alone leave invisible links in the tab order.
     return `
-        .html5-video-player .ytp-videowall-still,
-        .html5-video-player .ytp-modern-videowall-still {
+        ${recommendationTiles()} {
+          interactivity: inert;
           opacity: 0 !important;
           pointer-events: none !important;
-        }
-
-        .html5-video-player .ytp-ce-element,
-        .html5-video-player .ytp-ce-covering-overlay,
-        .html5-video-player .ytp-ce-expanding-overlay,
-        .html5-video-player .ytp-ce-hide-button-container {
-          opacity: 0 !important;
-          pointer-events: none !important;
-        }
-
-        .html5-video-player .ytp-playlist-menu .ytp-ce-element,
-        .html5-video-player .ytp-playlist-menu .ytp-ce-covering-overlay,
-        .html5-video-player .ytp-playlist-menu .ytp-ce-expanding-overlay,
-        .html5-video-player .ytp-playlist-menu .ytp-ce-hide-button-container {
-          opacity: 1 !important;
-          pointer-events: auto !important;
         }
       `;
+  }
+
+  function recommendationTiles() {
+    return ".html5-video-player :is(.ytp-videowall-still, .ytp-modern-videowall-still, " +
+      ".ytp-ce-element, .ytp-ce-covering-overlay, .ytp-ce-expanding-overlay, " +
+      ".ytp-ce-hide-button-container):not(.ytp-playlist-menu *)";
+  }
+
+  // Firefox lacks CSS interactivity. Reconcile on page updates and just
+  // before keyboard traversal, including after late tile or class changes.
+  // Avoid a document observer for high-frequency player updates.
+  function syncRecommendationFocus() {
+    const selector = recommendationTiles();
+    const marker = "data-ytppl-inert-tile";
+    for (const tile of document.querySelectorAll(selector + ", [" + marker + "]")) {
+      if (tile.matches(selector)) {
+        if (!tile.inert) {
+          tile.setAttribute(marker, "");
+          tile.inert = true;
+        }
+      } else {
+        tile.inert = false;
+        tile.removeAttribute(marker);
+      }
+    }
   }
 
   function buildAutoplayUpNextCss() {
@@ -2881,22 +2987,14 @@
   }
 
   function isRenderedWatchFlexy(flexy) {
-    if (
-      !flexy?.isConnected ||
-      flexy.hidden ||
-      flexy.getAttribute("aria-hidden") === "true"
-    ) {
-      return false;
-    }
-
+    if (!flexy?.isConnected) return false;
     try {
-      const style = getComputedStyle(flexy);
-      if (
-        style.display === "none" ||
-        style.visibility === "hidden" ||
-        style.visibility === "collapse"
-      ) {
-        return false;
+      for (let node = flexy; node; node = node.parentElement) {
+        if (node.hidden || node.hasAttribute("inert") ||
+            node.getAttribute("aria-hidden") === "true") return false;
+        const style = getComputedStyle(node);
+        if (style.display === "none" || style.visibility === "hidden" ||
+            style.visibility === "collapse" || Number(style.opacity) === 0) return false;
       }
     } catch {
       return false;
@@ -2935,15 +3033,10 @@
   }
 
   function isAvailableVideoMirrorOwner(element) {
-    if (!isRenderedWatchFlexy(element) || element.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    if (!isRenderedWatchFlexy(element)) return false;
     // Floating can leave a zero-height owner; a zero-width transformed retained
     // owner is still ineligible even though it has a client rect.
     if (!(element.getBoundingClientRect().width > 0)) return false;
-    for (let current = element; current; current = current.parentElement) {
-      const style = getComputedStyle(current);
-      if (style.display === "none" || style.visibility === "hidden" ||
-          style.visibility === "collapse" || Number(style.opacity) === 0) return false;
-    }
     return true;
   }
 
@@ -3360,6 +3453,10 @@
       videoMirrorButton?.remove();
       videoMirrorButton = null;
       return;
+    }
+    // Native toolbar clones copy IDs and markup but not click handlers.
+    if (!videoMirrorButton || !controls.contains(videoMirrorButton)) {
+      for (const copy of controls.querySelectorAll('#' + VIDEO_MIRROR_BUTTON_ID)) copy.remove();
     }
     videoMirrorButton ||= createVideoMirrorButton();
     placeVideoMirrorButton(controls);
@@ -4701,11 +4798,19 @@
     }
     if (fullPageApply) {
       clearLegacyHiddenWatchActionButtons(root);
+      if (needsTileFocusGuard) syncRecommendationFocus();
     }
     if (rootIntersectsSurface(root, SHORTS_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
       rewriteShortsLinks(root);
     }
-    if (rootIntersectsSurface(root, FEED_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
+    if (document.documentElement?.hasAttribute?.("data-ytms-channel-page")) {
+      // Release stale marks once on entry. New channel cards need no scans.
+      if (fullPageApply) {
+        for (const card of document.querySelectorAll(CARD_HIDE_ATTRIBUTE_SELECTORS.join(","))) {
+          for (const key of Object.keys(CARD_HIDE_ATTRIBUTES)) setCardHidden(card, key, false);
+        }
+      }
+    } else if (rootIntersectsSurface(root, FEED_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
       const feedApplyRoot = getFeedApplyRoot(root);
       hideUpcomingStreams(feedApplyRoot);
       hideLiveVideos(feedApplyRoot);
@@ -5094,6 +5199,9 @@
   // corners, timestamp and chapter labels keep their original geometry. Never
   // resize the sprite sheet, replace media, or interfere with seeking events.
   function installTimelinePreviewSizing() {
+    // Sizing disconnects during its own writes on every preview frame. Keep
+    // that short-lived observation independent of the page-wide registry.
+    const MutationObserver = window.MutationObserver;
     const mode = CONFIG.timelinePreviewSize;
     if (!['auto', 'small', 'medium', 'large'].includes(mode)) return;
     const trackSelector = '.ytp-progress-bar-container, .ytp-progress-bar';
@@ -5675,6 +5783,7 @@
     const routedTargets = new Set();
 
     for (const mutation of mutations) {
+      if (typeof suite !== 'undefined' && suite.isUnrelatedFeedDecorationMutation?.(mutation)) continue;
       videoMirrorChanged ||= mutationAffectsVideoMirror(mutation);
       liveChatChanged ||= mutationAffectsLiveChat(mutation);
       if (
@@ -5705,6 +5814,11 @@
 
   configureDynamicMutationObserver();
 
+  if (needsTileFocusGuard) {
+    document.addEventListener("keydown", event => {
+      if (event.key === "Tab") syncRecommendationFocus();
+    }, true);
+  }
   if (CONFIG.disableTitleHashtagLinks) {
     document.addEventListener("click", handleTitleHashtagActivation, true);
     document.addEventListener("auxclick", handleTitleHashtagActivation, true);
@@ -5726,11 +5840,11 @@
   document.addEventListener("click", handleCleanVideoUrlSelection, true);
   document.addEventListener("keydown", handleCleanVideoUrlSelection, true);
   document.addEventListener("copy", handleCleanVideoUrlCopy, true);
-  document.addEventListener("wheel", handleFullscreenCommentsWheel, {
+  if (CONFIG.enableFullscreenComments) document.addEventListener("wheel", handleFullscreenCommentsWheel, {
     capture: true,
     passive: false,
   });
-  document.addEventListener("wheel", handleWheelVolume, {
+  if (CONFIG.enablePlayerWheelVolume) document.addEventListener("wheel", handleWheelVolume, {
     capture: true,
     passive: false,
   });
@@ -5749,10 +5863,18 @@
   window.addEventListener("resize", refreshVideoMirrorTooltip, true);
   window.addEventListener("yt-navigate-start", handleNavigateStart, true);
   window.addEventListener("yt-navigate-finish", handleNavigateFinish, true);
+  if (CONFIG.convertShortsToWatch && window.navigation) {
+    window.navigation.addEventListener("navigate", trackScriptedReturnToShorts);
+    window.addEventListener("pagehide", () => clearTimeout(shortsWatchConfirmation), true);
+    document.addEventListener("loadedmetadata", event => {
+      if (event.target?.localName === "video" && event.target.closest("#movie_player")) confirmShortsWatchResult();
+    }, true);
+  }
   window.addEventListener(
     "yt-page-data-updated",
     () => {
       if (dynamicNavigationPending || videoMirrorPageSuspended) return;
+      if (CONFIG.convertShortsToWatch && window.navigation) confirmShortsWatchResult();
       scheduleVideoMirrorSync();
       scheduleLiveChatSync();
       schedulePreferredQualityAttempts();

@@ -116,6 +116,36 @@ async function openQueue(t, count = 1) {
   return page;
 }
 
+test("app overlays leave existing comments alone and replacing the uploader still rechecks them", async t => {
+  const page = await open(t, 80);
+  await install(page, { queueProbe: true });
+  await page.waitForFunction(() => fixture.traversals === 2);
+  await page.evaluate(() => { fixture.reset(); });
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate(() => document.body.append(document.createElement("aside")));
+    await settle(page);
+    await page.evaluate(() => document.querySelector("aside").remove());
+    await settle(page);
+  }
+  await page.evaluate(() => {
+    fixture.statusText = document.body.appendChild(document.createTextNode("Loading"));
+  });
+  await settle(page);
+  await page.evaluate(() => { fixture.statusText.data = "Ready"; });
+  await settle(page);
+  await page.evaluate(() => { fixture.statusText.remove(); });
+  await settle(page);
+  assert.equal(await page.evaluate(() => fixture.traversals), 0);
+  await page.evaluate(() => {
+    const owner = document.querySelector("ytd-watch-metadata #owner");
+    const link = document.createElement("a");
+    link.href = "/@new-owner";
+    link.textContent = "New owner";
+    owner.replaceChildren(link);
+  });
+  await page.waitForFunction(() => fixture.traversals > 0);
+});
+
 async function styling(page, expression = "document.querySelector('ytd-comments')") {
   return page.evaluate(expression => {
     const root = (0, eval)(expression);
@@ -135,8 +165,9 @@ async function styling(page, expression = "document.querySelector('ytd-comments'
   }, expression);
 }
 
-test("confirmed stale comments show a stable notice and recover on fresh provenance", { timeout: 15000 }, async t => {
+for (const hideAllComments of [false,true]) test("confirmed stale comments respect Hide all comments " + hideAllComments, { timeout: 15000 }, async t => {
   const page = await open(t);
+  await page.evaluate(hideAllComments => { window.suite = { settings: { initial: { hideAllComments } } }; }, hideAllComments);
   await page.evaluate(() => {
     const flexy = document.querySelector("ytd-watch-flexy");
     flexy.style.display = "block";
@@ -161,6 +192,11 @@ test("confirmed stale comments show a stable notice and recover on fresh provena
     window.dispatchEvent(new Event("yt-navigate-finish"));
   });
   const notice = page.locator('[data-iow-stale-notice="1"]');
+  if (hideAllComments) {
+    await page.waitForTimeout(480);
+    assert.equal(await notice.count(), 0);
+    return;
+  }
   await notice.waitFor({ state: "visible" });
   assert.equal(await page.locator("ytd-comments").evaluate(node => getComputedStyle(node).visibility), "hidden");
   assert.match(await notice.innerText(), /restarts video/i);
@@ -258,6 +294,23 @@ test("recycled author links release owned styling when they become ordinary vide
     node.style.color, node.style.opacity, node.style.getPropertyPriority("opacity"), node.style.fontWeight,
     node.querySelector("span").style.color, node.querySelector("span").style.fontWeight,
   ]), ["", "0.7", "important", "500", "purple", ""]);
+});
+
+test('a replacement author label picks up the current colour without rescanning neighbouring comments', async t => {
+  const page = await open(t, 100);
+  await install(page);
+  await page.waitForFunction(() => fixture.traversals === 2);
+  await page.evaluate(() => {
+    fixture.reset();
+    document.querySelector('ytd-comments a').innerHTML = '<span style="color:purple">New label</span>';
+  });
+  await settle(page);
+  const label = page.locator('ytd-comments a span').first();
+  assert.equal(await label.evaluate(node => node.style.color), 'rgb(255, 159, 28)');
+  assert.deepEqual(await page.evaluate(() => [fixture.traversals, fixture.visited]), [1, 1]);
+  await label.evaluate(node => node.closest('a').after(node));
+  await settle(page);
+  assert.equal(await page.locator('ytd-comments a + span').first().evaluate(node => node.style.color), 'purple');
 });
 
 test('moving an author label out of its coloured link restores its native style', async t => {

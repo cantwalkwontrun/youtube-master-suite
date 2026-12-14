@@ -59,7 +59,10 @@ for(const suite of [false,true])for(const interruption of ['yt-navigate-start','
   await page.evaluate(({id,interruption})=>{
     const q=methodFixture,drop=q.owner.handleDrop;
     Object.defineProperty(q.owner,'handleDrop',{get(){
-      if(q.items.children[1]?.data.videoId===id&&!q.lookupCancelled){q.lookupCancelled=true;dispatchEvent(new Event(interruption));}
+      if(q.popup.style.display==='none' && q.items.lastElementChild?.data.videoId===id && !q.lookupCancelled){
+        q.lookupCancelled=true;
+        dispatchEvent(new Event(interruption));
+      }
       return drop;
     }});
   },{id:C,interruption});
@@ -99,4 +102,31 @@ for(const suite of [false,true])test(`a disposed legacy popup cannot cancel anot
   assert.deepEqual(await page.evaluate(()=>methodFixture.moves),[D]);
   assert.deepEqual(await page.evaluate(()=>methodFixture.ids),[A,D,B,C]);
   assert.deepEqual(await page.evaluate(()=>methodFixture.adds),[D]);
+});
+
+for (const change of ['list','permission','advert','panel','order','pagehide','yt-navigate-start'])
+test('a synchronous ' + change + ' change during row insertion cancels a provisional drop', async t => {
+  const page=await open(t,true);
+  await page.evaluate(change => {
+    const q=methodFixture, insert=q.items.insertBefore;
+    q.items.insertBefore=function(row, before) {
+      const result=insert.call(this,row,before);
+      if(q.changed) return result;
+      q.changed=true;
+      if(change==='list') q.owner.data.playlistId='TLPQanother';
+      else if(change==='permission') q.owner.canReorder=false;
+      else if(change==='advert') document.querySelector('#movie_player').classList.add('ad-showing');
+      else if(change==='panel') {
+        const panel=q.items.parentElement, copy=panel.cloneNode(true);
+        copy.polymerController={data:structuredClone(q.owner.data)};
+        panel.after(copy);
+      } else if(change==='order') q.items.prepend(q.items.lastElementChild);
+      else dispatchEvent(new Event(change));
+      return result;
+    };
+  },change);
+  await choose(page,C);
+  await page.waitForFunction(()=>methodFixture.changed);
+  assert.deepEqual(await page.evaluate(()=>methodFixture.moves),[]);
+  assert.deepEqual(await page.evaluate(()=>methodFixture.ids),[A,B,C]);
 });

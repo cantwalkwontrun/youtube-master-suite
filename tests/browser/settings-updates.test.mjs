@@ -112,6 +112,20 @@ test('Credits opening and source typing never contact the update source or dirty
   assert.equal(await page.locator('#fixture-main-save').isEnabled(), true, 'the fixture can observe ordinary main-setting input');
 });
 
+test('only an explicit reset removes a damaged saved URL without contacting it', async t => {
+  const initialSource = JSON.stringify({ version: 1, url: new URL('https://example.test/' + '丁'.repeat(230) + '/release-manifest.json').href });
+  const { page, network } = await pageFor(t, { initialSource });
+  const reset = page.locator('#ytms-updates-reset-source');
+  assert.equal(await reset.isVisible(), true);
+  await reset.evaluate(element => element.click());
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), SOURCE_KEY), initialSource);
+  await reset.click();
+  await reset.waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), SOURCE_KEY), null);
+  assert.equal(await page.locator('#ytms-updates-source').inputValue(), SOURCE_URL);
+  assert.equal(network.requests.length, 0);
+});
+
 test('the prefilled latest release checks without typing and clearing a custom source restores it', async t => {
   const { page, network } = await pageFor(t, { initialSource: JSON.stringify({ version: 1, url: 'https://other.example.invalid/release-manifest.json' }) });
   assert.equal(await page.locator('#ytms-updates-source').inputValue(), 'https://other.example.invalid/release-manifest.json');

@@ -9,7 +9,50 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
   let opening = null, opened = null;
   let failed = new WeakMap();
   let frame = 0, generation = 0, disposed = false, navigating = false, pageHidden = false, style = null, waitingForDefinition = false;
-  const topology = new MutationObserver(schedule), content = new MutationObserver(schedule), visibility = new MutationObserver(schedule);
+  const visibilityState = new Map();
+  const sizedPlayers = new Set();
+  const sizes = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(entries => {
+    if (entries.some(({ target }) => sizedPlayers.has(target) && visible(target) !== visibilityState.get(target))) schedule();
+  }) : null;
+  let visibilityFrame = 0;
+  const content = new MutationObserver(changes => {
+    if (changes.some(change => {
+      const row = change.target.closest?.(rows);
+      if (!row) {
+        if (change.type !== 'childList') return change.target.matches(panels) ||
+          Boolean(change.target.querySelector(rows));
+        return [...change.addedNodes, ...change.removedNodes].some(node =>
+          node.nodeType === 1 && (node.matches(rows) || node.querySelector(rows)));
+      }
+      if (change.target === row && change.type !== 'childList') return true;
+      if (change.type !== 'childList') return change.target.matches('ytd-menu-renderer') ||
+        Boolean(change.target.querySelector('ytd-menu-renderer'));
+      return [...change.addedNodes, ...change.removedNodes].some(node =>
+        node.nodeType === 1 && (node.matches(rows + ',ytd-menu-renderer') ||
+          node.querySelector(rows + ',ytd-menu-renderer')));
+    })) schedule();
+  });
+  const topology = new MutationObserver(changes => {
+    const surfaces = panels + ',#movie_player,#ytsmp-player-placeholder,ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-miniplayer,#player,#player-container,#secondary,#secondary-inner,#panels,.ytdMiniplayerComponentContent';
+    if (!changes.some(change => change.type !== 'childList' ||
+        [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 &&
+          (node.matches(surfaces) || node.querySelector(surfaces))))) return;
+    schedule();
+  });
+  // Style and hover churn need only check the rendered controls. Guard each
+  // activation with a fresh, complete proof even when visibility is unchanged.
+  const visibility = new MutationObserver(changes => {
+    if (changes.some(change => !['class', 'style'].includes(change.attributeName))) return schedule();
+    if (visibilityFrame || frame || navigating || disposed || pageHidden) return;
+    visibilityFrame = window.requestAnimationFrame(() => {
+      visibilityFrame = 0;
+      for (const [node, before] of visibilityState) {
+        if (!node.isConnected || visible(node) !== before) {
+          schedule(); break;
+        }
+      }
+    });
+  });
   const controller = node => node?.polymerController || node?.getPolymerController?.() || node;
   const validId = value => typeof value === 'string' && /^[\w-]{11}$/.test(value);
   function modelsOf(node) {
@@ -62,6 +105,7 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
   }
   function fallbackModel(data, entries, rowList, current) {
     const actions = new Map();
+    const uniqueSetId = entries.filter(item => item.playlistSetVideoId === current.playlistSetVideoId).length === 1;
     const make = (id, text, icon, endpoint, apiUrl) => {
       if (actions.has(id)) return;
       actions.set(id, { menuServiceItemRenderer: { text:{ simpleText:text }, icon:{ iconType:icon },
@@ -70,8 +114,8 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
     for (let i = 0; i < entries.length; i++) {
       if (entries[i] === current) continue;
       const row = dataOf(rowList[i]), model = row?.menu?.menuRenderer || entries[i].menu?.menuRenderer;
-      if (!signature(model) || (row?.menu?.menuRenderer && entries[i].menu?.menuRenderer &&
-          signature(row.menu.menuRenderer) !== signature(entries[i].menu.menuRenderer))) continue;
+      const stamp = signature(model), sibling = entries[i].menu?.menuRenderer;
+      if (!stamp || (sibling && sibling !== model && stamp !== signature(sibling))) continue;
       for (const item of model.items) {
         const endpoint = item?.menuServiceItemRenderer?.serviceEndpoint;
         const edit = endpoint?.playlistEditEndpoint, action = edit?.actions?.length === 1 ? edit.actions[0] : null;
@@ -83,7 +127,7 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
         if (endpoint?.addToPlaylistServiceEndpoint?.videoId === entries[i].videoId)
           make('savePlaylist', 'Save to playlist', 'PLAYLIST_ADD', { addToPlaylistServiceEndpoint:{ videoId:current.videoId } }, '/youtubei/v1/playlist/get_add_to_playlist');
         if (edit?.playlistId === data.playlistId && action?.action === 'ACTION_REMOVE_VIDEO' && action.setVideoId === entries[i].playlistSetVideoId &&
-            entries.filter(item=>item.playlistSetVideoId===current.playlistSetVideoId).length===1)
+            uniqueSetId)
           make('remove', 'Remove from playlist', 'REMOVE', { playlistEditEndpoint:{ playlistId:data.playlistId, actions:[{ action:'ACTION_REMOVE_VIDEO', setVideoId:current.playlistSetVideoId }] } }, '/youtubei/v1/browse/edit_playlist');
       }
       if (actions.size === 3) break;
@@ -121,10 +165,11 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
         if (queue === undefined) continue;
         // Recycled native queue commands can lag behind both row models.
         // Every supplied target must identify this exact current video.
-        if (!queue || typeof queue !== 'object' ||
-            (!('videoId' in queue) && !('videoIds' in queue)) ||
-            ('videoId' in queue && queue.videoId !== current.videoId) ||
-            ('videoIds' in queue && (!Array.isArray(queue.videoIds) || queue.videoIds.length !== 1 || queue.videoIds[0] !== current.videoId))) return false;
+        const matches = target => target && typeof target === 'object' &&
+          ('videoId' in target || 'videoIds' in target) &&
+          (!('videoId' in target) || target.videoId === current.videoId) &&
+          (!('videoIds' in target) || (Array.isArray(target.videoIds) && target.videoIds.length === 1 && target.videoIds[0] === current.videoId));
+        if (!matches(queue) || ('onCreateListCommand' in queue && !matches(queue.onCreateListCommand?.createPlaylistServiceEndpoint))) return false;
       }
     }
     return true;
@@ -167,7 +212,7 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
           entries.some((item, i) => i !== index && item.selected)) return null;
       const mini = panel.closest('ytd-miniplayer');
       const players = [...document.querySelectorAll('#movie_player')].filter(player => {
-        if (!visible(player) || (mini && player.closest('ytd-miniplayer') !== mini) || (!mini && player.closest('ytd-miniplayer, ytd-video-preview, ytd-reel-video-renderer'))) return false;
+        if (player.closest('ytd-video-preview,ytd-reel-video-renderer') || player.closest('ytd-miniplayer') !== mini || !visible(player)) return false;
         const ids = player.getPlaylist?.();
         const listId = player.getPlaylistId?.(), playerIndex = player.getPlaylistIndex?.();
         const uniquePlayingEntry = entries.filter(item => item.videoId === entry.videoId).length === 1;
@@ -183,7 +228,7 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
       const rowModel = value.menu?.menuRenderer, panelModel = entry.menu?.menuRenderer;
       const model = rowModel || panelModel || fallbackModel(data, entries, rowList, entry);
       const stamp = signature(model);
-      if (rowModel && panelModel && signature(panelModel) !== stamp) return null;
+      if (rowModel && panelModel && rowModel !== panelModel && signature(panelModel) !== stamp) return null;
       // Recycled row and panel models can agree before their menu endpoints
       // catch up. Matching model references alone cannot authorise an action
       // still naming the previous video or playlist entry.
@@ -221,7 +266,7 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
     catch { return false; }
   }
   function ownsPopup(binding) {
-    try { return binding.popup.isConnected && modelsOf(binding.popup).includes(binding.model); }
+    try { return binding.popup.isConnected && menuStampOf(binding.popup) === binding.record.stamp; }
     catch { return false; }
   }
   function forgetPopup() {
@@ -234,7 +279,9 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
     const binding = opened;
     if (!binding || binding.invalid) return;
     binding.invalid = true;
-    if (!ownsPopup(binding)) { forgetPopup(); return; }
+    // Data may change in place before the overlay closes. Keep the capture
+    // guard on this node even when it is no longer safe to close it.
+    if (!binding.popup.isConnected) return;
     const overlay = binding.popup.closest('tp-yt-iron-dropdown');
     try {
       if (overlay && overlay.querySelector(popupSelector) === binding.popup) {
@@ -243,23 +290,57 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
       }
     } catch { /* The popup's capture guard still blocks stale activation. */ }
   }
+  const actionSelector = 'ytd-menu-service-item-renderer,ytd-menu-service-item-download-renderer,ytd-menu-navigation-item-renderer';
+  // A native overlay may replace its shell while retaining live action listeners.
+  // Transfer capture before the click descends to a reparented row.
+  function followPopup(popup) {
+    if (!opened || !popup) return;
+    const retained = [...popup.querySelectorAll(actionSelector)].some(row => opened.actions.has(row));
+    if (opened.popup !== popup) {
+      if (!retained && (opened.popup.isConnected || !ownsPopup({popup, record:opened.record}))) return;
+      const binding = opened;
+      forgetPopup();
+      binding.popup = popup;
+      opened = binding;
+      popup.addEventListener('click', binding.guard, true);
+      popup.addEventListener('keydown', binding.guard, true);
+    } else if (!retained && opened.externalActivation && !ownsPopup(opened)) {
+      forgetPopup();
+    }
+  }
   function popupOpened(event) {
     const popup = event.target?.closest?.(popupSelector);
     if (!popup) return;
-    if (opened?.popup === popup && !ownsPopup(opened)) forgetPopup();
+    followPopup(popup);
     const record = opening;
     if (!record) return;
-    let model;
-    try { model = modelsOf(popup).find(value => value === record.model || value.items === record.model.items); }
-    catch { return; }
-    if (!model) return;
+    // The native popup can open before its model arrives. Capture now and
+    // require a matching model and command at activation, even on first open.
     opening = null;
     forgetPopup();
-    const binding = { popup, model, record, invalid: false, guard: null };
+    const binding = { popup, record, invalid: false, guard: null, actions:new WeakSet(popup.querySelectorAll(actionSelector)) };
+    // The popup and the native row can be rebound independently. Compare
+    // commands against the captured menu, even if the popup itself is intact.
+    const allowed = new Set();
+    for (const item of JSON.parse(record.stamp).items) {
+      for (const name of ['menuServiceItemRenderer', 'menuServiceItemDownloadRenderer', 'menuNavigationItemRenderer']) {
+        if (item?.[name]) allowed.add(signature({ items: [item[name]] }));
+      }
+    }
+    function validAction(target) {
+      const row = target?.closest?.(actionSelector);
+      if (!row) return !target?.closest?.('[role="menuitem"],button,a[href],[role="button"]');
+      try {
+        const models = modelsOf(row);
+        return models.length > 0 && models.every(value => {
+          const stamp = signature({ items: [value] });
+          return stamp && allowed.has(stamp);
+        });
+      } catch { return false; }
+    }
     binding.guard = event => {
       if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) return;
-      if (!ownsPopup(binding)) { forgetPopup(); return; }
-      if (binding.invalid || records.get(record.row) !== record || !bound(record) || !same(record, proof(record.panel))) {
+      if (binding.invalid || !ownsPopup(binding) || !validAction(event.target) || records.get(record.row) !== record || !bound(record) || !same(record, proof(record.panel))) {
         event.preventDefault(); event.stopImmediatePropagation(); invalidatePopup();
       }
     };
@@ -273,13 +354,35 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
     if (popup && (event.target === popup || event.target === popup.closest('tp-yt-iron-dropdown'))) forgetPopup();
   }
   function unrelatedActivation(event) {
-    if (opening && !opening.menu.contains(event.target)) opening = null;
+    if (opened && !opened.popup.contains(event.target)) followPopup(event.target?.closest?.(popupSelector));
+    if (event.type === 'click' && opening && !opening.menu.contains(event.target)) opening = null;
+    if (opened && !opened.popup.contains(event.target) &&
+        (event.type === 'click' || ['Enter',' ','ArrowDown'].includes(event.key)) &&
+        event.target?.closest?.('ytd-menu-renderer,button[aria-haspopup="menu"]')) {
+      opened.externalActivation = true;
+    }
+    // A clone can be clicked before the next reconciliation frame.
+    const menu = event.target?.closest?.('ytd-menu-renderer[' + marker + '],ytd-menu-renderer[' + owned + ']');
+    if (menu && records.get(menu.closest(rows))?.menu !== menu) {
+      event.stopImmediatePropagation(); event.preventDefault(); schedule();
+    }
   }
   function install(current) {
     const request = generation;
     const active = () => request === generation && !disposed && !navigating && !pageHidden;
     if (!active()) return;
     const existing = records.get(current.row);
+    for (const copy of current.row.querySelectorAll('ytd-menu-renderer[' + marker + '],ytd-menu-renderer[' + owned + ']')) {
+      if (copy === existing?.menu || copy.closest(rows) !== current.row) continue;
+      // Keep another row's genuinely adopted native menu for its release handler.
+      if ([...records.values()].some(record => record.menu === copy)) continue;
+      copy.removeAttribute(marker);
+      if (copy.hasAttribute(owned)) {
+        copy.removeAttribute(owned);
+        copy.remove();
+      }
+    }
+    if (!existing) current.row.removeAttribute(marker);
     if (existing && existing.menu.isConnected && same(existing, current) && bound(existing)) return;
     release(current.row);
     if (!active()) return;
@@ -360,24 +463,69 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     frame = 0;
     if (disposed || navigating || pageHidden) return;
     const request = generation;
-    topology.disconnect(); content.disconnect(); visibility.disconnect();
+    const topologyTargets = new Map(), contentTargets = new Map(), visibilityTargets = new Map();
     const roots = new Set([document.documentElement, document.body,
-      ...document.querySelectorAll('ytd-app, ytd-page-manager, #page-manager, ytd-watch-flexy, ytd-miniplayer, #secondary, #secondary-inner, #panels, .ytdMiniplayerComponentContent')]);
-    for (const root of roots) if (root) topology.observe(root, { childList: true });
-    const currentRows = new Set();
-    for (const panel of document.querySelectorAll(panels)) {
+      ...document.querySelectorAll('ytd-app, ytd-page-manager, #page-manager, ytd-watch-flexy, ytd-miniplayer, #player, #player-container, #secondary, #secondary-inner, #panels, .ytdMiniplayerComponentContent')]);
+    for (const root of roots) if (root) {
+      const emptyHost = root.matches('#player,#player-container') && !root.querySelector('#movie_player');
+      topologyTargets.set(root, { childList: true, subtree: emptyHost });
+    }
+    const currentRows = new Set(), observedPanels = document.querySelectorAll(panels);
+    visibilityState.clear();
+    // Only currently owned paths need direct listeners. Detect a later
+    // insertion into an unknown sibling within the queue region itself.
+    for (const panel of [...observedPanels, ...document.querySelectorAll('ytd-miniplayer')]) {
+      for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+        if (topologyTargets.has(parent)) continue;
+        topologyTargets.set(parent, { childList: true });
+      }
+    }
+    for (const region of document.querySelectorAll('#secondary, #secondary-inner, #panels, ytd-miniplayer')) {
+      topologyTargets.set(region, { ...topologyTargets.get(region), childList: true, subtree: true });
+    }
+    if (observedPanels.length) for (const player of document.querySelectorAll('#movie_player')) {
+      if (player.closest('ytd-video-preview,ytd-reel-video-renderer')) continue;
+      visibilityState.set(player, visible(player));
+      for (let parent = player.parentElement; parent && !topologyTargets.has(parent); parent = parent.parentElement) {
+        topologyTargets.set(parent, { childList: true });
+      }
+      for (let node = player; node; node = node.parentElement) {
+        visibilityTargets.set(node, { attributes: true, attributeFilter: ['hidden','aria-hidden','inert','class','style'] });
+      }
+    }
+    for (const panel of observedPanels) {
       if (request !== generation || disposed || navigating || pageHidden) return;
-      content.observe(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ['selected', 'aria-selected', 'aria-current', 'hidden'] });
+      contentTargets.set(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ['selected', 'aria-selected', 'aria-current', 'hidden'] });
       // Native queues can reappear through an ancestor attribute without any
       // child insertion. Watch only their visibility path and row roots.
-      const path = new Set([...panel.querySelectorAll(rows)]);
+      const path = new Set();
+      visibilityState.set(panel, visible(panel));
+      for (const row of panel.querySelectorAll(':is(' + rows + ')[selected]')) {
+        visibilityState.set(row, visible(row));
+        for (let node = row; node && node !== panel; node = node.parentElement) path.add(node);
+      }
       for (let node = panel; node; node = node.parentElement) path.add(node);
-      for (const node of path) visibility.observe(node, { attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'inert', 'class', 'style', 'collapsed'] });
+      for (const node of path) visibilityTargets.set(node, { attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'inert', 'class', 'style', 'collapsed', 'data-ytms-queue-collapsed'] });
       const current = proof(panel);
       if (request !== generation || disposed || navigating || pageHidden) return;
-      if (current) { currentRows.add(current.row); install(current); }
+      if (current) { visibilityState.set(current.player, true); currentRows.add(current.row); install(current); }
     }
     if (request !== generation || disposed || navigating || pageHidden) return;
+    for (const player of sizedPlayers) if (!visibilityState.has(player)) {
+      sizes?.unobserve(player);
+      sizedPlayers.delete(player);
+    }
+    for (const node of visibilityState.keys()) if (node.id === 'movie_player' && !sizedPlayers.has(node)) {
+      sizedPlayers.add(node);
+      sizes?.observe(node);
+    }
+    for (const [observer, targets] of [[topology, topologyTargets], [content, contentTargets], [visibility, visibilityTargets]]) {
+      if (observer.replaceRegistrations) observer.replaceRegistrations(targets);
+      else {
+        observer.disconnect();
+        for (const [target, options] of targets) observer.observe(target, options);
+      }
+    }
     for (const row of [...records.keys()]) if (!currentRows.has(row)) release(row);
   }
   function schedule() {
@@ -386,6 +534,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   function clear() {
     generation++;
     if (frame) window.cancelAnimationFrame(frame);
+    if (visibilityFrame) window.cancelAnimationFrame(visibilityFrame);
+    visibilityFrame = 0;
+    visibilityState.clear();
+    sizes?.disconnect(); sizedPlayers.clear();
     frame = 0; topology.disconnect(); content.disconnect(); visibility.disconnect();
     for (const row of [...records.keys()]) release(row);
     opening = null;
@@ -398,8 +550,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   const listeners = [['yt-navigate-start', start], ['yt-navigate-finish', finish], ['yt-page-data-updated', schedule],
     ['yt-playlist-data-updated', schedule], ['pagehide', hide], ['pageshow', show], ['DOMContentLoaded', schedule],
     ['yt-popup-opened', popupOpened], ['iron-overlay-opened', popupOpened], ['yt-popup-closed', popupClosed],
-    ['iron-overlay-closed', popupClosed], ['click', unrelatedActivation]];
+    ['iron-overlay-closed', popupClosed], ['click', unrelatedActivation], ['keydown', unrelatedActivation]];
   for (const [type, listener] of listeners) window.addEventListener(type, listener, true);
   schedule();
-  return () => { disposed = true; clear(); style?.remove(); for (const [type, listener] of listeners) window.removeEventListener(type, listener, true); };
+  return () => { disposed = true; clear(); forgetPopup(); style?.remove(); for (const [type, listener] of listeners) window.removeEventListener(type, listener, true); };
 }

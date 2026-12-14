@@ -96,6 +96,45 @@ test('native audio, autoplay and stable-volume choices apply once per video and 
   assert.deepEqual(await page.evaluate(() => ({ count: audit.calls.length, time: document.querySelector('video').currentTime, reports: audit.reports })), { count: 6, time: 42, reports: [] });
 });
 
+test('late autoplay readiness cannot consume unrelated retries or override manual intent', async t => {
+  const page = await open(t, { disableAutoplay: true, originalAudio: true }, `() => {
+    const button = document.querySelector('.ytp-autonav-toggle-button');
+    button.removeAttribute('aria-checked'); button.textContent = 'Autoplay';
+    audit.reads = 0;
+    document.getElementById('movie_player').getAvailableAudioTracks = () => { audit.reads++; return []; };
+  }`);
+  const toggle = page.locator('.ytp-autonav-toggle-button');
+  await toggle.evaluate(node => node.setAttribute('aria-checked', 'true'));
+  await page.waitForFunction(() => audit.calls.length === 1);
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+  assert.equal(await page.evaluate(() => audit.reads), 1);
+  await toggle.evaluate(node => { audit.id = 'bbbbbbbbbbb'; node.removeAttribute('aria-checked'); });
+  await toggle.click();
+  await toggle.evaluate(node => node.setAttribute('aria-checked', 'true'));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.deepEqual(await page.evaluate(() => audit.calls), [['autoplay', false, true]]);
+});
+
+test('manual preferences survive a media replacement for the same confirmed video only', async t => {
+  const page = await open(t, { originalAudio: true, disableAutoplay: true, disableStableVolume: true }, `() => {
+    document.querySelector('.ytp-autonav-toggle-button').textContent = 'Autoplay';
+  }`);
+  await page.locator('.ytp-settings-button').click();
+  await page.locator('.ytp-autonav-toggle-button').click();
+  await page.evaluate(() => {
+    const player = document.getElementById('movie_player');
+    player.track = player.tracks[1]; player.drc = 1;
+    player.querySelector('.ytp-autonav-toggle-button').setAttribute('aria-checked', 'true');
+    player.querySelector('video').replaceWith(document.createElement('video'));
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await page.evaluate(() => audit.calls.length), 3);
+  await page.evaluate(() => {
+    audit.id = 'bbbbbbbbbbb'; document.querySelector('video').dispatchEvent(new Event('loadedmetadata'));
+  });
+  await page.waitForFunction(() => audit.calls.length === 6);
+});
+
 test('unknown or ambiguous original tracks and unknown volume states leave native choices untouched', async t => {
   const page = await open(t, { originalAudio: true, disableStableVolume: true }, `() => {
     const player=document.getElementById('movie_player'); player.tracks=[player.tracks[0],player.tracks[0]]; player.drc=7;
@@ -108,6 +147,49 @@ test('failed native setters are bounded and report once without playback changes
   await page.evaluate(() => { for(let i=0;i<10;i++)window.dispatchEvent(new Event('yt-page-data-updated')); });
   await page.waitForTimeout(80);
   assert.deepEqual(await page.evaluate(() => audit.reports), [{ action: 'original audio', name: 'TypeError' }]);
+});
+
+test('snapshot prefers one visible main video and declines ambiguous or stale frames', async t => {
+  const page = await open(t, { snapshotButton: true }, `() => {
+    const main = document.querySelector('video');
+    main.className = 'html5-main-video'; main.id = 'main-video';
+    const retained = document.createElement('video'); retained.hidden = true;
+    main.before(retained);
+    HTMLCanvasElement.prototype.getContext = () => ({ drawImage: video => audit.calls.push(video.id) });
+    HTMLCanvasElement.prototype.toBlob = callback => { audit.complete = () => callback(new Blob(['frame'])); };
+  }`);
+  const snapshot = page.locator('#ytms-snapshot-button');
+  await snapshot.click();
+  assert.deepEqual(await page.evaluate(() => audit.calls), ['main-video']);
+  await page.evaluate(() => {
+    const retained = document.querySelector('video');
+    retained.className = 'html5-main-video'; retained.hidden = false; audit.complete();
+  });
+  assert.equal(await page.evaluate(() => audit.downloads.length), 0);
+  await snapshot.click();
+  assert.equal(await page.locator('#ytms-player-action-status').textContent(), 'A video frame is not available yet.');
+  assert.deepEqual(await page.evaluate(() => audit.calls), ['main-video']);
+});
+
+test('copied export toolbars regain exactly one working button per action', async t => {
+  const page = await open(t, { snapshotButton: true, transcriptDownload: true });
+  await page.evaluate(() => {
+    const toolbar = document.querySelector('.ytp-right-controls');
+    toolbar.replaceWith(toolbar.cloneNode(true));
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await page.locator('#ytms-snapshot-button').click();
+  await page.locator('#ytms-transcript-button').click();
+  assert.deepEqual(await page.evaluate(() => audit.downloads.map(x => x.name)), ['youtube-frame.png', 'youtube-transcript.txt']);
+});
+
+test('hiding legacy annotations preserves native info card teasers', async t => {
+  const page = await open(t, { hidePlayerAnnotations: true, hideInfoCards: false });
+  await page.locator('#movie_player').evaluate(player => {
+    player.insertAdjacentHTML('beforeend', '<div class="annotation">Annotation</div><div class="ytp-cards-teaser">Info</div>');
+  });
+  assert.equal(await page.locator('.annotation').isVisible(), false);
+  assert.equal(await page.locator('.ytp-cards-teaser').isVisible(), true);
 });
 
 test('local frame and transcript exports require a trusted user gesture and release owned download URLs', async t => {
@@ -137,6 +219,24 @@ test('blocked canvas export produces an accessible status without a download', a
   await page.locator('#ytms-snapshot-button').click();
   assert.equal(await page.locator('#ytms-player-action-status').textContent(), 'This video does not allow local frame export.');
   assert.equal(await page.evaluate(() => audit.downloads.length), 0);
+});
+
+test('number-key-only mode needs no background player discovery or page observer', async t => {
+  const page = await open(t, { disableNumberKeySeeking: true }, `() => {
+    audit.observations = 0;
+    window.testMutationObserver = class extends MutationObserver {
+      observe(...args) { audit.observations++; super.observe(...args); }
+    };
+  }`);
+  await page.locator('#movie_player').focus();
+  await page.keyboard.press('4');
+  await page.evaluate(() => window.dispatchEvent(new Event('yt-navigate-start')));
+  await page.keyboard.press('4');
+  await page.evaluate(() => window.dispatchEvent(new Event('yt-navigate-finish')));
+  await page.keyboard.press('4');
+  await page.evaluate(() => stopPlayerControls());
+  await page.keyboard.press('4');
+  assert.deepEqual(await page.evaluate(() => [audit.numberEvents, audit.observations]), [2, 0]);
 });
 
 test('number seeking suppression preserves editing and unrelated page keyboard events', async t => {
@@ -239,6 +339,25 @@ test('rapid transcript activations keep no more than four outstanding download U
   assert.equal(await page.locator('#ytms-player-action-status').textContent(), 'Please wait for the previous exports to finish.');
   await page.evaluate(() => stopPlayerControls());
   assert.equal(await page.evaluate(() => audit.revoked.length), 4);
+});
+
+test('nested native controls can replace exports and rebuild their settings group', async t => {
+  const page = await open(t, { snapshotButton: true, transcriptDownload: true }, `() => {
+    const settings = document.querySelector('.ytp-settings-button');
+    const group = document.createElement('div'); group.className = 'ytp-right-controls-left';
+    settings.replaceWith(group); group.append(settings);
+  }`);
+  const group = page.locator('.ytp-right-controls-left');
+  await group.evaluate(node => node.insertAdjacentHTML('beforeend', '<button class="ytp-snapshot-button">Native snapshot</button>'));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.locator('#ytms-snapshot-button').count(), 0);
+  assert.equal(await page.locator('#ytms-transcript-button').count(), 1);
+  await group.evaluate(node => node.replaceChildren(node.querySelector('.ytp-settings-button')));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.deepEqual(await group.evaluate(node => [...node.children].map(btn => btn.id || 'settings')),
+    ['ytms-snapshot-button', 'ytms-transcript-button', 'settings']);
+  await page.locator('#ytms-transcript-button').click();
+  assert.equal(await page.evaluate(() => audit.downloads.length), 1);
 });
 
 test('late native export controls replace only the corresponding Suite action', async t => {
