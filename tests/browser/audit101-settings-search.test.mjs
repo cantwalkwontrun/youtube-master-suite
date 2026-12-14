@@ -103,6 +103,23 @@ test('search preserves the existing cancellation policy for a queued release-sou
  await page.locator('#ytms-settings-search').press('Escape');
  assert.equal(await page.locator('#ytms-updates-source').inputValue(),value);
  assert.equal(await page.locator('#ytms-updates-save-source').isEnabled(),true);
+ assert.match(await page.locator('#ytms-updates-status').textContent(), /cancelled.*save/i);
+});
+
+test('changing tabs keeps an explicitly approved release-source save in progress', async t => {
+  const page = await open(t, 'backup');
+  await page.locator('#ytms-tab-credits').click();
+  const value = 'https://example.test/release-manifest.json';
+  await page.locator('#ytms-updates-source').fill(value);
+  const key = 'yt-master-suite.update-source-write.v1';
+  await holdLock(page, key);
+  await page.locator('#ytms-updates-save-source').click();
+  await page.locator('#ytms-tab-extensions').click();
+  await releaseLock(page, key);
+  await page.locator('#ytms-tab-credits').click();
+  assert.equal(await page.evaluate(() => JSON.parse(GM_getValue('yt-master-suite.update-source.v1', 'null'))?.url), value);
+  assert.match(await page.locator('#ytms-updates-status').textContent(), /source saved/i);
+  assert.equal(await page.locator('#ytms-updates-save-source').isDisabled(), true);
 });
 
 test('search retains an already-confirmed marker save just like switching tabs',async t=>{

@@ -51,7 +51,7 @@ chrome.append(movie.querySelector('.ytp-progress-bar-container'),controls); movi
 let browser;
 before(async () => { browser = await launchFixtureBrowser(); });
 after(async () => { await browser?.close(); });
-async function fixture(t, mode='large', {miniplayer=false}={}) {
+async function fixture(t, mode='large', {miniplayer=false, script=suite}={}) {
   const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
   const page = await context.newPage();
   const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -63,7 +63,7 @@ async function fixture(t, mode='large', {miniplayer=false}={}) {
   t.after(async () => { try { assert.deepEqual(errors, []); } finally { await context.close(); } });
   // Explicit Suite health and geometry checks below define fixture readiness.
   await navigateWatchFixture(page, { html: fixtureHtml });
-  await page.addScriptTag({ content: suite });
+  await page.addScriptTag({ content: script });
   await waitForSuiteHealth(page, manifest.registeredModules, {timeoutMs:10000, errors});
   await page.locator('.ytp-progress-bar').hover();
   await page.waitForTimeout(200);
@@ -207,4 +207,27 @@ test('an unrelated rotation remains an unsupported native preview', async t => {
   const rotated=await state(page);
   assert.ok(rotated.image.width < 250, JSON.stringify(rotated));
   assert.equal(await page.locator('.ytp-tooltip').evaluate(node=>node.style.transform),'rotate(1deg)');
+});
+
+test('timeline and chapter changes do not rebuild shared mutation observers', async t => {
+  const script = suite.replace('function refreshNativeMutationObserver() {',
+    'function refreshNativeMutationObserver() { window.fixtureRefreshes = (window.fixtureRefreshes || 0) + 1;')
+    .replace('const replacementObserver = installReplacementMutationObserver(',
+      'window.fixtureReplacements = (window.fixtureReplacements || 0) + 1; const replacementObserver = installReplacementMutationObserver(');
+  const page = await fixture(t, 'large', { script });
+  const counts = await page.evaluate(async () => {
+    const tip = document.querySelector('.ytp-tooltip');
+    const chapter = tip.querySelector('.ytp-tooltip-title:not(.sponsorCategoryTooltip)').firstChild;
+    if (!window.fixtureRefreshes || !window.fixtureReplacements) throw Error('Observer counters unavailable');
+    window.fixtureRefreshes = window.fixtureReplacements = 0;
+    for (let i = 0; i < 8; i++) {
+      if (i % 2) chapter.data = 'Chapter ' + i;
+      else tip.style.left = (500 + i) + 'px';
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    }
+    return [window.fixtureRefreshes, window.fixtureReplacements];
+  });
+  assert.deepEqual(counts, [0, 0]);
+  large(await state(page), 'timeline after chapter changes');
 });

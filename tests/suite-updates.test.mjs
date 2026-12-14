@@ -67,6 +67,33 @@ test('a direct manifest or public Releases URL is saved locally in canonical for
   assert.equal(f.data.has(KEY), false);
 });
 
+test('escaped manifest paths must fit storage and damaged v1 URLs require a matching explicit reset', () => {
+  const f = fixture({ defaultSourceUrl: GITHUB_URL });
+  const path = length => `https://example.test/${'丁'.repeat(length)}/release-manifest.json`;
+  assert.equal(f.source(path(200)).ok, true);
+  const saved = f.data.get(KEY);
+  assert.equal(f.updates.readSource().url, new URL(path(200)).href);
+  assert.equal(f.source(path(230)).ok, false);
+  assert.equal(f.data.get(KEY), saved);
+  const damaged = JSON.stringify({ version: 1, url: new URL(path(230)).href });
+  f.data.set(KEY, damaged);
+  const error = f.updates.readSource();
+  assert.equal(error.canReset, true);
+  assert.equal(f.source('').ok, false);
+  assert.equal(f.updates.resetSource({ ...error }).ok, false);
+  assert.equal(f.data.get(KEY), damaged);
+  f.data.set(KEY, saved);
+  assert.equal(f.updates.resetSource(error).conflict, true);
+  assert.equal(f.data.get(KEY), saved);
+  f.data.set(KEY, damaged);
+  assert.deepEqual(f.updates.resetSource(f.updates.readSource()), { ok: true, url: GITHUB_URL });
+  assert.equal(f.data.has(KEY), false);
+  f.data.set(KEY, JSON.stringify({ version: 2, url: path(230) }));
+  assert.equal(f.updates.resetSource(f.updates.readSource()).ok, false);
+  assert.equal(JSON.parse(f.data.get(KEY)).version, 2);
+  assert.deepEqual(f.calls, []);
+});
+
 test('a GitHub API redirect to the canonical Suite resolves a saved former owner without rewriting it', async () => {
   const f = fixture({ defaultSourceUrl: CANONICAL_SUITE_SOURCE });
   const saved = 'https://github.com/former-fixture-owner/youtube-master-suite/releases/latest';

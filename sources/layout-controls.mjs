@@ -44,7 +44,13 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
   // DeArrow titles and the main playback controls keep their own presentation.
   if (flags.hideFullscreenTitle) rules.push('.html5-video-player.ytp-fullscreen .ytp-chrome-top { display: none !important; }');
   if (flags.hideFullscreenRelated) rules.push('.html5-video-player.ytp-fullscreen .ytp-pause-overlay { display: none !important; }');
-  if (flags.hideFullscreenEndscreen) rules.push('.html5-video-player.ytp-fullscreen .ytp-endscreen-content { display: none !important; }');
+  if (flags.hideFullscreenEndscreen) rules.push(`
+    .html5-video-player.ytp-fullscreen :is(.ytp-endscreen-content, .ytp-videowall-still,
+      .ytp-modern-videowall-still, .ytp-ce-element, .ytp-ce-covering-overlay,
+      .ytp-ce-expanding-overlay, .ytp-ce-hide-button-container):not(.ytp-playlist-menu *) {
+      visibility: hidden !important; pointer-events: none !important;
+    }
+  `);
   if (flags.hideFullscreenVoting) rules.push(`
     .html5-video-player.ytp-fullscreen .ytp-fullscreen-quick-actions :is(yt-like-button-view-model, yt-dislike-button-view-model, like-button-view-model, dislike-button-view-model, .ytLikeButtonViewModelHost, .ytDislikeButtonViewModelHost) { display: none !important; }
   `);
@@ -52,9 +58,10 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
     .html5-video-player.ytp-fullscreen .ytp-fullscreen-quick-actions :is(.ytp-overflow-button, yt-button-view-model:has(button[aria-label="More actions" i])) { display: none !important; }
   `);
   if (flags.hideFullscreenControls) rules.push('.html5-video-player.ytp-fullscreen .ytp-chrome-bottom { display: none !important; }');
+  const chatAttribute = 'data-ytms-fullscreen-chat-hidden';
   if (flags.hideChatFullscreen) rules.push(`
     :root:fullscreen ytd-live-chat-frame#chat:not([data-ytppl-live-chat-panel="1"]),
-    ytd-watch-flexy:has(.html5-video-player.ytp-fullscreen:not([hidden], [inert], [aria-hidden="true"], :is([hidden], [inert], [aria-hidden="true"], ytd-miniplayer, ytd-video-preview) *)) ytd-live-chat-frame#chat:not([data-ytppl-live-chat-panel="1"]) { display: none !important; }
+    ytd-watch-flexy[${chatAttribute}="1"] ytd-live-chat-frame#chat:not([data-ytppl-live-chat-panel="1"]) { display: none !important; }
   `);
   const belowAttribute = 'data-ytms-related-below';
   if (flags.relatedBelowPlayer) rules.push(`
@@ -71,7 +78,7 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
   (document.head || document.documentElement).appendChild(style);
 
   let disposed = false, suspended = false, pageSuspended = false, navigationPending = false, frame = 0, observedTargets = [], geometryPending = false;
-  const needsObservation = flags.relatedBelowPlayer || flags.theatreHideHeader;
+  const needsObservation = flags.relatedBelowPlayer || flags.theatreHideHeader || flags.hideChatFullscreen;
   const needsReconciliation = needsObservation || flags.fullWindowTheatre;
   const marked = new Set();
   const onWatchRoute = () => window.location.pathname === '/watch' || window.location.pathname.startsWith('/live/');
@@ -84,7 +91,8 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
     marker(document.documentElement, routeAttribute, flags.fullWindowTheatre && onWatchRoute() && !suspended ? '1' : null);
     if (!onWatchRoute() || suspended) marker(document.documentElement, headerAttribute, null);
   }
-  const relevant = '#secondary, #secondary-inner, #related, ytd-watch-flexy, ytd-playlist-panel-renderer, yt-playlist-panel-renderer, ytd-live-chat-frame, ytd-engagement-panel-section-list-renderer, #sponsorBlockPopupContainer';
+  const relevant = (flags.hideChatFullscreen ? '#movie_player, .html5-video-player, ' : '') +
+    '#secondary, #secondary-inner, #related, ytd-watch-flexy, ytd-playlist-panel-renderer, yt-playlist-panel-renderer, ytd-live-chat-frame, ytd-engagement-panel-section-list-renderer, #sponsorBlockPopupContainer';
   function rendered(element, boundary, requireBox = true) {
     if (!element?.isConnected) return false;
     for (let current = element; current; current = current.parentElement) {
@@ -129,9 +137,29 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
     }
     return false;
   }
+  let fullscreenWatch = null;
+  function syncFullscreenChat() {
+    if (!flags.hideChatFullscreen) return;
+    // A retained fullscreen class can be inside an invisible wrapper. Bind
+    // the rule only to the watch surface owning a single rendered player.
+    const candidates = !suspended && onWatchRoute() && document.querySelector('ytd-watch-flexy .html5-video-player.ytp-fullscreen')
+      ? [...document.querySelectorAll('ytd-watch-flexy .html5-video-player')].filter(player =>
+          !player.closest('[inert], ytd-miniplayer, ytd-video-preview, ytd-reel-video-renderer') &&
+          rendered(player, document.documentElement))
+      : [];
+    const watch = candidates.length === 1 && candidates[0].classList.contains('ytp-fullscreen')
+      ? candidates[0].closest('ytd-watch-flexy') : null;
+    if (fullscreenWatch && watch !== fullscreenWatch) fullscreenWatch.removeAttribute(chatAttribute);
+    for (const copy of document.querySelectorAll(`ytd-watch-flexy[${chatAttribute}]`)) {
+      if (copy !== watch) copy.removeAttribute(chatAttribute);
+    }
+    fullscreenWatch = watch;
+    if (watch && !watch.hasAttribute(chatAttribute)) watch.setAttribute(chatAttribute, '1');
+  }
   function sync() {
     frame = 0;
     if (disposed || suspended) return;
+    syncFullscreenChat();
     const route = onWatchRoute();
     const visibleWatches = route && (flags.theatreHideHeader || flags.relatedBelowPlayer)
       ? [...document.querySelectorAll('ytd-watch-flexy')].filter(watch => rendered(watch, document.documentElement)) : [];
@@ -167,10 +195,17 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
   const observer = needsObservation ? new MutationObserver(mutations => {
     if (mutations.some(mutation => {
       const target = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
-      if (target?.closest('#secondary, #secondary-inner')) return true;
+      if (flags.relatedBelowPlayer && target?.closest('#secondary, #secondary-inner')) return true;
       if (mutation.type === 'attributes') return observedTargets.includes(target);
       return [...mutation.addedNodes, ...mutation.removedNodes].some(node => node.nodeType === 1 && (node.matches(relevant) || node.querySelector(relevant)));
-    })) schedule();
+    })) {
+      // Apply native fullscreen class changes before paint. Coalesce other
+      // churn (notably queue renders) in the regular layout frame.
+      if (flags.hideChatFullscreen && mutations.some(mutation => mutation.attributeName === 'class' &&
+          mutation.target.matches?.('.html5-video-player') &&
+          (fullscreenWatch || mutation.target.classList.contains('ytp-fullscreen')))) syncFullscreenChat();
+      schedule();
+    }
   }) : null;
   function observe() {
     if (!observer) return;
@@ -179,14 +214,17 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
       const unique = new Set([document.documentElement]);
       for (const watch of document.querySelectorAll('ytd-watch-flexy')) {
         for (let ancestor = watch; ancestor; ancestor = ancestor.parentElement) unique.add(ancestor);
-        for (const secondary of watch.querySelectorAll('#secondary')) unique.add(secondary);
+        if (flags.relatedBelowPlayer) for (const secondary of watch.querySelectorAll('#secondary')) unique.add(secondary);
+        if (flags.hideChatFullscreen) for (const player of watch.querySelectorAll('#movie_player, .html5-video-player')) {
+          for (let node = player; node && node !== watch; node = node.parentElement) unique.add(node);
+        }
       }
       targets.push(...unique);
     }
     if (targets.length === observedTargets.length && targets.every((target, index) => target === observedTargets[index])) return;
     const registrations = targets.map(target => [target, target === document.documentElement
       ? { childList: true, subtree: true }
-      : { attributes: true, characterData: target.id === 'secondary', subtree: target.id === 'secondary', attributeFilter: ['hidden', 'collapsed', 'visibility', 'aria-hidden', 'class', 'style', 'theater', 'theatre'] }]);
+      : { attributes: true, characterData: target.id === 'secondary', subtree: target.id === 'secondary', attributeFilter: ['hidden', 'collapsed', 'visibility', 'aria-hidden', 'inert', 'class', 'style', 'theater', 'theatre'] }]);
     if (typeof observer.replaceRegistrations === 'function') observer.replaceRegistrations(registrations);
     else { observer.disconnect(); for (const [target, options] of registrations) observer.observe(target, options); }
     observedTargets = targets;
@@ -195,7 +233,7 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
     suspended = true; observer?.disconnect();
     observedTargets = [];
     if (frame) window.cancelAnimationFrame(frame);
-    frame = 0; clearMarkers(); syncRouteMarker();
+    frame = 0; clearMarkers(); syncRouteMarker(); syncFullscreenChat();
   }
   function resume() { if (!disposed && !pageSuspended && !navigationPending) { suspended = false; syncRouteMarker(); observe(); schedule(); } }
   function navigateStart() { navigationPending = true; suspend(); }
@@ -212,6 +250,12 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
   listen('yt-navigate-start', navigateStart); listen('pagehide', pageHide);
   listen('yt-navigate-finish', navigateFinish); listen('pageshow', pageShow);
   listen('yt-page-data-updated', pageData); listen('resize', schedule);
+  if (needsObservation) {
+    const settled = event => {
+      if (!event.pseudoElement && observedTargets.includes(event.target)) schedule();
+    };
+    for (const type of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) listen(type, settled);
+  }
   syncRouteMarker(); observe(); schedule();
   return () => {
     if (disposed) return;

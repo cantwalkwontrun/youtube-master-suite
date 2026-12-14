@@ -2421,3 +2421,29 @@ test("Comment Cleaner never treats an unverified destination as settled", () => 
     "a repeated destination event must not reveal comments that never became fresh",
   );
 });
+
+test("Page Coherence ignores unrelated video-id churn before selecting a player", () => {
+  const harness = createHarness(PAGE_COHERENCE_SOURCE, `https://www.youtube.com/watch?v=${VIDEO_A}`);
+  const {player} = createWatchDom(harness, VIDEO_A);
+  let reads = 0;
+  player.getVideoData = () => { reads++; return {video_id: VIDEO_A}; };
+  harness.emitMutations(Array.from({length:100}, () => ({
+    type:"attributes", attributeName:"video-id", target:new FakeElement("ytd-rich-item-renderer"),
+  })));
+  assert.equal(reads, 0);
+});
+
+test("Page Coherence skips diagnostic title reads in regular use", () => {
+  const source = PAGE_COHERENCE_SOURCE.replace("const INCLUDE_DETAILED_DIAGNOSTICS = true;", "const INCLUDE_DETAILED_DIAGNOSTICS = false;");
+  const harness = createHarness(source, `https://www.youtube.com/watch?v=${VIDEO_A}`);
+  const {metadataTitle} = createWatchDom(harness, VIDEO_A);
+  let reads = 0;
+  for (const node of [harness.document,metadataTitle]) {
+    Object.defineProperty(node, node === harness.document ? 'title' : 'textContent', {get(){ reads++; return 'Fixture'; }});
+  }
+  harness.dispatchWindow("yt-navigate-finish");
+  const state = harness.context.__YT_MASTER_STATE__.snapshot();
+  assert.equal(state.confirmedCoherent, true);
+  assert.equal(reads, 0);
+  assert.deepEqual(Object.keys(harness.context.__YT_MASTER_STATE__.events().at(-1)).sort(), ['identityStatus','type']);
+});

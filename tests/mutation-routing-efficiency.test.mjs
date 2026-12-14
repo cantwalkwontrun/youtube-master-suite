@@ -32,6 +32,42 @@ for (const [name, options, mutation] of [
   assert.equal(t.calls(), 0);
 });
 
+test('unrelated player activity does not visit every row of a long queue', () => {
+  let inspected = 0;
+  class CountedRegistrations extends Map {
+    *[Symbol.iterator]() {
+      for (const entry of super[Symbol.iterator]()) { inspected++; yield entry; }
+    }
+    get(target) { inspected++; return super.get(target); }
+  }
+  const registrations = new CountedRegistrations();
+  for (let i = 0; i < 500; i++) registrations.set({}, { attributes: true });
+  const controls = { parentNode: {} };
+  const child = { parentNode: controls };
+  assert.equal(matches(registrations, { type: 'attributes', attributeName: 'class', target: child }), false);
+  assert.ok(inspected <= 4, 'lookups must be bounded by the target ancestry');
+});
+
+test('large observation sets respect the live tree, exact targets, attribute filters and shadow boundaries', () => {
+  const root = { contains(node) { for (; node; node = node.parentNode) if (node === this) return true; return false; } };
+  const row = { parentNode: root }, label = { parentNode: row };
+  const registrations = new Map(Array.from({ length: 32 }, () => [{}, { childList: true }]));
+  registrations.set(root, { attributes: true, subtree: true, attributeFilter: ['selected'] });
+  registrations.set(row, { childList: true });
+  const attributes = (target, attributeName) => matches(registrations, { type: 'attributes', target, attributeName }, 'runtime-errors');
+  assert.equal(attributes(label, 'selected'), true);
+  assert.equal(attributes(label, 'class'), false);
+  assert.equal(matches(registrations, { type: 'childList', target: row }), true);
+  assert.equal(matches(registrations, { type: 'childList', target: label }), false);
+  const shadowRoot = { host: root, contains: root.contains };
+  row.parentNode = shadowRoot;
+  assert.equal(attributes(label, 'selected'), false);
+  registrations.set(shadowRoot, { characterData: true, subtree: true });
+  assert.equal(matches(registrations, { type: 'characterData', target: label }), true);
+  row.parentNode = null;
+  assert.equal(matches(registrations, { type: 'characterData', target: label }), false);
+});
+
 test('eligible subtree records still check their live DOM containment', () => {
   const t = tree();
   const registrations = new Map([[t.root, { childList: true, subtree: true }]]);

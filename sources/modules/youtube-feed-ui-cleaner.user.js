@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    Citizen.youtube.feed-ui-cleaner
-// @version      2.44
+// @version      2.48
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       Citizen
 // @updateURL    none
@@ -137,7 +137,8 @@
   const FEED_SURFACE_SELECTOR = [
     'ytd-browse ytd-rich-grid-renderer',
     'ytd-two-column-browse-results-renderer ytd-rich-grid-renderer',
-    'ytd-two-column-search-results-renderer #contents',
+    'ytd-search ytd-section-list-renderer',
+    'ytd-two-column-search-results-renderer',
   ].join(',');
 
   const FEED_CONTENTS_SELECTOR = 'ytd-browse ytd-rich-grid-renderer #contents.ytd-rich-grid-renderer';
@@ -171,12 +172,29 @@
     return Boolean(el.closest(EXCLUDED_ANCESTOR_SELECTORS));
   }
 
-  function isMixBadge(el) {
-    return /^mix$/i.test(getText(el));
+  function visibleFilterLabel(el, card) {
+    // The card itself can already be hidden by a filter. Only inspect
+    // the label branch below it, including nested accessibility text.
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let value = '';
+    nextText: while (walker.nextNode()) {
+      for (let node = walker.currentNode.parentElement; node && node !== card; node = node.parentElement) {
+        if (node.hidden) continue nextText;
+        if (node.parentElement === card && confirmations.has(card)) continue;
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') continue nextText;
+      }
+      value += walker.currentNode.nodeValue;
+    }
+    return value.replace(/\s+/g, ' ').trim();
   }
 
-  function isFullPodcastLink(el) {
-    return /^view full podcast$/i.test(getText(el));
+  function isMixBadge(el, card) {
+    return /mix/i.test(el.textContent) && /^mix$/i.test(visibleFilterLabel(el, card));
+  }
+
+  function isFullPodcastLink(el, card) {
+    return /podcast/i.test(el.textContent) && /^view full podcast$/i.test(visibleFilterLabel(el, card));
   }
 
   function isMembersOnlyMatch(el, card) {
@@ -206,6 +224,16 @@
       [...el.querySelectorAll('.ytContentMetadataViewModelMetadataText,.yt-content-metadata-view-model__metadata-text')]
         .some(node => !node.closest(creatorLink) && !node.querySelector(creatorLink) && !isHiddenBadgePart(node) && label(node));
   }
+
+  // The feed and player styles share this route marker. YouTube can reuse
+  // already filtered cards, including their attributes, during navigation.
+  const CHANNEL_PAGE = 'data-ytms-channel-page';
+  function syncChannelPage() {
+    const channel = /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)(?:\/|$)/.test(location.pathname);
+    document.documentElement.toggleAttribute(CHANNEL_PAGE, channel);
+    return channel;
+  }
+  let onChannel = syncChannelPage();
 
   function getFilterProfileName() {
     if (location.pathname === '/' || location.pathname === '/feed/recommended') {
@@ -238,8 +266,7 @@
 
   function isChannelAgeFeedRoute() {
     return location.pathname === '/' || location.pathname === '/feed/recommended' ||
-      location.pathname === '/feed/subscriptions' || location.pathname === '/results' ||
-      /^\/(?:channel\/UC[A-Za-z0-9_-]{22}|@[^/]+|c\/[^/]+|user\/[^/]+)(?:\/(?:videos|streams|featured))?\/?$/.test(location.pathname);
+      location.pathname === '/feed/subscriptions' || location.pathname === '/results';
   }
 
   const CARD_FILTERS = [
@@ -247,7 +274,7 @@
       key: 'channelAge',
       reason: 'Channel age',
       selector: `${OUTER_CONTAINER_SELECTORS},${INNER_CONTAINER_SELECTORS}`,
-      matches: (_el, card) => channelAge && isChannelAgeFeedRoute() && channelAge.cardFilterReason(card),
+      matches: (_el, card) => channelAge.cardFilterReason(card),
     },
     {
       key: 'mixes',
@@ -311,7 +338,8 @@
       if (selector.includes('guide-section') || selector.includes('guide-collapsible') || selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections !== false;
       return CONFIG.hideGuideFooter !== false;
     });
-    return enabled.length ? buildHideCss(enabled) : '';
+    return enabled.length ? buildHideCss(enabled.map(selector =>
+      selector.startsWith('ytd-browse ') ? `:root:not([${CHANNEL_PAGE}]) ${selector}` : selector)) : '';
   }
 
   function buildFeedGridCss() {
@@ -373,7 +401,7 @@
       display: none !important;
     }
 
-    :root:not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
+    :root:not([${CHANNEL_PAGE}]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
       display: none !important;
     }
 
@@ -620,8 +648,8 @@
     const profile = getFilterProfile();
 
     CARD_FILTERS.forEach((filter) => {
-      if (!filter.permanent && profile[filter.key] === false) return;
-      if (filter.key === 'channelAge' && !channelAge?.hasEnabledRules()) return;
+      if (!filter.permanent && (onChannel || profile[filter.key] === false)) return;
+      if (filter.key === 'channelAge' && (!isChannelAgeFeedRoute() || !channelAge?.hasEnabledRules())) return;
       const ageCheckedContainers = filter.key === 'channelAge' ? new Set() : null;
 
       collectMatchingElements(root, filter.selector).forEach((el) => {
@@ -735,7 +763,7 @@
   function updateFilterToggle() {
     filterToggleUpdateFrame = 0;
     const existing = document.getElementById(FILTER_TOGGLE_ID);
-    if (!CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
+    if (onChannel || !CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
       existing?.remove();
       setFilteredItemsRevealed(false);
       return;
@@ -862,7 +890,7 @@
     return Boolean(player?.closest('ytd-video-preview'));
   }
 
-  function mutationCanAffectFiltering(mutation, targetScopes, profile) {
+  function mutationCanAffectFiltering(mutation, targetScopes, profile, visibilitySelector, badgeSelector) {
     const element = mutation.target?.nodeType === Node.ELEMENT_NODE ? mutation.target : mutation.target?.parentElement;
     if (!element) return mutation.type === 'childList';
     // Playback animation/caption changes are not feed metadata. Keep outer
@@ -876,12 +904,23 @@
     if (mutation.type === 'childList') return true;
 
     const { membersOnly, mixes } = profile;
+    if (visibilitySelector && ['hidden','class','style'].includes(mutation.attributeName)) {
+      // All records in this batch see the same final DOM. Keep checking each
+      // old class below, since an earlier record may have removed a badge.
+      if (scope.affectsVisibility === undefined) {
+        scope.affectsVisibility = Boolean((element.closest(visibilitySelector) ||
+          (element.firstElementChild && element.querySelector(visibilitySelector))) &&
+          element.closest(OUTER_CONTAINER_SELECTORS + ',' + INNER_CONTAINER_SELECTORS));
+      }
+      if (scope.affectsVisibility) return true;
+    }
+    if (mutation.attributeName === 'style') return false;
     if (mutation.attributeName === 'hidden') {
       return Boolean(membersOnly && element.closest(FEED_SURFACE_SELECTOR) &&
         (element.closest(MEMBERS_ONLY_SELECTOR) || element.querySelector(MEMBERS_ONLY_SELECTOR)));
     }
     if (['class', 'title', 'aria-label'].includes(mutation.attributeName)) {
-      scope.inBadge ??= Boolean(membersOnly && element.closest(MEMBERS_ONLY_SELECTOR) || mixes && element.closest(MIX_BADGE_SELECTOR));
+      scope.inBadge ??= Boolean(badgeSelector && element.closest(badgeSelector));
       if (scope.inBadge) return true;
       // A recycled renderer may lose its badge class before delivery.
       return mutation.attributeName === 'class' && (
@@ -908,8 +947,12 @@
   const observer = new MutationObserver((mutations) => {
     const targetScopes = new Map();
     const profile = getFilterProfile();
+    const visibilitySelector = [profile.mixes && MIX_BADGE_SELECTOR, profile.podcasts && PODCAST_LINK_SELECTOR,
+      channelAge?.hasEnabledRules() && MEMBERS_ONLY_CREATOR_LINK_SELECTOR].filter(Boolean).join(',');
+    const badgeSelector = [profile.membersOnly && MEMBERS_ONLY_SELECTOR, profile.mixes && MIX_BADGE_SELECTOR].filter(Boolean).join(',');
     let toggleDirty = false;
     for (const mutation of mutations) {
+      if (typeof suite !== 'undefined' && suite.isUnrelatedFeedDecorationMutation?.(mutation)) continue;
       if (mutation.type === 'attributes' && mutation.attributeName?.startsWith('data-ytms-discovery-')) {
         toggleDirty = true;
         continue; // Summary only: do not feed an owned filter result back into card filtering.
@@ -925,7 +968,7 @@
           scheduleHistoryActions();
         }
       }
-      if (!mutationCanAffectFiltering(mutation, targetScopes, profile)) continue;
+      if (!mutationCanAffectFiltering(mutation, targetScopes, profile, visibilitySelector, badgeSelector)) continue;
 
       if (mutation.type !== 'childList') {
         const cleanUpRoot = getMutationCleanUpRoot(mutation);
@@ -948,7 +991,7 @@
         if (node.nodeType !== Node.ELEMENT_NODE) continue;
         // Detached feed roots lose their contextual ancestor selectors. Match
         // their native root identity, reusing this check for summary refresh.
-        const feedRoots = 'ytd-rich-grid-renderer,ytd-two-column-search-results-renderer';
+        const feedRoots = 'ytd-rich-grid-renderer,ytd-two-column-search-results-renderer,ytd-search,ytd-section-list-renderer';
         const removedFeed = node.matches(feedRoots) || node.querySelector(feedRoots) ||
           (mutation.target.closest?.('ytd-two-column-search-results-renderer') &&
             (node.id === 'contents' || node.querySelector('[id="contents"]')));
@@ -973,6 +1016,7 @@
   const OBSERVER_OPTIONS = {
     attributeFilter: [
       'href',
+      'style',
       'class',
       'aria-label',
       'hidden',
@@ -1025,6 +1069,7 @@
   const routeKey = () => location.pathname + (location.search || '');
   let currentRoute = routeKey();
   function reconcileRoute(event) {
+    onChannel = syncChannelPage();
     reconcileConfirmations(document);
     const nextRoute = routeKey();
     if (currentRoute !== nextRoute || event?.type === 'pageshow') {

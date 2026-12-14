@@ -3,43 +3,43 @@
   "modules": {
     "commentCleaner": {
       "path": "sources/modules/youtube-comment-cleaner.user.js",
-      "version": "1.33",
-      "sha256": "f0d6b4d3c3be73173b669a3a633a9cf9933a8eb02fcca7ffdb89e5281cc6e533"
+      "version": "1.37",
+      "sha256": "52d105a812a94be9046d4fc6eb90830bca86379dec6f3110c3fe92cab41eb5b7"
     },
     "feedUiCleaner": {
       "path": "sources/modules/youtube-feed-ui-cleaner.user.js",
-      "version": "2.44",
-      "sha256": "72764333a811eb1e14a81f17b3ada46afc7410574aec465a68b1ba7590a846fc"
+      "version": "2.48",
+      "sha256": "8f04eb75f0f0ee3c034a44e22a520854c117cbbfb166e34adbeb542bc34f00e7"
     },
     "miniplayerButtonRestorer": {
       "path": "sources/modules/youtube-miniplayer-button-restorer.user.js",
-      "version": "1.20",
-      "sha256": "cbec969e47722865b83ef79b845a27146404a58ad23e781d4166c0f7359934d9"
+      "version": "1.21",
+      "sha256": "ca1f31853dd521a5b259a0a2a69f23b39450d2d4f16cb6db9bbd7e92c10a63a9"
     },
     "pageCoherence": {
       "path": "sources/modules/youtube-page-coherence.user.js",
-      "version": "1.17",
-      "sha256": "a7236321af5681021fb56b16fad00da0c2e4322db045a13ce847fe627db85ae3"
+      "version": "1.18",
+      "sha256": "aebec86c7543f16c448c76d43cc665e9dc4c07e348b47ef49852c412494f1bc8"
     },
     "playerPreferencesLite": {
       "path": "sources/modules/youtube-player-preferences-lite.user.js",
-      "version": "1.143",
-      "sha256": "47ea814660cd21027976aef26ecf80434ee1988b602fb967393b17f277f9be4b"
+      "version": "1.154",
+      "sha256": "df4300e9fbd53f6d58bd6ed4977227013627fdd00914bc8b4b397600f1adee99"
     },
     "scrollMiniplayer": {
       "path": "sources/modules/youtube-scroll-miniplayer.user.js",
-      "version": "5.44",
-      "sha256": "8a8020da92de7ae96d703c6c4ec79a1cb2f44dbb2683194a0e9e16adef981528"
+      "version": "5.48",
+      "sha256": "f1373a18d76c1c9b2f168bd32967b2a484e78f25e63e08201f0d0834ac0690ed"
     },
     "suiteSettings": {
       "path": "sources/modules/youtube-suite-settings.user.js",
-      "version": "1.88",
-      "sha256": "efb28412aa56ef120fb77b66ba3b3f1ec5dad0407fdafc1304d26904864422ea"
+      "version": "1.91",
+      "sha256": "349f08e91d0b41e9d8047d0112b5046a9bdc972dd7d64de6864f5ed41192ca78"
     },
     "watchLayoutCleaner": {
       "path": "sources/modules/youtube-watch-layout-cleaner.user.js",
-      "version": "1.118",
-      "sha256": "205e74a69b72ba37468ec135d72613238fe2615623e980f1cf1fd765a81e5ab4"
+      "version": "1.128",
+      "sha256": "c55f8d13cc0cec9cd4a6840487c7fa635cd76d4d237ecfad383f32801e5745e9"
     }
   }
 }

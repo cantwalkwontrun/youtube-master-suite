@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Miniplayer Button Restorer
 // @namespace    Citizen.youtube.miniplayer-button-restorer
-// @version      1.20
+// @version      1.21
 // @description  Restores a Miniplayer button to YouTube watch and live player controls, falling back to the native miniplayer shortcut when needed.
 // @author       Citizen
 // @updateURL    none
@@ -717,9 +717,9 @@
     if (observedControls?.isConnected && muts.length && muts.every(isUnrelatedContentMutation)) return;
     // The narrow observer owns changes inside the current toolbar. This broad
     // child-list observer only discovers its initial creation or replacement.
-    if (observedControls?.isConnected && getPlayerEl()?.contains(observedControls) &&
+    if (observedControls?.isConnected &&
         !muts.some(mutation => [...mutation.addedNodes, ...mutation.removedNodes].some(node =>
-          node.matches?.(RIGHT_CONTROLS_SELECTOR) || node.querySelector?.(RIGHT_CONTROLS_SELECTOR)))) return;
+          node.matches?.(PLAYER_TOPOLOGY_SELECTOR) || node.querySelector?.(PLAYER_TOPOLOGY_SELECTOR)))) return;
 
     for (const m of muts) {
       if (

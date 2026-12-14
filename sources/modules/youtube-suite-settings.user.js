@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    Citizen.youtube.suite-settings
-// @version      1.88
+// @version      1.91
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      GNU GPLv3
@@ -148,7 +148,7 @@
       DESCRIPTIONS[feature.key] = feature.description;
     }
     let saved = settings.read();
-    let savingPreferences = false;
+    let savingPreferences = false, pendingConfirmation = null;
     let draft = { ...saved };
     let menuEditor = null;
     let lastValidMiniplayerWidth = draft.miniplayerWidth;
@@ -185,7 +185,15 @@
     let searchDestination = null;
     let searchDestinationMarks = [];
     let searchDestinationRequest = null;
+    const searchHint = document.createElement('span');
+    searchHint.className = 'description'; searchHint.id = 'ytms-search-prerequisite'; searchHint.setAttribute('role', 'status');
+    function clearSearchHint() {
+      if (!searchHint.parentNode) return;
+      searchHint.remove();
+      searchHint.textContent = '';
+    }
     function clearSearchDestination() {
+      clearSearchHint();
       searchDestination?.classList.remove('settings-search-destination');
       searchDestination = null;
       searchDestinationRequest = null;
@@ -444,6 +452,11 @@
     function samePreferences(left, right) {
       return preferenceKeys.every(key => samePreference(key, left[key], right[key]));
     }
+    // The live player corner has a separate record and lock. A change there
+    // must not invalidate an otherwise identical main settings receipt.
+    function matchesMain(left, right) {
+      return preferenceKeys.every(key => key === 'corner' || samePreference(key, left[key], right[key]));
+    }
     function primaryActionState() {
       const invalid = (menuEditor && !menuEditor.isValid()) || (draft.colourMode === 'custom' && ['viewer', 'owner'].some(name => !normaliseHex($(`${name}-hex`).value))) ||
         (draft.miniplayerSizeMode === 'custom' && !validSizeWidth(draft.miniplayerWidth));
@@ -512,10 +525,10 @@
     }
     function updatePrimaryAction() {
       const state = primaryActionState();
-      const reload = !externalConflict && !state.dirty && state.pendingReload;
+      const reload = !pendingConfirmation && !externalConflict && !state.dirty && state.pendingReload;
       if (!reload) clearReloadConfirmation();
-      const button = $('save-preview'), label = reload ? 'Reload now' : 'Save', action = reload ? 'reload' : 'save';
-      const disabled = externalConflict || state.invalid || state.inaccessible || (!state.dirty && !state.pendingReload);
+      const button = $('save-preview'), label = pendingConfirmation ? 'Retry save' : reload ? 'Reload now' : 'Save', action = reload ? 'reload' : 'save';
+      const disabled = externalConflict || (!pendingConfirmation && (state.invalid || state.inaccessible || (!state.dirty && !state.pendingReload)));
       if (button.textContent !== label) button.textContent = label;
       if (button.dataset.action !== action) button.dataset.action = action;
       if (button.disabled !== disabled) button.disabled = disabled;
@@ -531,6 +544,7 @@
     function reconcileStoredPreferences() {
       if (!panelSession || !dialog.open) return true;
       const current = settings.read();
+      if (pendingConfirmation && matchesMain(current, pendingConfirmation)) return true;
       if (samePreferences(current, saved)) {
         // The corner storage event can arrive after a settings event already
         // adopted the new saved values. The miniplayer applies that corner on
@@ -615,7 +629,7 @@
         $(`${name}-hex`).value = draft[`${name}Colour`];
         $(`${name}-hex`).setAttribute('aria-invalid', 'false'); $(`${name}-error`).hidden = true;
       }
-      if (!selected || [...selected].some(key => key.startsWith('menu'))) menuEditor.refresh();
+      if (!selected || selected.has('menuLayout')) menuEditor.refresh();
       updateColours();
       syncFeatureDependencies();
     }
@@ -710,6 +724,7 @@
       if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
     });
     function markDraftChanged() {
+      clearSearchHint();
       clearReloadConfirmation();
       if (externalConflict) showConflictNotice();
       else setHidden($('settings-status'), true);
@@ -779,6 +794,39 @@
     });
     $('save-preview').addEventListener('click', async event => {
       if (!event.isTrusted || !panelSession || !dialog.open || savingPreferences) return;
+      if (pendingConfirmation) {
+        // Finish the protected receipt before comparing drafts. Never replay
+        // the main write, and keep edits made since the failed confirmation.
+        const expected = pendingConfirmation;
+        savingPreferences = true;
+        let retry;
+        try {
+          retry = await suite.writeSettings(() => ({ ok: matchesMain(settings.read(), expected) }));
+        } finally { savingPreferences = false; }
+        const current = settings.read();
+        if (retry.ok && matchesMain(current, expected)) {
+          pendingConfirmation = null;
+          saved = current;
+          if (draft.corner === expected.corner && draft.corner !== current.corner) {
+            draft.corner = current.corner;
+            if (panelSession && dialog.open) populate();
+          }
+          externalConflict = false;
+        } else if (!matchesMain(current, expected)) {
+          pendingConfirmation = null;
+          externalConflict = true;
+          if (panelSession && dialog.open) { updatePrimaryAction(); showConflictNotice(); }
+          return;
+        }
+        if (!panelSession || !dialog.open) return;
+        const state = updatePrimaryAction();
+        $('settings-status').hidden = false;
+        $('settings-status').textContent = pendingConfirmation
+          ? retry.error || 'Settings changed. Review the current settings before saving.'
+          : state.dirty ? 'Save confirmed. Your newer changes are still unsaved.'
+            : state.pendingReload ? 'Saved. Please reload this page.' : 'Saved. No reload needed.';
+        return;
+      }
       if (!reconcileStoredPreferences()) return;
       const state = updatePrimaryAction();
       if ($('save-preview').disabled) return;
@@ -792,7 +840,10 @@
       let result;
       try {
         result = await suite.writeSettings(() => {
-          if (!dialog.open || !reconcileStoredPreferences() || baseline !== saved || !samePreferences(confirmed, draft)) {
+          // Invalid text remains in the editor while the model holds its last
+          // valid value. Comparing models alone misses edits during the wait.
+          if (!dialog.open || !reconcileStoredPreferences() || baseline !== saved ||
+              !samePreferences(confirmed, draft) || primaryActionState().invalid) {
             return { ok: false, error: 'Settings changed while waiting to save. Review your draft and try again.' };
           }
           return settings.save(confirmed);
@@ -801,18 +852,29 @@
         savingPreferences = false;
         $('save-preview').removeAttribute('aria-busy');
       }
+      if (result.unconfirmed && matchesMain(settings.read(), confirmed)) {
+        pendingConfirmation = confirmed;
+        externalConflict = false;
+      }
       if (!dialog.open || baseline !== saved) return;
       if (result.ok) { saved = result.values; draft = { ...saved }; }
       const next = updatePrimaryAction();
       $('settings-status').hidden = false;
-      $('settings-status').textContent = !result.ok ? result.error : next.pendingReload
+      $('settings-status').textContent = !result.ok ? result.error
+        : next.dirty ? 'Earlier changes saved. Your newer edits are still unsaved.'
+        : next.pendingReload
         ? 'Saved. Please reload this page.'
         : 'Saved. No reload needed.';
     });
     supportPanel = suite.createSettingsSupportPanel(document, suite, {
       isActive: () => panelSession && dialog.open && !searchActive && currentTab === 'support',
       hasDraft: () => externalConflict || primaryActionState().dirty || channelManager.hasDraft(),
+      onUnconfirmed: () => {
+        $('settings-status').hidden = false;
+        $('settings-status').textContent = 'Backup confirmation pending. Retry confirmation in Support.';
+      },
       onRestored: result => {
+        pendingConfirmation = null;
         clearReloadConfirmation();
         saved = result.values; draft = { ...saved }; externalConflict = false;
         closePicker(false); populate(); renderChannelRules();
@@ -826,10 +888,12 @@
     // Search is a local index of static setting labels, not a copy of controls,
     // saved channel data, diagnostic reports or current setting values.
     const addSearchEntry = (tab, target, title, description, extras = '') => {
-      searchIndex.push({ tab, target, title, description,
-        text: `${title} ${description} ${extras} ${$(`tab-${tab}`).textContent}`.toLocaleLowerCase() });
+      const section = tab ? $(`tab-${tab}`).textContent : 'Settings';
+      searchIndex.push({ tab, target, title, description, section, titleKey: title.toLocaleLowerCase(),
+        text: `${title} ${description} ${extras} ${section}`.toLocaleLowerCase() });
     };
-    addSearchEntry('comments', 'colour-mode', 'Name colours', 'Viewer names, uploader names and creator/pinned badges.', 'colour color preset palette');
+    addSearchEntry(null, 'restore-defaults', 'Restore all settings', 'Restore defaults in your draft. Saved channel filters are unchanged.', 'reset defaults');
+    addSearchEntry('comments', 'colour-mode', 'Name colours', 'Viewer names, uploader names and creator/pinned badges.', 'colour color mode preset palette');
     addSearchEntry('comments', 'palette', 'Palette', 'Theme-adaptive colours for viewer and uploader names.', 'preset');
     addSearchEntry('comments', 'viewer-hex', 'Viewer name colour', 'Custom colour for viewer names.', 'color hex');
     addSearchEntry('comments', 'owner-hex', 'Uploader and pinned badge colour', 'Custom colour for uploader names and pinned badges.', 'creator owner color hex');
@@ -858,7 +922,7 @@
       addSearchEntry('extensions', `extension-${extension.id}`, extension.name, extension.description, extension.note);
     }
     addSearchEntry('credits', 'credits-logo', 'YouTube Master Suite credits', 'Author, version and licence.', 'about');
-    addSearchEntry('miniplayer', 'miniplayerSizeMode', 'Custom miniplayer width', sizeHelp.textContent, 'size resize automatic');
+    addSearchEntry('miniplayer', 'miniplayerWidth', 'Custom miniplayer width', sizeHelp.textContent, 'size resize automatic');
     addSearchEntry('player', 'playhead-marker-heading', 'Playback marker image', 'Choose a local image to replace the red playback dot.', 'playhead picture scrubber');
     addSearchEntry('credits', 'updates-heading', 'Check for script updates', 'Check a release source and open Tampermonkey to install an update.', 'latest version install');
     addSearchEntry('javascript', 'custom-js-heading', 'Custom JavaScript',
@@ -923,7 +987,10 @@
       $('restore-section-defaults').disabled = true;
       if (channelFooterHost) channelFooterHost.hidden = true;
       panelFooter.classList.remove('ytms-channels-active');
-      const matches = searchIndex.filter(entry => terms.every(term => entry.text.includes(term)));
+      const query = terms.join(' ');
+      const rank = entry => entry.titleKey === query ? 0 : terms.every(term => entry.titleKey.includes(term)) ? 1 : 2;
+      const matches = searchIndex.filter(entry => terms.every(term => entry.text.includes(term)))
+        .sort((left, right) => rank(left) - rank(right));
       const highlightPattern = new RegExp([...new Set(terms)].sort((a, b) => b.length - a.length)
         .map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'giu');
       searchStatus.textContent = matches.length === 0 ? 'No settings found' :
@@ -935,32 +1002,50 @@
       }
       for (const entry of matches) {
         const result = document.createElement('button'); result.type = 'button'; result.className = 'settings-search-result';
-        result.dataset.tab = entry.tab; result.dataset.target = entry.target;
+        result.dataset.tab = entry.tab || 'settings'; result.dataset.target = entry.target;
         const title = document.createElement('span'); title.className = 'settings-search-title';
         highlightSearchText(title, entry.title, highlightPattern);
         const section = document.createElement('span'); section.className = 'settings-search-section';
-        highlightSearchText(section, $(`tab-${entry.tab}`).textContent, highlightPattern);
+        highlightSearchText(section, entry.section, highlightPattern);
         const description = document.createElement('span'); description.className = 'settings-search-description';
         highlightSearchText(description, entry.description, highlightPattern);
         result.append(title, section, description);
         const activateResult = () => {
-          selectTab(entry.tab);
+          // The Channels footer only shows filter controls. Use a regular
+          // footer for a global result, without invoking its action.
+          selectTab(entry.tab || (currentTab === 'channels' ? 'comments' : currentTab));
           let target = entry.target === 'channel-age' ? $('channel-search') || ageRow : $(entry.target);
           if (entry.tab === 'interface' && (entry.target.startsWith('menu') || entry.target === 'menu-order')) menuDetails.open = true;
           if (entry.target === 'menu-order') target = menuOrderHeading;
           if (Object.hasOwn(menuSearchActions, entry.target)) target = menuEditor.focusAction(menuSearchActions[entry.target]);
           if (entry.target === 'credits-logo') target = heading;
           if (entry.tab === 'extensions') target = target?.querySelector('h4') || target;
-          // Custom colour controls are conditional; do not change the user's
-          // draft just to expose one. Take them to the controlling selector.
-          if (!target || target.closest('[hidden]')) target = entry.tab === 'comments' ? $('colour-mode') : $(`tab-${entry.tab}`);
-          const controller = { snapshotFormat: 'snapshotButton', snapshotQuality: draft.snapshotButton ? 'snapshotFormat' : 'snapshotButton',
-            lowViewThreshold: 'hideFeedLowViews', theatreHideHeader: 'fullWindowTheatre', shortsHideMetadata: 'redirectShorts',
-            shortsHideActions: 'redirectShorts', shortsHideRelated: 'redirectShorts', shortsHideMusic: 'redirectShorts', shortsHideRemix: 'redirectShorts' };
-          if (target.disabled && controller[entry.target]) target = $(controller[entry.target]) || target;
+          // Explain how to reach a conditional setting without changing the draft.
+          let hint = '';
+          if (!target || target.closest('[hidden]') || target.disabled) {
+            const prerequisite = {
+              palette: ['colour-mode', 'Choose Preset palette'],
+              'viewer-hex': ['colour-mode', 'Choose Custom'],
+              'owner-hex': ['colour-mode', 'Choose Custom'],
+              miniplayerWidth: ['miniplayerSizeMode', 'Choose Custom width'],
+              snapshotFormat: ['snapshotButton', 'Turn on Show Take snapshot button'],
+              snapshotQuality: draft.snapshotButton ? ['snapshotFormat', 'Choose JPEG']
+                : ['snapshotButton', 'Turn on Show Take snapshot button and choose JPEG'],
+              lowViewThreshold: ['hideFeedLowViews', 'Turn on Hide low-view videos'],
+              theatreHideHeader: ['fullWindowTheatre', 'Turn on Full-window theatre view'],
+            }[entry.target] || (entry.target.startsWith('shortsHide') && ['redirectShorts', 'Turn off Redirect Shorts to watch pages']);
+            if (prerequisite) {
+              target = $(prerequisite[0]);
+              hint = `${prerequisite[1]} to access “${entry.title}”.`;
+            } else target = $(`tab-${currentTab}`);
+          }
           for (let details = target.closest('details'); details; details = details.parentElement?.closest('details')) details.open = true;
           if (!target.matches('button, input, select, textarea, a[href], [tabindex]')) target.tabIndex = -1;
           highlightSearchDestination(target, highlightPattern);
+          if (hint) {
+            searchHint.textContent = hint;
+            target.labels?.[0]?.append(searchHint);
+          }
           target.focus({ preventScroll: true }); searchDestination.scrollIntoView({ block: 'nearest' });
         };
         searchActions.set(result, activateResult);
@@ -1155,6 +1240,9 @@
     playerTarget = target;
     const controls = target?.controls;
     if (!controls) { playerButton?.remove(); hidePlayerTooltip(); return; }
+    if (!playerButton || !controls.contains(playerButton)) {
+      for (const copy of controls.querySelectorAll('#' + PLAYER_BUTTON_ID)) copy.remove();
+    }
     if (!playerButton) {
       playerButton = document.createElement('button');
       playerButton.id = PLAYER_BUTTON_ID; playerButton.type = 'button'; playerButton.className = 'ytp-button';

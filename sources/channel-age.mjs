@@ -19,8 +19,18 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
 
   function label(input) {
     return typeof input === "string"
-      ? input.replace(/[\u0000-\u001f\u007f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 100)
+      ? input.replace(/[\u0000-\u001f\u007f<>\ud800-\udfff]/gu, "").replace(/\s+/g, " ").trim()
+        .slice(0, 100).replace(/[\ud800-\udfff]/gu, "").trimEnd()
       : "";
+  }
+
+  // Old saves shortened a clean name after trimming it. Accept just the
+  // boundary space or split surrogate they could leave in local storage.
+  function legacyTruncation(name) {
+    return typeof name === "string" && name.length === 100 &&
+      /[ \ud800-\udbff]$/.test(name) &&
+      label(name.slice(0, 99) + "x") === name.slice(0, 99) + "x" &&
+      !name.endsWith("  ");
   }
 
   function validateRules(input) {
@@ -67,7 +77,8 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
       if (normalised.length !== record.rules.length) return false;
       return record.rules.every((rule, index) =>
         Object.keys(rule).every(name => allowed.includes(name) &&
-          JSON.stringify(rule[name]) === JSON.stringify(normalised[index][name])));
+          (JSON.stringify(rule[name]) === JSON.stringify(normalised[index][name]) ||
+           (name === "name" && legacyTruncation(rule.name)))));
     } catch { return false; }
   }
 
@@ -204,6 +215,19 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     } catch { return null; }
   }
 
+  function hiddenByline(anchor, card) {
+    // Test the byline itself, even when a previous filter hides its card.
+    for (let node = anchor; node && node !== card; node = node.parentElement) {
+      if (node.hidden) return true;
+      // A confirmation temporarily suppresses every direct native child.
+      // Its own CSS must not invalidate the creator behind the Undo action.
+      if (node.parentElement === card && card.getAttribute?.('data-ytms-channel-filter-confirmation') === '1') continue;
+      const css = node.ownerDocument?.defaultView?.getComputedStyle(node);
+      if (css && (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse')) return true;
+    }
+    return false;
+  }
+
   function channelCandidatesFromRecords(card, data) {
     const candidates = new Map();
     const groups = [], domGroups = new Map();
@@ -220,6 +244,7 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
       if (!existing || (named && (!existing.name || priority > existing.priority))) candidates.set(channelId, { channelId, name: named, priority });
     }
     for (const anchor of Array.from(card.querySelectorAll(bylineSelector)).slice(0, 20)) {
+      if (hiddenByline(anchor, card)) continue;
       const href = anchor.getAttribute("href") || "";
       add(href.startsWith("/channel/") ? `https://www.youtube.com${href}` : href, anchor.textContent, 3);
       const value = normaliseChannelId(href.startsWith('/channel/') ? `https://www.youtube.com${href}` : href) || handleFromUrl(href)?.url;
@@ -294,7 +319,9 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
       add(command.commandMetadata?.webCommandMetadata?.url, name, id);
       add(command.urlEndpoint?.url, name, id);
     }
-    for (const anchor of Array.from(card.querySelectorAll(bylineSelector)).slice(0, 20)) add(anchor.getAttribute('href'), anchor.textContent);
+    for (const anchor of Array.from(card.querySelectorAll(bylineSelector)).slice(0, 20)) {
+      if (!hiddenByline(anchor, card)) add(anchor.getAttribute('href'), anchor.textContent);
+    }
     for (const record of data) {
       const avatar = record.metadata?.lockupMetadataViewModel?.image?.decoratedAvatarViewModel;
       endpoint(avatar?.rendererContext?.commandContext?.onTap?.innertubeCommand, text(metadataParts(record)[0]?.text));
@@ -376,8 +403,7 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     return handlesFromRecords(card, records(card)).some(handle => handle.url === candidate.url);
   }
 
-  function videoIdFromCard(card) {
-    if (!card?.querySelectorAll) return null;
+  function linkedVideoIds(card) {
     const ids = new Set();
     for (const anchor of Array.from(card.querySelectorAll('a[href]')).slice(0, 40)) {
       try {
@@ -387,6 +413,12 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
         if (typeof id === 'string' && /^[\w-]{11}$/.test(id)) ids.add(id);
       } catch { /* Malformed links cannot identify a confirmation target. */ }
     }
+    return ids;
+  }
+
+  function videoIdFromCard(card) {
+    if (!card?.querySelectorAll) return null;
+    const ids = linkedVideoIds(card);
     if (ids.size !== 1) return null;
     const [id] = ids;
     for (const record of records(card)) {
@@ -429,6 +461,10 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     return cutoff(right, timestamp) - cutoff(left, timestamp);
   }
 
+  const monthNames = new Map([['sept', 8]]);
+  ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+    .forEach((name, index) => monthNames.set(name, index).set(name.slice(0, 3), index));
+
   function latestPublication(value, timestamp) {
     const source = String(value || "").replace(/\s+/g, " ").trim();
     const relative = /^(?:(?:streamed|premiered)\s+)?(\d{1,4})\s+(second|sec|minute|min|hour|hr|day|week|wk|month|mo|year|yr)s?\.?\s+ago$/i.exec(source);
@@ -452,12 +488,12 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
       if (new Date(result).toISOString().slice(0, 10) !== source.slice(0, 10)) return null;
       return source.length === 10 ? result + day - 1 : result;
     }
-    const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
-    const absolute = /^(?:(?:streamed|premiered)\s+(?:on\s+)?)?([A-Za-z]{3,9})\s+(\d{1,2}),\s+(\d{4})$/i.exec(source)
-      || /^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})$/.exec(source);
+    const dateText = source.replace(/^(?:streamed|premiered)\s+(?:on\s+)?/i, '');
+    const absolute = /^([A-Za-z]{3,9})\s+(\d{1,2}),\s+(\d{4})$/.exec(dateText)
+      || /^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})$/.exec(dateText);
     if (!absolute) return null;
     const monthFirst = /^[A-Za-z]/.test(absolute[1]);
-    const month = months[(monthFirst ? absolute[1] : absolute[2]).slice(0, 3).toLowerCase()];
+    const month = monthNames.get((monthFirst ? absolute[1] : absolute[2]).toLowerCase());
     const date = Number(monthFirst ? absolute[2] : absolute[1]);
     const year = Number(absolute[3]);
     if (month === undefined || year < 2005 || year > 9999 || date < 1 || date > 31) return null;
@@ -466,7 +502,7 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     return result.getTime() + day - 1;
   }
 
-  function isOlderThanRule(card, rule, data) {
+  function exceedsAgeLimit(card, rules, data) {
     const timestamp = Number(now());
     if (!Number.isFinite(timestamp)) return false;
     if (liveOrUpcoming(card, data)) return false;
@@ -482,7 +518,9 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     const publications = dates.map(value => latestPublication(value, timestamp)).filter(value => value !== null);
     // A fresh DOM date alongside stale renderer data must keep the card visible
     // while YouTube recycles it. Ambiguous dates therefore fail open.
-    return publications.length > 0 && Math.max(...publications) < cutoff(rule, timestamp);
+    if (!publications.length) return false;
+    const latest = Math.max(...publications);
+    return rules.some(rule => latest < cutoff(rule, timestamp));
   }
 
   function cardFilterReason(card) {
@@ -493,11 +531,22 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     if (!['unique', 'multiple'].includes(identity.status)) return null;
     const rules = identity.channels.map(channel => enabledRules.get(channel.channelId)).filter(Boolean);
     if (!rules.length) return null;
+    // Native links can advance before the renderer's owner. Preserve support
+    // for byline-only cards, but never apply a rule across conflicting videos.
+    const modelIds = new Set();
+    for (const record of data) {
+      if (record.videoId) modelIds.add(record.videoId);
+      if (record.contentType === 'LOCKUP_CONTENT_TYPE_VIDEO' && record.contentId) modelIds.add(record.contentId);
+    }
+    if (modelIds.size) {
+      for (const id of linkedVideoIds(card)) modelIds.add(id);
+      if (modelIds.size > 1) return null;
+    }
     // Suite-owned blocks are not YouTube recommendation-feedback history.
     // Deliberately hide all uploads, including undated/live cards, but only
     // on the feed surfaces selected by the caller.
     if (rules.some(rule => rule.blocked)) return "Channel hidden";
-    return rules.some(rule => isOlderThanRule(card, rule, data)) ? "Channel age" : null;
+    return exceedsAgeLimit(card, rules, data) ? "Channel age" : null;
   }
 
   function isCardTooOld(card) {
@@ -505,5 +554,5 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
   }
 
   read();
-  return { key, normaliseChannelId, validateRules, read, save, getRules, hasEnabledRules, channelFromCard, channelCandidatesFromCard, handleCandidatesFromCard, channelIdentityFromCard, rememberResolvedChannel, rememberLookup:rememberResolvedChannel, isResolvedChannel, videoIdFromCard, compareAgeLimits, cardFilterReason, isCardTooOld };
+  return { key, normaliseChannelId, validateRules, legacyTruncation, read, save, getRules, hasEnabledRules, channelFromCard, channelCandidatesFromCard, handleCandidatesFromCard, channelIdentityFromCard, rememberResolvedChannel, rememberLookup:rememberResolvedChannel, isResolvedChannel, videoIdFromCard, compareAgeLimits, cardFilterReason, isCardTooOld };
 }

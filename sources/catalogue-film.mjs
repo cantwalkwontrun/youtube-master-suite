@@ -1,8 +1,25 @@
 // Language: en-GB. Native catalogue evidence only; no title or duration guesses.
 export function classifyCatalogueFilm(card) {
   const selector = 'ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
-  const labels = [...card.querySelectorAll(selector)].map(node => (node.textContent || '').trim());
-  let catalogue = card.matches('ytd-movie-renderer') || Boolean(card.querySelector('ytd-movie-renderer,ytd-badge-supported-renderer .badge-style-type-ypc,ytd-badge-supported-renderer .badge-style-type-ypc-green,ytd-badge-supported-renderer .badge-style-type-ypc-transparent'));
+  const visibleBadge = node => {
+    if (node.closest('[hidden]')) return false;
+    // Inspect just the badge branch. The suite can hide the entire card.
+    for (let el = node; el && el !== card; el = el.parentElement) {
+      const css = el.ownerDocument.defaultView.getComputedStyle(el);
+      if (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse') return false;
+    }
+    return true;
+  };
+  const labels = [...card.querySelectorAll(selector)].filter(visibleBadge).map(node => {
+    if (!node.firstElementChild) return node.textContent.trim();
+    const walker = node.ownerDocument.createTreeWalker(node, 4);
+    let value = '';
+    for (let part = walker.nextNode(); part; part = walker.nextNode()) {
+      if (visibleBadge(part.parentElement)) value += part.data;
+    }
+    return value.trim();
+  });
+  let catalogue = card.matches('ytd-movie-renderer') || [...card.querySelectorAll('ytd-movie-renderer,ytd-badge-supported-renderer .badge-style-type-ypc,ytd-badge-supported-renderer .badge-style-type-ypc-green,ytd-badge-supported-renderer .badge-style-type-ypc-transparent')].some(visibleBadge);
   const nativeData = node => {
     try { return typeof node?.componentProps?.data === 'function' ? node.componentProps.data() : (node?.inst || node?.polymerController || node)?.data; }
     catch { return null; }
@@ -19,7 +36,7 @@ export function classifyCatalogueFilm(card) {
     for (const candidate of [model, model?.videoRenderer, model?.content?.videoRenderer, model?.movieRenderer, model?.content?.movieRenderer])
       if (Array.isArray(candidate?.badges)) candidate.badges.slice(0, 8).forEach(inspectBadge);
   }
-  for (const node of [...card.querySelectorAll('ytd-badge-supported-renderer')].slice(0, 8)) {
+  for (const node of [...card.querySelectorAll('ytd-badge-supported-renderer')].filter(visibleBadge).slice(0, 8)) {
     const data = nativeData(node);
     (Array.isArray(data) ? data.slice(0, 8) : [data]).forEach(inspectBadge);
   }

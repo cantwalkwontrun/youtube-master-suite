@@ -145,3 +145,56 @@ test('standalone fixed sizing still uses its configured width when no custom set
   assert.equal(h.pixels('width'), 960);
   assert.equal(h.pixels('height'), 540);
 });
+
+test('coalesced transitions notify native resize listeners only when the final layout needs repair', () => {
+  const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+  const bounds = rect(0, 0, 640, 360);
+  const parts = new Map([
+    ['video.html5-main-video', rect(80, 0, 480, 360)],
+    ['.ytp-chrome-bottom', rect(12, 320, 616, 40)],
+    ['.ytp-progress-bar', rect(12, 315, 616, 4)],
+  ]);
+  const player = {
+    isConnected: true, getBoundingClientRect: () => bounds,
+    querySelector: selector => parts.has(selector) ? { getBoundingClientRect: () => parts.get(selector) } : null,
+  };
+  const frames = new Map();
+  let id = 0, notifications = 0;
+  const context = {
+    Event, playerResizeFrame: 0, notifyingResize: false,
+    requestAnimationFrame(fn) { frames.set(++id, fn); return id; },
+    cancelAnimationFrame(frame) { frames.delete(frame); },
+    window: { dispatchEvent() { notifications++; context.dispatchResize(); } },
+  };
+  for (const name of ['playerFitsAfterResize', 'dispatchResize']) vm.runInNewContext(extractFunction(name), context);
+  function flush() {
+    assert.equal(frames.size, 1);
+    const [callback] = frames.values();
+    frames.clear();
+    callback();
+  }
+  context.dispatchResize(player);
+  context.dispatchResize(player);
+  flush();
+  assert.equal(notifications, 0, 'letterboxed media and fitting native chrome already have the right size');
+  for (const selector of ['.ytp-chrome-bottom', '.ytp-progress-bar']) {
+    const good = parts.get(selector);
+    for (const bad of [rect(12, 510, 616, 4), rect(12, 315, 616, 0), rect(12, -12, 616, 4)]) {
+      parts.set(selector, bad);
+      assert.equal(context.playerFitsAfterResize(player), false);
+    }
+    parts.set(selector, good);
+  }
+  parts.set('.ytp-progress-bar', rect(12, 315, 900, 4));
+  context.dispatchResize(player);
+  flush();
+  assert.equal(notifications, 1, 'a stale native seek bar receives one resize even with a re-entrant listener');
+  parts.delete('.ytp-chrome-bottom');
+  context.dispatchResize(player);
+  flush();
+  assert.equal(notifications, 2, 'an unfamiliar native layout receives the compatibility resize');
+  context.dispatchResize(player);
+  player.isConnected = false;
+  flush();
+  assert.equal(notifications, 2, 'a retired player cannot resize its replacement');
+});

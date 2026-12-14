@@ -365,16 +365,19 @@ test('History trailing slash preserves its native feedback and recognises live-v
   assert.deepEqual(await page.evaluate(()=>menuFixture.nativeCalls),['hideRecord']);
 });
 
-test('a matching Add to queue command cannot vouch for a conflicting Play next target',async t=>{
+for (const nested of [false,true]) test('a matching Add to queue command cannot vouch for a conflicting Play next target, nested '+nested,async t=>{
   const page=await open(t,{sheet:true});
-  await page.evaluate(()=>{
+  await page.evaluate(nested=>{
     const [playNext,addToQueue]=menuFixture.items;
     const tap=structuredClone(addToQueue.listItemViewModel.rendererContext.commandContext.onTap);
     const command=tap.innertubeCommand.signalServiceEndpoint.actions[0].addToPlaylistCommand;
-    command.videoId='ccccccccccc';
-    command.videoIds=[command.videoId];
+    if (nested) command.onCreateListCommand={createPlaylistServiceEndpoint:{videoIds:['ccccccccccc']}};
+    else {
+      command.videoId='ccccccccccc';
+      command.videoIds=[command.videoId];
+    }
     playNext.listItemViewModel.rendererContext.commandContext.onTap=tap;
-  });
+  },nested);
   await page.locator('#trigger').click();
   await page.waitForFunction(()=>document.documentElement.dataset.ytmsVideoMenuStatus==='queue-target-mismatch');
   assert.equal(await page.locator('[data-ytms-video-menu]').count(),0);

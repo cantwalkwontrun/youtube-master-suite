@@ -10,12 +10,15 @@ import { createFeatureCatalogue } from "./sources/feature-catalogue.mjs";
 import { installPlayerControls } from "./sources/player-controls.mjs";
 import { classifyCatalogueFilm } from './sources/catalogue-film.mjs';
 import { installDiscoveryControls } from "./sources/discovery-controls.mjs";
+import { isUnrelatedFeedDecorationMutation } from "./sources/feed-decoration-mutations.mjs";
 import { installLayoutControls } from "./sources/layout-controls.mjs";
 import { installCompactNativeQueue } from "./sources/compact-native-queue.mjs";
 import { installMiniplayerControls } from "./sources/miniplayer-controls.mjs";
 import { installMembershipOffers } from "./sources/membership-offers.mjs";
+import { installFeedbackConfirmation } from "./sources/feedback-confirmation.mjs";
 import { installCurrentQueueMenu } from "./sources/current-queue-menu.mjs";
 import { installQueueHeaderActions } from "./sources/queue-header-actions.mjs";
+import { installQueueCollapse } from "./sources/queue-collapse.mjs";
 import { installNativeMenuVisibility } from "./sources/native-menu-visibility.mjs";
 import { installWatchLaterControls } from "./sources/watch-later-controls.mjs";
 import { createSettingsDialog } from "./sources/settings-panel-dom.mjs";
@@ -38,7 +41,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.169";
+const MASTER_VERSION = "1.2.188";
 const suiteDirectory = dirname(fileURLToPath(import.meta.url));
 const outputPath = join(suiteDirectory, "youtube-master-suite.user.js");
 const releaseManifestPath = join(suiteDirectory, "release-manifest.json");
@@ -391,19 +394,28 @@ function mutationMatchesRegistrations(
     return false;
   }
 
-  for (const [target, options] of registrations) {
-    // Reject irrelevant types/attributes before asking the DOM about scope.
-    // Shared delivery includes records requested only by other modules.
-    const matchesType =
-      (mutation.type === "childList" && options.childList) ||
+  function matchesType(options) {
+    return (mutation.type === "childList" && options.childList) ||
       (mutation.type === "characterData" && options.characterData) ||
       (mutation.type === "attributes" && options.attributes &&
         (!options.attributeFilter || options.attributeFilter.includes(mutation.attributeName)));
-    if (!matchesType) continue;
-    if (
-      mutation.target === target ||
-      (options.subtree && target.contains(mutation.target))
-    ) {
+  }
+
+  // A queue can register hundreds of individual rows. Only the record's
+  // target and its DOM ancestors can match. parentNode stops at a shadow root,
+  // just as contains() does, and follows the live tree if nodes were moved.
+  if (registrations.size > 16) {
+    for (let node = mutation.target; node; node = node.parentNode) {
+      const options = registrations.get(node);
+      if (options && (node === mutation.target || options.subtree) && matchesType(options)) return true;
+    }
+    return false;
+  }
+
+  // Small observers can reject unrelated record types without walking the DOM.
+  for (const [target, options] of registrations) {
+    if (matchesType(options) &&
+        (mutation.target === target || (options.subtree && target.contains(mutation.target)))) {
       return true;
     }
   }
@@ -847,6 +859,11 @@ function transformModuleBody(moduleDefinition, body) {
     throw new Error(`${moduleDefinition.source}: stylesheet transform incomplete`);
   }
 
+  // The combined stylesheet replaces the standalone style elements. Keep
+  // the original identifier only if a module still references it.
+  if (transformed.match(/\bSTYLE_ID\b/g)?.length === 1) {
+    transformed = transformed.replace(/^  const STYLE_ID = "[^"]+";\n/m, "");
+  }
   return transformed;
 }
 
@@ -1543,7 +1560,7 @@ const moduleInitialisers = sourceModules
     ${JSON.stringify(phase)},
     () => {
       const MutationObserver = suite.SharedMutationObserver;
-      const GM_addStyle = (css) => suite.setStyle(${JSON.stringify(id)}, css);
+${/\bGM_addStyle\s*\(/.test(body) ? `      const GM_addStyle = (css) => suite.setStyle(${JSON.stringify(id)}, css);\n` : ""}
 
 ${body
   .split("\n")
@@ -2352,9 +2369,24 @@ ${runtimeMutationCoverageHelpers}
   const createSettingsWriteGuard = ${createSettingsWriteGuard.toString()};
   let storage;
   let storageApis;
+  // Preparations exist only during the synchronous, locked write. Both
+  // preferences and the independently saved corner use this same adapter.
+  const preparations = new Map();
+  function protectRecord(name) {
+    return (prepare, write) => {
+      preparations.set(name, prepare);
+      try { return write(); } finally { preparations.delete(name); }
+    };
+  }
+  function setProtectedRecord(name, value) {
+    preparations.get(name)?.(value);
+    return storageApis.setValue(name, value);
+  }
   const openSuiteStorage = recoverEmpty => (${initialiseIsolatedStorage.toString()})({
     createAdapter: ${createIsolatedStorage.toString()},
-    adapterOptions: { ...storageApis, getLegacyStorage: () => window.localStorage },
+    adapterOptions: { ...storageApis, getLegacyStorage: () => window.localStorage,
+      setValue: setProtectedRecord,
+    },
     locks: navigator.locks, recoverEmpty,
   });
   try {
@@ -2413,6 +2445,7 @@ ${runtimeMutationCoverageHelpers}
     setStyle,
     settings: createSuiteSettings(() => storage, () => Boolean(document.documentElement?.hasAttribute("dark")), createFeatureCatalogue(), menuLayout),
     menuLayout,
+    isUnrelatedFeedDecorationMutation: ${isUnrelatedFeedDecorationMutation.toString()},
     createMenuEditor: ${createMenuEditor.toString()},
     classifyFilm: ${classifyCatalogueFilm.toString()},
     channelAge: createChannelAgeService(() => storage),
@@ -2433,9 +2466,10 @@ ${runtimeMutationCoverageHelpers}
   const customJavascriptKey = 'yt-master-suite.custom-javascript.v1';
   suite.customJavascript = (${createCustomJavascript.toString()})({ document, window,
     getValue: (key, fallback) => storageApis.getValue(key === customJavascriptKey ? coordinationKey(key) : key, fallback),
-    setValue: (key, value) => storageApis.setValue(coordinationKey(key), value),
+    setValue: (key, value) => setProtectedRecord(coordinationKey(key), value),
     coordination: { key: customJavascriptWriteKey, getRevision: () => window.localStorage.getItem(customJavascriptWriteKey) },
     write: createSettingsWriteGuard({
+      recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(customJavascriptKey)),
       key: customJavascriptWriteKey, locks: navigator.locks,
       getCoordinationStorage: () => window.localStorage, getValue: storageApis.getValue, setValue: storageApis.setValue,
       getMainRecord: () => storageApis.getValue(coordinationKey(customJavascriptKey), null),
@@ -2443,11 +2477,13 @@ ${runtimeMutationCoverageHelpers}
     }),
   });
   const writeMainSettings = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.settings.key)),
     key: coordinationKey('yt-master-suite.settings-write.v1'), locks: navigator.locks, getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
     getMainRecord: () => storage.getItem(suite.settings.key), newRevision: () => window.crypto.randomUUID(),
   });
   suite.writeCorner = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.settings.cornerKey)),
     key: coordinationKey('yt-master-suite.corner-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
@@ -2455,9 +2491,13 @@ ${runtimeMutationCoverageHelpers}
   });
   // Every main save/restore also writes the corner. Share its lock with the
   // live player control, including when a tab's protected GM cache is delayed.
-  suite.writeSettings = (write, coordinate) => writeMainSettings(write,
-    callback => suite.writeCorner(callback, coordinate));
+  suite.writeSettings = (write, coordinate) => {
+    const checks = [];
+    return writeMainSettings(write, callback => suite.writeCorner(callback,
+      coordinate && (run => coordinate(run, undefined, checks)), checks), checks);
+  };
   suite.writeChannelFilters = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.channelAge.key)),
     key: coordinationKey('yt-master-suite.channel-filters-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
@@ -2473,17 +2513,22 @@ ${runtimeMutationCoverageHelpers}
     fetch: (...args) => window.fetch(...args),
   });
   suite.writeMarker = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.playheadMarker.key)),
     key: coordinationKey('yt-master-suite.marker-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
     getMainRecord: () => storage.getItem(suite.playheadMarker.key), newRevision: () => window.crypto.randomUUID(),
   });
   suite.writeUpdateSource = createSettingsWriteGuard({
+    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.updates.key)),
     key: coordinationKey('yt-master-suite.update-source-write.v1'), locks: navigator.locks,
     getCoordinationStorage: () => window.localStorage,
     getValue: storageApis.getValue, setValue: storageApis.setValue,
     getMainRecord: () => storage.getItem(suite.updates.key), newRevision: () => window.crypto.randomUUID(),
   });
+
+  suite.hasPendingRestore = () => [writeMainSettings, suite.writeCorner, suite.writeChannelFilters]
+    .some(guard => guard.hasPendingConfirmation());
 
   let nativeQueueLayoutStarted = false;
   suite.startNativeQueueLayout = () => {
@@ -2501,9 +2546,10 @@ ${runtimeMutationCoverageHelpers}
     if (featureControlsStarted) return;
     featureControlsStarted = true;
     const options = { document, window, preferences: suite.settings.initial, menuLayout: suite.menuLayout, classifyFilm: suite.classifyFilm,
+      isUnrelatedFeedDecorationMutation: suite.isUnrelatedFeedDecorationMutation,
       MutationObserver: SharedMutationObserver,
       reportError: () => reportModuleError('suiteSettings', 'optional controls', new Error('An optional control could not initialise.')) };
-    for (const install of [${installPlayerControls.toString()}, ${installDiscoveryControls.toString()}, ${installLayoutControls.toString()}, ${installMiniplayerControls.toString()}, ${installMembershipOffers.toString()}, ${installCurrentQueueMenu.toString()}, ${installQueueHeaderActions.toString()}, ${installNativeMenuVisibility.toString()}, ${installWatchLaterControls.toString()}]) {
+    for (const install of [${installPlayerControls.toString()}, ${installDiscoveryControls.toString()}, ${installLayoutControls.toString()}, ${installMiniplayerControls.toString()}, ${installMembershipOffers.toString()}, ${installFeedbackConfirmation.toString()}, ${installCurrentQueueMenu.toString()}, ${installQueueHeaderActions.toString()}, ${installQueueCollapse.toString()}, ${installNativeMenuVisibility.toString()}, ${installWatchLaterControls.toString()}]) {
       try { install(options); } catch { options.reportError(); }
     }
   };

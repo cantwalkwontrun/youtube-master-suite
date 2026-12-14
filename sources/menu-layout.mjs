@@ -78,7 +78,6 @@ export function createMenuLayout() {
     const order = [...new Set([...requested.filter(id => defaultOrder.includes(id)), ...defaultOrder])];
     const visibility = Object.fromEntries(Object.entries(actionSettings).map(([action, item]) =>
       [action, item.defaultVisible ? preferences[item.key] !== false : preferences[item.key] === true]));
-    visibility.hype = preferences.menuShowHype !== false;
     return { version: 1, nodes: order.flatMap(id => id === 'hype' ? [] : id === 'channelTools'
       ? grouped ? [{ id, name: 'Channel tools', parent: 'root' }] : []
       : [{ id, parent: grouped && ['channelAge', 'dontRecommend', 'report'].includes(id) ? 'channelTools' : 'root',

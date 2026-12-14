@@ -38,6 +38,20 @@ for(const [key,evidence] of [['mixes','<span class="ytThumbnailOverlayBadgeViewM
     for(const selector of ['#ordinary','#queued','#unrelated'])assert.equal(await page.locator(selector).isVisible(),true,selector);
   });
 }
+test('Mix and Podcast depend on visible evidence even when a previously filtered card is reused',async t=>{
+  const page=await open(t,{markup:
+    card('mix','Video<span class="ytThumbnailOverlayBadgeViewModelHost"><span hidden>Mix</span></span>')+
+    card('podcast','Video<div style="display:none"><a href="/playlist?list=PLfixture">View full podcast</a></div>')});
+  for(const id of ['mix','podcast'])assert.equal(await page.locator('#'+id).isVisible(),true);
+  for(const show of [true,false]){
+    await page.evaluate(show=>{
+      document.querySelector('#mix span span').hidden=!show;
+      document.querySelector('#podcast div').style.display=show?'block':'none';
+    },show);
+    await page.waitForFunction(show=>['mix','podcast'].every(id=>document.getElementById(id).hasAttribute('data-clean-up-youtube-hidden')===show),show);
+    for(const id of ['mix','podcast'])assert.equal(await page.locator('#'+id).isVisible(),!show);
+  }
+});
 for(const enabled of [false,true])test(`compactFeedSpacing ${enabled} changes actual feed padding only`,async t=>{
   const page=await open(t,{config:{hideStaticUi:false,tightenFeedGrid:enabled,filterProfiles:profiles('mixes',false)},markup:card('ordinary','Video')});
   assert.deepEqual(await page.locator('#contents').evaluate(el=>{const c=getComputedStyle(el);return[c.paddingTop,c.paddingLeft,c.paddingRight];}),enabled?['16px','24px','24px']:['0px','0px','0px']);
@@ -64,6 +78,23 @@ for(const enabled of [false,true])test(`hidePayToWatchCards ${enabled} controls 
   const page=await open(t,{kind:'player',config:{hidePayToWatchCards:enabled,enableTheaterMode:false},markup:card('target','<span class="yt-badge-shape__text">Pay to watch</span>')+card('ordinary','An ordinary video')});
   if(enabled)await page.waitForFunction(()=>document.getElementById('target').getAttribute('data-ytppl-pay-to-watch-hidden')==='1');
   assert.equal(await page.locator('#target').isVisible(),!enabled);assert.equal(await page.locator('#ordinary').isVisible(),true);assert.equal(await page.locator('#unrelated').isVisible(),true);
+});
+
+test('hidden recommendations leave the tab order while native playlist links remain reachable', async t => {
+  const page = await open(t, { kind: 'player', path: '/watch?v=aaaaaaaaaaa',
+    config: { enableTheaterMode: false, hideEndScreenRecommendationGrid: true },
+    markup: `<ytd-watch-flexy><div class="html5-video-player">
+      <button id="prior">Replay</button>
+      <div class="ytp-endscreen-content"><a class="ytp-videowall-still" href="#hidden">Recommendation</a></div>
+      <div class="ytp-ce-element"><a href="#hidden-card">End-screen card</a></div>
+      <div class="ytp-playlist-menu"><a id="playlist" class="ytp-ce-element" href="#playlist-item">Playlist</a></div>
+    </div></ytd-watch-flexy>` });
+  await page.locator('#prior').focus();
+  assert.equal(await page.locator('.ytp-videowall-still').evaluate(tile=>getComputedStyle(tile).visibility),'visible');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'playlist');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => location.hash), '#playlist-item');
 });
 
 for(const [key,configKey,nativeMarkup,opacityOnly] of [

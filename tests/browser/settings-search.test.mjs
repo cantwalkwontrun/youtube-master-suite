@@ -52,6 +52,47 @@ test('search finds settings in other tabs case-insensitively and activates the r
   assert.equal(await page.locator('#ytms-timelinePreviewSize').evaluate(el => document.activeElement === el), true);
 });
 
+test('exact extension names outrank mentions and reset synonyms focus without activating Restore', async t => {
+  const page = await pageFor(t);
+  const search = page.locator('#ytms-settings-search');
+  for (const name of ['SponsorBlock', 'Return YouTube Dislike']) {
+    await search.fill(name.toLowerCase());
+    assert.equal(await page.locator('.settings-search-title').first().textContent(), name);
+    await search.press('Enter');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), name);
+  }
+  await page.locator('#ytms-tab-feed').click();
+  const live = page.locator('#ytms-hideLiveVideos');
+  await live.check();
+  await page.locator('#ytms-tab-channels').click();
+  for (const query of ['restore defaults', 'reset defaults']) {
+    await search.fill(query);
+    await search.press('Enter');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'ytms-restore-defaults');
+    assert.equal(await live.isChecked(), true);
+  }
+});
+
+test('conditional results explain the focused prerequisite without changing preferences', async t => {
+  const page = await pageFor(t);
+  const search = page.locator('#ytms-settings-search');
+  for (const [query, key, control, hint] of [
+    ['viewer colour', 'viewer-hex', 'colour-mode', /Choose Custom/],
+    ['palette', 'palette', 'colour-mode', /Preset palette/],
+    ['JPEG snapshot quality', 'snapshotQuality', 'snapshotButton', /Turn on .*snapshot button.*JPEG/],
+    ['miniplayer width', 'miniplayerWidth', 'miniplayerSizeMode', /Choose Custom width/],
+    ['hide header', 'theatreHideHeader', 'fullWindowTheatre', /Turn on Full-window theatre/],
+  ]) {
+    await search.fill(query);
+    await page.locator(`.settings-search-result[data-target="${key}"]`).click();
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'ytms-' + control);
+    assert.match(await page.locator('#ytms-search-prerequisite').textContent(), hint);
+    assert.equal(await page.locator('#ytms-save-preview').isDisabled(), true);
+  }
+  await page.locator('#ytms-fullWindowTheatre').check();
+  assert.equal(await page.locator('#ytms-search-prerequisite').count(), 0);
+});
+
 test('search highlights literal keywords without changing result text, controls or drafts', async t => {
   const page = await pageFor(t);
   const search = page.locator('#ytms-settings-search');

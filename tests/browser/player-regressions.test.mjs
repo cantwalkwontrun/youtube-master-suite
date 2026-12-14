@@ -286,6 +286,28 @@ test("native page fullscreen scrolls to comments and releases its state on exit"
     !document.documentElement.hasAttribute("data-ytppl-fullscreen-comments"));
 });
 
+test('fullscreen comments scroll the active player when a transparent old watch remains', { timeout: 20000 }, async t => {
+  const page = await openFixture(t, { fullscreenComments: true, wheelVolume: false, theatreMode: false });
+  await page.locator('#page-fullscreen').click();
+  await page.waitForFunction(() => document.fullscreenElement === document.documentElement &&
+    document.documentElement.hasAttribute('data-ytppl-fullscreen-comments'));
+  const result = await page.evaluate(() => {
+    const app = document.querySelector('ytd-app');
+    const video = document.querySelector('ytd-watch-flexy video.html5-main-video');
+    const retained = document.createElement('ytd-watch-flexy');
+    retained.style.cssText = 'display:block;position:absolute;opacity:0;width:640px;height:360px';
+    retained.innerHTML = '<div id="movie_player" style="width:640px;height:360px"></div>';
+    app.prepend(retained);
+    app.scrollTop = 0;
+    const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 });
+    video.dispatchEvent(event);
+    return { prevented: event.defaultPrevented, scrollTop: app.scrollTop };
+  });
+  assert.equal(result.prevented, true);
+  assert.ok(result.scrollTop > 0);
+  await page.evaluate(() => document.exitFullscreen());
+});
+
 test('production coherence diagnostics omit URLs, titles and video identities', async t => {
   const page = await openFixture(t);
   const diagnostic = await page.evaluate(() => {

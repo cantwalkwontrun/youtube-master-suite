@@ -251,6 +251,37 @@ for (const generated of [false, true]) test(`modern Liked videos search follows 
   }
 });
 
+for (const modern of [false, true]) test('library search survives an in-place sidebar restamp, modern ' + modern, async t => {
+  const page = await open(t, modern ? '/playlist?list=LL' : '/playlist?list=WL',
+    { modern, watchLater: !modern, playlistSidebar: true });
+  const search = page.getByRole('searchbox');
+  const status = page.locator('#secondary > p[role=status]');
+  await search.fill('no matches');
+  await status.waitFor({ state: 'visible' });
+  await page.evaluate(async () => {
+    const host = document.querySelector('#secondary');
+    const height = host.getBoundingClientRect().height;
+    host.style.height = height + 'px';
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    host.replaceChildren(...[...host.children].map(node => node.cloneNode(true)));
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await search.inputValue(), 'no matches');
+  assert.equal(await status.count(), 1);
+  await search.fill('north');
+  await page.locator('#one').waitFor({ state: 'visible', timeout: 1500 });
+  assert.equal(await page.locator('#two').isVisible(), false);
+  assert.equal(await status.isVisible(), false);
+  await page.evaluate(async () => {
+    document.querySelector('#secondary > p[role=status]').remove();
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await status.count(), 1);
+  assert.equal(await search.inputValue(), 'north');
+  await search.press('Escape');
+  await page.locator('#two').waitFor({ state: 'visible' });
+});
+
 test('a late usable sidebar adopts the fallback search without losing its filter', async t => {
   const page = await open(t, '/playlist?list=WL', { watchLater: true, playlistSidebar: false });
   await page.locator('#primary > #ytms-watch-later-search').waitFor();
@@ -284,6 +315,7 @@ for (const modern of [false, true]) test(`same-library restamps retain the query
   const search = page.getByRole('searchbox', { name: modern ? 'Search Liked videos' : 'Search Watch Later' });
   const list = modern ? 'yt-section-list-renderer' : 'ytd-playlist-video-list-renderer';
   await search.fill('north');
+  await search.evaluate(input => input.setSelectionRange(1, 4, 'forward'));
   await page.waitForFunction(() => document.querySelector('#two')?.hasAttribute('data-ytms-watch-later-search-hidden'));
   for (const selector of modern ? [list] : [list + ' > #contents', list]) {
     await page.locator(selector).evaluate(current => {
@@ -294,12 +326,107 @@ for (const modern of [false, true]) test(`same-library restamps retain the query
       current.replaceWith(replacement);
     });
     await page.waitForFunction(() => document.querySelector('#two[data-fixture-restamped]')?.hasAttribute('data-ytms-watch-later-search-hidden'));
-    assert.equal(await search.inputValue(), 'north');
+    // The query is applied before the replacement input restores keyboard focus and selection.
+    await page.waitForFunction(() => {
+      const input = document.activeElement;
+      return input?.matches('form[role="search"] input[type="search"]') && input.value === 'north' &&
+        input.selectionStart === 1 && input.selectionEnd === 4 && input.selectionDirection === 'forward';
+    });
   }
   await page.evaluate(() => dispatchEvent(new Event('yt-page-data-updated')));
   assert.equal(await search.inputValue(), 'north');
   await search.fill('');
+  assert.equal(await search.inputValue(), '');
   await page.locator('#two').waitFor({ state: 'visible' });
+});
+
+for (const modern of [false, true]) test(`restamped ${modern ? 'Liked videos' : 'Watch Later'} rows release copied search markers`, async t => {
+  const page = await open(t, modern ? '/playlist?list=LL' : '/playlist?list=WL',
+    { modern, watchLater: !modern, playlistSidebar: true, generated: true });
+  const search = page.getByRole('searchbox', { name: modern ? 'Search Liked videos' : 'Search Watch Later' });
+  await search.fill('north');
+  await page.waitForFunction(() => document.querySelector('#two')?.hasAttribute('data-ytms-watch-later-search-hidden'));
+  await page.evaluate(modern => {
+    const list = document.querySelector(modern ? 'yt-section-list-renderer' : 'ytd-playlist-video-list-renderer');
+    const replacement = list.cloneNode(true);
+    replacement.querySelector('#two a').textContent = 'North matching replacement';
+    list.replaceWith(replacement);
+  }, modern);
+  await page.waitForFunction(() => !document.querySelector('#two')?.hasAttribute('data-ytms-watch-later-search-hidden'));
+  assert.equal(await page.locator('#two').isVisible(), true);
+  await search.fill('');
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await page.locator('#two').isVisible(), true);
+});
+
+for (const modern of [false, true]) test(`${modern ? 'Liked videos' : 'Watch Later'} clears a copied search marker arriving after the query is cleared`, async t => {
+  const page = await open(t, modern ? '/playlist?list=LL' : '/playlist?list=WL',
+    { modern, watchLater: !modern, playlistSidebar: true, generated: true });
+  const search = page.getByRole('searchbox', { name: modern ? 'Search Liked videos' : 'Search Watch Later' });
+  await search.fill('north');
+  await page.waitForFunction(() => document.querySelector('#two')?.hasAttribute('data-ytms-watch-later-search-hidden'));
+  await page.evaluate(() => { window.savedSearchClone = document.querySelector('#two').cloneNode(true); });
+  await search.fill('');
+  await page.waitForFunction(() => !document.querySelector('#two')?.hasAttribute('data-ytms-watch-later-search-hidden'));
+  await page.evaluate(() => {
+    const clone = window.savedSearchClone;
+    clone.id = 'late-search-clone';
+    document.querySelector('#two').after(clone);
+  });
+  await page.waitForFunction(() => !document.querySelector('#late-search-clone')?.hasAttribute('data-ytms-watch-later-search-hidden'));
+  assert.equal(await page.locator('#late-search-clone').isVisible(), true);
+});
+
+test('a copied hidden row moved out before the search observer runs is restored', async t => {
+  const page = await open(t, '/playlist?list=WL', { watchLater: true, playlistSidebar: true, generated: true });
+  await page.getByRole('searchbox', { name: 'Search Watch Later' }).fill('north');
+  await page.waitForFunction(() => document.querySelector('#two')?.hasAttribute('data-ytms-watch-later-search-hidden'));
+  await page.evaluate(() => {
+    const original = document.querySelector('#two');
+    const clone = original.cloneNode(true); clone.id = 'adopted-clone';
+    original.after(clone);
+    document.body.append(clone);
+  });
+  await page.waitForFunction(() => !document.querySelector('#adopted-clone')?.hasAttribute('data-ytms-watch-later-search-hidden'));
+  assert.equal(await page.locator('#adopted-clone').isVisible(), true);
+});
+
+test('library search updates only changed rows when list metadata changes', async t => {
+  const page = await open(t, '/playlist?list=WL', { watchLater: true, playlistSidebar: true, generated: true });
+  await page.evaluate(() => {
+    const contents = document.querySelector('ytd-playlist-video-list-renderer #contents');
+    for (let index = 0; index < 200; index++) {
+      const row = document.createElement('ytd-playlist-video-renderer');
+      const title = document.createElement('a');
+      title.id = 'video-title';
+      title.textContent = `Fixture video ${index}`;
+      row.append(title);
+      contents.append(row);
+    }
+    const extra = document.createElement('span');
+    extra.id = 'fixture-extra';
+    document.querySelector('#one').append(extra);
+  });
+  const search = page.getByRole('searchbox', { name: 'Search Watch Later' });
+  await search.fill('north');
+  await page.waitForFunction(() => document.querySelector('#two')?.hasAttribute('data-ytms-watch-later-search-hidden'));
+  await page.evaluate(() => {
+    window.fixtureRowScans = 0;
+    const original = Element.prototype.querySelectorAll;
+    Element.prototype.querySelectorAll = function(selector) {
+      if (this.matches?.('ytd-playlist-video-renderer') && selector.includes('#video-title')) window.fixtureRowScans++;
+      return original.call(this, selector);
+    };
+  });
+  await page.evaluate(async () => {
+    for (let index = 0; index < 5; index++) {
+      document.querySelector('#fixture-extra').textContent = String(index);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }
+  });
+  assert.ok(await page.evaluate(() => window.fixtureRowScans) <= 10);
+  assert.equal(await page.locator('#one').isVisible(), true);
+  assert.equal(await page.locator('#two').isVisible(), false);
 });
 
 test('other playlists stay untouched', async t => {
@@ -445,4 +572,144 @@ test('History respects the current native label after Pause becomes Resume in th
   assert.equal(await action.getAttribute('aria-label'), 'Resume watch history');
   await page.evaluate(() => window.dispatchEvent(new Event('yt-navigate-start')));
   assert.equal(await action.getAttribute('aria-label'), 'Resume watch history');
+});
+
+for (const generated of [false, true]) test('Watch Later discards a pending row moved out while hidden ' + generated, async t => {
+  const page = await open(t, '/playlist?list=WL', { watchLater: true, generated });
+  await page.locator('#ytms-watch-later-search input').fill('north');
+  await page.waitForFunction(() => document.querySelector('#two').hasAttribute('data-ytms-watch-later-search-hidden'));
+  await page.evaluate(async () => {
+    const visibility = hidden => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    const row = document.querySelector('#two');
+    row.querySelector('a').firstChild.data = 'Southern coast';
+    await Promise.resolve();
+    visibility(true);
+    document.body.append(row);
+    await new Promise(requestAnimationFrame);
+    visibility(false);
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    document.querySelector('#one a').firstChild.data = 'North coast';
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await page.locator('#two').getAttribute('data-ytms-watch-later-search-hidden'), null);
+  assert.equal(await page.locator('#two').isVisible(), true);
+});
+
+test('clearing Liked videos search releases a copied marker on a recycled channel', async t => {
+  const page = await open(t, '/playlist?list=LL', { modern: true, generated: true });
+  const search = page.getByRole('searchbox', { name: 'Search Liked videos' });
+  await search.fill('north');
+  const marked = '#two[data-ytms-watch-later-search-hidden]';
+  await page.waitForSelector(marked, { state: 'attached' });
+  await page.evaluate(() => {
+    const old = document.querySelector('#two'), copy = old.cloneNode(true);
+    copy.querySelector('a').href = '/@fixture';
+    old.replaceWith(copy);
+  });
+  await search.fill('');
+  await page.waitForSelector(marked, { state: 'detached' });
+  assert.equal(await page.locator('#two').isVisible(), true);
+});
+
+test('cached Liked videos section remount clears copied search markers', async t => {
+  const page = await open(t, '/playlist?list=LL', { modern: true, generated: true });
+  const search = page.getByRole('searchbox', { name: 'Search Liked videos' });
+  await search.fill('north');
+  const marked = '#two[data-ytms-watch-later-search-hidden]';
+  await page.waitForSelector(marked, {state:'attached'});
+  await page.evaluate(() => {
+    window.copy = document.querySelector('yt-section-list-renderer').cloneNode(true);
+    window.copy.querySelector('#two a').href = '/@fixture';
+  });
+  await search.fill('');
+  await page.waitForSelector(marked, {state:'detached'});
+  await page.evaluate(() => document.querySelector('yt-section-list-renderer').replaceWith(window.copy));
+  await page.waitForSelector(marked, {state:'detached'});
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await page.locator('#two').isVisible(), true);
+});
+
+for (const modern of [true,false]) test('late copied search marker after a clean remount, modern ' + modern, async t => {
+  const page=await open(t,modern?'/playlist?list=LL':'/playlist?list=WL',{modern,watchLater:!modern,generated:true});
+  const search=page.getByRole('searchbox',{name:modern?'Search Liked videos':'Search Watch Later'});
+  const marked='#two[data-ytms-watch-later-search-hidden]';
+  await search.fill('north');
+  await page.waitForSelector(marked,{state:'attached'});
+  await page.evaluate(()=>{window.late=document.querySelector('#two').cloneNode(true);});
+  await search.fill('');
+  await page.waitForSelector(marked,{state:'detached'});
+  const old=await search.elementHandle();
+  await page.evaluate(selector=>{
+    const list=document.querySelector(selector);
+    list.replaceWith(list.cloneNode(true));
+  },modern?'yt-section-list-renderer':'ytd-playlist-video-list-renderer');
+  await old.waitForElementState('hidden',{timeout:3500});
+  await search.waitFor();
+  await page.evaluate(()=>document.querySelector('#two').replaceWith(window.late));
+  await page.waitForSelector(marked,{state:'detached',timeout:3500});
+  assert.equal(await search.inputValue(),'');
+  assert.equal(await page.locator('#two').isVisible(),true);
+});
+
+for (const modern of [true,false]) test('cloned library sidebar has one live search, modern '+modern, async t=>{
+  const page=await open(t,modern?'/playlist?list=LL':'/playlist?list=WL',{modern,watchLater:!modern,playlistSidebar:true,generated:true});
+  const search=page.getByRole('searchbox',{name:modern?'Search Liked videos':'Search Watch Later'});
+  await search.fill('north');
+  await page.waitForSelector('#two[data-ytms-watch-later-search-hidden]',{state:'attached'});
+  await page.evaluate(async ()=>{
+    const root=document.querySelector('ytd-two-column-browse-results-renderer');
+    root.replaceWith(root.cloneNode(true));
+    dispatchEvent(new Event('yt-page-data-updated'));
+    for(let i=0;i<5;i++)await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await search.count(),1);
+  assert.equal(await page.locator('p[role=status][id^=ytms-]').count(),1);
+  assert.equal(await search.inputValue(),'north');
+  await search.fill('');
+  await page.waitForSelector('#two',{state:'visible',timeout:3000});
+});
+
+test('restoring search focus cannot overwrite a newer text selection', async t=>{
+  const page=await open(t,'/playlist?list=WL',{watchLater:true,generated:true});
+  const search=page.getByRole('searchbox',{name:'Search Watch Later'});
+  await search.fill('north');
+  await page.evaluate(async()=>{
+    const old=document.querySelector('#ytms-watch-later-search input');
+    old.setSelectionRange(5,5);
+    const observer=new MutationObserver(()=>{
+      const input=document.querySelector('#ytms-watch-later-search input');
+      if(!input || old===input) return;
+      observer.disconnect();
+      input.focus();
+      input.select();
+    });
+    observer.observe(document.querySelector('ytd-browse'),{childList:true,subtree:true});
+    const list=document.querySelector('ytd-playlist-video-list-renderer');
+    list.replaceWith(list.cloneNode(true));
+    for(let i=0;i<5;i++) await new Promise(requestAnimationFrame);
+  });
+  assert.deepEqual(await search.evaluate(input=>[input.selectionStart,input.selectionEnd]),[0,5]);
+  await page.keyboard.press('Backspace');
+  assert.equal(await search.inputValue(),'');
+});
+
+for (const narrow of [false,true]) test('cloned library sidebar releases the previous route during navigation, narrow '+narrow,async t=>{
+  const page=await open(t,'/playlist?list=WL',{watchLater:true,playlistSidebar:true,generated:true});
+  await page.getByRole('searchbox',{name:'Search Watch Later'}).fill('north');
+  await page.evaluate(narrow=>{
+    const root=document.querySelector('ytd-two-column-browse-results-renderer');
+    const copy=root.cloneNode(true);
+    if(narrow) copy.querySelector('#secondary').style.setProperty('width','80px','important');
+    root.replaceWith(copy);
+    dispatchEvent(new Event('yt-navigate-start'));
+    history.replaceState(null,'','/playlist?list=LL');
+    dispatchEvent(new Event('yt-navigate-finish'));
+    dispatchEvent(new Event('yt-page-data-updated'));
+  },narrow);
+  await page.getByRole('searchbox',{name:'Search Liked videos'}).waitFor();
+  assert.equal(await page.locator('#ytms-watch-later-search,#ytms-watch-later-search-status').count(),0);
+  assert.equal(await page.getByRole('searchbox').inputValue(),'');
 });

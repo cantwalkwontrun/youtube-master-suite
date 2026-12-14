@@ -120,7 +120,9 @@ when entered from a video menu. Failed saves keep the editor and its draft open.
 Saving from a supported feed card replaces that card with a confirmation showing
 the timeframe, plus **Undo** and **Edit filter**. Other matching cards are hidden.
 
-Filters affect supported Home, Search, Subscriptions and channel video cards.
+Filters apply to supported Home, Search and Subscriptions cards.
+Channel pages keep their native shelves and videos, including watched videos and Shorts.
+Ad hiding and the dedicated channel layout options still apply.
 They leave **Watch History, queues, saved playlists and directly opened videos**
 unchanged. Age-only rules keep live/upcoming videos and uploads whose dates
 cannot reliably establish their age; whole-channel rules also hide those cards.
@@ -215,6 +217,12 @@ clipboard only when requested. Restoring does not automatically reload the page.
 Personal playback-marker images and the locally chosen update source are excluded
 from general settings backups and support reports.
 
+If a restore says **Data written but unconfirmed**, choose **Retry confirmation**
+in Support. If you closed the preview, select the same backup again. The Suite
+checks the saved settings, miniplayer corner and channel filters together without
+writing those values again. If another tab has changed them, review the new
+preview before deciding whether to replace them.
+
 ### Storage migration and rollback
 
 On the first upgraded run, the Suite copies the exact five existing records:
@@ -224,9 +232,13 @@ saves use private records and are not mirrored back into YouTube storage. Missin
 storage permissions or a failed migration do not silently switch new saves back
 to YouTube storage.
 
-Main settings saves and full backup restores coordinate across tabs with a Web
-Lock. A page-visible revision token contains no settings. The matching receipt
-stays in Tampermonkey storage. A tab whose local cache is behind keeps its draft
+Settings, channel filters, custom JavaScript, playback markers and update sources
+use Web Locks to coordinate saves across tabs. The page-visible revision token
+contains no settings. The receipt and any temporary recovery record stay in
+Tampermonkey storage. A later save can finish an interrupted confirmation only
+when the stored value, previous receipt and revision still match.
+
+A tab whose local cache is behind keeps its draft
 and reports a conflict instead of overwriting a newer save. Reload after clearing
 YouTube site data so the Suite can re-establish the revision from protected storage.
 

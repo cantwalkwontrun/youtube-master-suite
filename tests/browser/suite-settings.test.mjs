@@ -1915,3 +1915,108 @@ test('custom submenu settings persist as a tree and clean drafts remain clean af
   assert.equal(await menuBadge.count(), 0);
   assert.equal(await page.locator('#ytms-save-preview').isDisabled(),true,'saved applied tree has a clean baseline after reload');
 });
+
+for (const competing of [false, true]) test(`Retry save repairs only the protected receipt (competing edit ${competing})`, async t => {
+  const page = await openFixture(t, { theatreMode: false, menuShowHype: false });
+  const receipt = 'yt-master-suite.settings-write.v1';
+  await openPanel(page);
+  await page.locator('#ytms-settings-search').fill('Hype');
+  await page.locator('.settings-search-result').first().click();
+  await page.locator('#ytms-menuShowHype').click();
+  await page.evaluate(([key, receipt]) => {
+    fixtureGMStorage.failWrites(receipt);
+    fixtureGMStorage.startAudit(key);
+  }, [KEY, receipt]);
+  const save = page.locator('#ytms-save-preview');
+  await save.click();
+  await page.waitForFunction(() => document.querySelector('#ytms-save-preview').textContent === 'Retry save');
+  const main = await page.evaluate(([key, receipt, competing]) => {
+    fixtureGMStorage.failWrites(receipt, false);
+    if (competing) localStorage.setItem(receipt, 'competing-revision');
+    return fixtureGMStorage.getItem(key);
+  }, [KEY, receipt, competing]);
+  assert.equal(JSON.parse(main).values.menuShowHype, true);
+  await save.click();
+  await page.waitForFunction(() => !document.querySelector('#ytms-save-preview').disabled);
+  const state = await page.evaluate(([key, receipt]) => ({
+    main: fixtureGMStorage.getItem(key),
+    writes: fixtureGMStorage.finishAudit().writes,
+    revision: localStorage.getItem(receipt),
+    confirmation: GM_getValue(receipt, null)
+  }), [KEY, receipt]);
+  assert.equal(state.writes, 1);
+  assert.equal(state.main, main);
+  if (competing) {
+    assert.equal(state.revision, 'competing-revision');
+    assert.equal(state.confirmation, null);
+  } else {
+    assert.deepEqual(JSON.parse(state.confirmation), { revision: state.revision, value: main });
+    assert.equal(await save.textContent(), 'Reload now');
+  }
+});
+
+for (const reload of [true, false]) test('interrupted confirmation with ' + (reload ? 'reload' : 'independent corner change'), async t => {
+  const page = await openFixture(t, { theatreMode:false, menuShowHype:false });
+  const receipt = 'yt-master-suite.settings-write.v1';
+  async function change() {
+    await openPanel(page);
+    await page.locator('#ytms-settings-search').fill('Hype');
+    await page.locator('.settings-search-result').first().click();
+    await page.locator('#ytms-menuShowHype').click();
+  }
+  await change();
+  await page.evaluate(key => fixtureGMStorage.failWrites(key), receipt);
+  const save = page.locator('#ytms-save-preview');
+  await save.click();
+  await page.waitForFunction(() => document.querySelector('#ytms-save-preview').textContent === 'Retry save');
+  await page.evaluate(key => fixtureGMStorage.failWrites(key,false), receipt);
+  if (reload) {
+    await page.reload(); await change();
+  } else {
+    // Use the real guarded corner writer. Directly modifying protected storage
+    // without the corresponding receipt is correctly rejected as a conflict.
+    const other = await page.context().newPage();
+    await other.goto(WATCH_URL); await healthy(other);
+    await other.evaluate(() => {
+      const player = document.getElementById('player');
+      const anchor = document.createElement('div'); anchor.id = 'single-column-container';
+      player.before(anchor); anchor.append(player); window.scrollTo(0,800);
+    });
+    await other.locator('#ytsmp-corner-button').waitFor({state:'attached'});
+    await other.locator('#movie_player').hover();
+    await other.locator('#ytsmp-corner-button').click();
+    await other.locator('.ytsmp-corner-option[data-corner="bottom-left"]').click();
+    await page.waitForFunction(() => fixtureGMStorage.getItem('yt-master-suite.scroll-miniplayer.corner.v1') === 'bottom-left');
+  }
+  await save.click();
+  await page.waitForFunction(() => document.querySelector('#ytms-save-preview').textContent === 'Reload now');
+  assert.equal(await page.evaluate(key => JSON.parse(GM_getValue(key)).value === fixtureGMStorage.getItem('yt-master-suite.settings.v1'), receipt), true);
+  if (!reload) assert.equal(await page.locator('#ytms-corner').inputValue(), 'bottom-left');
+});
+
+test('dual receipt failure leaves original settings recoverable after reload', async t => {
+  const page=await openFixture(t,{theatreMode:false,menuShowHype:false});
+  const receipt='yt-master-suite.settings-write.v1';
+  async function change(){
+    await openPanel(page);
+    await page.locator('#ytms-settings-search').fill('Hype');
+    await page.locator('.settings-search-result').first().click();
+    await page.locator('#ytms-menuShowHype').click();
+  }
+  await change();
+  const read=()=>page.evaluate(key=>fixtureGMStorage.getItem(key),KEY);
+  const before=await read();
+  await page.evaluate(key=>{
+    fixtureGMStorage.failWrites(key);
+    fixtureGMStorage.failWrites(key+'.interrupted');
+  },receipt);
+  const save=page.locator('#ytms-save-preview');
+  await save.click();
+  await page.waitForFunction(()=>document.querySelector('#ytms-save-preview').getAttribute('aria-busy')!=='true');
+  assert.equal(await read(),before);
+  await page.reload();
+  await change();
+  await save.click();
+  await page.waitForFunction(()=>document.querySelector('#ytms-save-preview').textContent==='Reload now',null,{timeout:5000});
+  assert.equal(JSON.parse(await read()).values.menuShowHype,true);
+});

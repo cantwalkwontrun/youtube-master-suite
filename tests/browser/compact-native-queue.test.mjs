@@ -821,7 +821,9 @@ for (const suite of [false,true]) test(`queue menu disclosure never changes the 
     const native=bar.querySelector('button');
     const expand=document.createElement('div');expand.className='ytdMiniplayerInfoBarExpand';
     native.replaceWith(expand);expand.append(native);
-    const wrap=document.createElement('span');wrap.setAttribute('data-ytms-queue-menu-wrap','');
+    // Suite-owned wrappers without a live registration are deliberately removed.
+    // Model the disclosure semantics without impersonating an owned wrapper.
+    const wrap=document.createElement('span');
     const button=document.createElement('button');button.className='ytms-queue-more';
     button.setAttribute('aria-label','Queue actions');button.setAttribute('aria-haspopup','menu');
     button.setAttribute('aria-expanded','false');wrap.append(button);bar.insertBefore(wrap,expand);

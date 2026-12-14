@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { before, after, test } from 'node:test';
 import { installQueueHeaderActions } from '../../sources/queue-header-actions.mjs';
+import { installQueueCollapse } from '../../sources/queue-collapse.mjs';
 import { launchFixtureBrowser, waitForSuiteHealth } from './fixture-browser.mjs';
 const suite=readFileSync(new URL('../../youtube-master-suite.user.js',import.meta.url),'utf8');
 const manifest=JSON.parse(readFileSync(new URL('../../release-manifest.json',import.meta.url),'utf8'));
@@ -34,6 +35,15 @@ async function open(t,{compiled=false,mode='',list='TLPQfixture',enabled=true,th
       header.style.height='58px';header.style.paddingBottom='2px';
       document.querySelector('h3').style.color='rgb(241, 241, 241)';
       const style=document.createElement('style');style.textContent='.ytms-queue-more{color:#000!important}.ytms-queue-more svg path{fill:#000}';document.head.append(style);
+    }
+    if(mode==='watch-collapse') {
+      const panel=document.querySelector('ytd-playlist-panel-renderer'),container=panel.querySelector('#container');
+      const list=document.createElement('div');list.id='items';list.className='playlist-items';
+      list.append(container.querySelector('ytd-playlist-panel-video-renderer'));container.append(list);
+      const heading=panel.querySelector('.heading');
+      heading.insertBefore(panel.querySelector('#overflow-menu'),panel.querySelector('#close-button'));
+      document.querySelector('ytd-watch-flexy').append(panel);
+      history.replaceState(null,'','/watch?v=aaaaaaaaaaa');
     }
     f.panel=document.querySelector('ytd-playlist-panel-renderer');f.panel.data={playlistId:list,contents:[{playlistPanelVideoRenderer:{videoId:'aaaaaaaaaaa'}},{playlistPanelVideoRenderer:{videoId:'bbbbbbbbbbb'}}]};
     document.querySelector('ytd-app').addEventListener('fixture-service',event=>f.appRequests.push(event.detail));
@@ -114,11 +124,22 @@ async function open(t,{compiled=false,mode='',list='TLPQfixture',enabled=true,th
     }
   },{mode,list});
   if(compiled){await page.evaluate(enabled=>localStorage.setItem('yt-master-suite.settings.v1',JSON.stringify({version:1,values:{queueHeaderActions:enabled,hideMiniplayerQueueMenu:false,theatreMode:false,miniplayerEnabled:false}})),enabled);await page.addScriptTag({content:suite});await waitForSuiteHealth(page,manifest.registeredModules,{requireReady:true});}
-  else await page.evaluate(({factory,enabled})=>{window.disposeQueue=(0,eval)('('+factory+')')({document,window,preferences:{queueHeaderActions:enabled}});},{factory:installQueueHeaderActions.toString(),enabled});
+  else await page.evaluate(({factory,collapse,enabled,mode})=>{window.disposeQueue=(0,eval)('('+factory+')')({document,window,preferences:{queueHeaderActions:enabled}});if(mode==='watch-collapse')window.disposeCollapse=(0,eval)('('+collapse+')')({document,window});},{factory:installQueueHeaderActions.toString(),collapse:installQueueCollapse.toString(),enabled,mode});
   await settle(page);return page;
 }
 const more=page=>page.getByRole('button',{name:'Queue actions',exact:true});
 const action=(page,name)=>page.getByRole('menuitem',{name:name+' queue',exact:true});
+for(const compiled of [false,true])test(`the Watch queue menu remains usable while collapsed (${compiled?'Suite':'source'})`,async t=>{
+  const page=await open(t,{mode:'watch-collapse',compiled});
+  await page.getByRole('button',{name:'Collapse queue',exact:true}).click();
+  assert.equal(await page.locator('.playlist-items').isVisible(),false);
+  await more(page).click();await action(page,'Save').click();
+  assert.deepEqual(await page.evaluate(()=>f.calls.map(call=>call.action)),['save']);
+  await page.getByRole('button',{name:'Expand queue',exact:true}).click();
+  assert.equal(await page.locator('.playlist-items').isVisible(),true);
+  await more(page).click();await action(page,'Clear').click();
+  assert.deepEqual(await page.evaluate(()=>f.calls.map(call=>call.action)),['save','clear']);
+});
 for(const [theme,compiled] of [['dark',false],['light',false],['dark',true]])test(`floating queue actions share the native info bar and release its toolbar row (${theme}, ${compiled?'Suite':'source'})`,async t=>{
   const page=await open(t,{mode:'floating-header',theme,compiled});
   const readLayout=()=>more(page).evaluate(button=>{
@@ -389,4 +410,24 @@ for(const compiled of [false,true])for(const theme of ['dark','light'])test(`men
   await page.evaluate(()=>document.documentElement.toggleAttribute('dark'));
   check(await paint(),theme!=='dark');
   await action(page,'Save').click();assert.deepEqual(await page.evaluate(()=>f.calls.map(value=>value.action)),['save']);
+});
+
+test('a cloned header exposes native actions until a single working menu can bind', async t => {
+  const page = await open(t, { compiled: true });
+  await page.evaluate(() => {
+    f.old = f.panel;
+    f.panel = f.old.cloneNode(true);
+    f.panel.data = f.old.data;
+    f.old.replaceWith(f.panel);
+    dispatchEvent(new Event('yt-playlist-data-updated'));
+  });
+  await settle(page);
+  assert.equal(await more(page).count(), 0);
+  for (const id of ['save-source', 'clear-source']) assert.equal(await page.locator('#' + id).isVisible(), true);
+  await page.evaluate(() => {
+    for (const id of ['save-source', 'clear-source']) document.getElementById(id).data = f.old.querySelector('#' + id).data;
+    dispatchEvent(new Event('yt-playlist-data-updated'));
+  });
+  await more(page).click();
+  for (const label of ['Save', 'Clear']) assert.equal(await action(page, label).isVisible(), true);
 });
