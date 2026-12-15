@@ -8,6 +8,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   const attr = 'data-ytms-discovery-hidden', uiAttr = 'data-ytms-discovery-ui-hidden', reasonAttr = 'data-ytms-discovery-reason';
   const owned = new Set(), filteredCards = new Set(), pendingCards = new Set(), badgeNodes = new Set(), viewNodes = new Set(), headings = new Set(), restoredNavigation = new Set(), cardHeadings = new WeakMap(), cardDecorations = new WeakMap(), decorationOwners = new WeakMap(), rootOwned = new Map(), logoRecords = new Map(), attemptedRoutes = new Set();
   const trailerStates = new WeakMap();
+  let removalsPending = false;
   let filmResults = new WeakMap();
   const outerCardSelector = 'ytd-rich-item-renderer,ytd-video-renderer,ytd-grid-video-renderer,ytd-playlist-renderer,ytd-movie-renderer';
   const cardSelector = outerCardSelector+',yt-lockup-view-model';
@@ -109,6 +110,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
 
   let viewLocale = null, viewSeparators = null;
   function parseViews(value) {
+    if (/^No views$/i.test(value)) return 0;
     const match = value.normalize('NFKC').match(/^([\d\s.,]+)\s*([KMB])?\s+(?:views?|vues?|Aufrufe|visualizaciones|visualizzazioni|visualizaç(?:ão|ões))$/i);
     if (!match) return null;
     let language = document.documentElement.lang || window.navigator.language || 'en';
@@ -121,14 +123,13 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
       }
       if (!viewSeparators) return null;
       const { group, decimal } = viewSeparators;
-      let number = match[1].trim().replace(/\s/g,'');
-      if (!/\s/.test(group) && number.includes(group)) {
-        const groups = number.split(decimal)[0].split(group);
-        if (groups.some((part,index) => !/^\d+$/.test(part) || (index > 0 && part.length !== 3))) return null;
-        number = number.split(group).join('');
-      }
-      if (decimal !== '.') number = number.replace(decimal,'.');
-      if (!/^\d+(?:\.\d+)?$/.test(number)) return null;
+      const fields = match[1].trim().split(decimal);
+      if (fields.length > 2 || (fields.length === 2 && !/^\d+$/.test(fields[1]))) return null;
+      const groups = fields[0].split(group);
+      if (!/^\d+$/.test(groups[0]) || (groups.length > 1 &&
+          (groups[0].length > 3 || groups.slice(1).some(part => !/^\d{3}$/.test(part))))) return null;
+      fields[0] = groups.join('');
+      const number = fields.join('.');
       const result = Number(number) * ({K:1000,M:1000000,B:1000000000}[match[2]?.toUpperCase()] || 1);
       return Number.isFinite(result) && result >= 0 && (match[2] || Number.isInteger(result)) ? result : null;
     } catch { return null; }
@@ -155,11 +156,12 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   const metadataSelector = '#metadata-line span,.yt-content-metadata-view-model__metadata-text,.ytContentMetadataViewModelMetadataText';
   function filterReason(card) {
     if (!eligibleFeed() || card.closest(excluded) || !card.closest(feedSurface)) return '';
+    const reasons = [];
     if (p.hideFeedAiContent) {
       const badges = card.querySelectorAll('ytd-badge-supported-renderer,yt-badge-view-model,.ytBadgeShapeBadgeText,.yt-badge-shape__text');
       for (const badge of badges) {
         if (canonicalCard(badge) !== card || badge.closest('[hidden],a#video-title,.yt-lockup-metadata-view-model__title,.ytms-discovery-channel-heading')) continue;
-        if (/^(?:AI|Made with AI|AI-generated|Altered or synthetic content)$/i.test(badgeText(badge))) return 'AI-labelled video';
+        if (/^(?:AI|Made with AI|AI-generated|Altered or synthetic content)$/i.test(badgeText(badge))) { reasons.push('AI-labelled video'); break; }
       }
     }
     const badges = p.hideFeedDubbed ? [...card.querySelectorAll('ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost')].filter(node => !node.closest('[hidden]')).map(badgeText) : [];
@@ -168,21 +170,21 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
     const metadata = p.hideFeedVods || p.hideFeedLowViews ? [...card.querySelectorAll(metadataSelector)]
       .filter(node => canonicalCard(node) === card && !node.parentElement.closest(metadataSelector)).map(badgeText) : [];
     const nativeLinks = p.hideFeedPlaylists ? [...card.querySelectorAll('a#thumbnail,a#video-title,a.yt-lockup-view-model__content-image,a.yt-lockup-metadata-view-model__title')] : [];
-    if (p.hideFeedPlaylists && (card.matches('ytd-playlist-renderer') || nativeLinks.some(a => { try { const u = new window.URL(a.href); return u.origin === window.location.origin && u.pathname === '/playlist' && u.searchParams.has('list'); } catch { return false; } }))) return 'Playlist';
-    if (p.hideFeedVods && metadata.some(x => /^Streamed\s.+\sago$/i.test(x))) return 'Stream archive';
-    if (p.hideFeedDubbed && badges.some(x => /^auto[- ]dubbed$/i.test(x))) return 'Auto-dubbed';
+    if (p.hideFeedPlaylists && (card.matches('ytd-playlist-renderer') || nativeLinks.some(a => { try { const u = new window.URL(a.href); return u.origin === window.location.origin && u.pathname === '/playlist' && u.searchParams.has('list'); } catch { return false; } }))) reasons.push('Playlist');
+    if (p.hideFeedVods && metadata.some(x => /^Streamed\s.+\sago$/i.test(x))) reasons.push('Stream archive');
+    if (p.hideFeedDubbed && badges.some(x => /^auto[- ]dubbed$/i.test(x))) reasons.push('Auto-dubbed');
     if (['free','paid','none'].includes(p.filmVisibility)) {
       if (!filmResults.has(card)) filmResults.set(card,classifyFilm(card));
       const film = filmResults.get(card);
-      if (film && (p.filmVisibility === 'none' || film !== 'unknown' && film !== p.filmVisibility)) return 'Film or television';
+      if (film && (p.filmVisibility === 'none' || film !== 'unknown' && film !== p.filmVisibility)) reasons.push('Film or television');
     }
-    if (p.hideFeedCollaborations && (card.hasAttribute('is-collaboration') || [...card.querySelectorAll('.ytContentMetadataViewModelAvatarStack yt-avatar-stack-view-model')].some(stack => stack.querySelectorAll('img').length >= 2))) return 'Collaboration';
+    if (p.hideFeedCollaborations && (card.hasAttribute('is-collaboration') || [...card.querySelectorAll('.ytContentMetadataViewModelAvatarStack yt-avatar-stack-view-model')].some(stack => stack.querySelectorAll('img').length >= 2))) reasons.push('Collaboration');
     if (p.hideFeedLowViews) {
       const values = metadata.map(parseViews).filter(x => x !== null);
       const minimum = Number(p.lowViewThreshold);
-      if (values.length === 1 && [100,1000,10000].includes(minimum) && values[0] < minimum) return 'Low view count';
+      if (values.length === 1 && [100,1000,10000].includes(minimum) && values[0] < minimum) reasons.push('Low view count');
     }
-    return '';
+    return reasons.join(', ');
   }
   const badgeAttribute = 'data-ytms-discovery-badge-hidden', viewAttribute = 'data-ytms-discovery-view-line';
   function releaseDecoration(node, attribute, card) {
@@ -344,10 +346,13 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
         if (reason) { filteredCards.add(card); if (card.getAttribute(attr) !== '1') card.setAttribute(attr,'1'); if (card.getAttribute(reasonAttr) !== reason) card.setAttribute(reasonAttr,reason); }
         else { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
       }
-      for (const card of filteredCards) if (!card.isConnected) { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
-      for (const node of badgeNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-badge-hidden'); badgeNodes.delete(node); }
-      for (const node of viewNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-view-line'); viewNodes.delete(node); }
-      for (const node of headings) if (!node.isConnected) { node.remove(); headings.delete(node); }
+      if (scanAllCards || removalsPending) {
+        removalsPending = false;
+        for (const card of filteredCards) if (!card.isConnected) { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
+        for (const node of badgeNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-badge-hidden'); badgeNodes.delete(node); }
+        for (const node of viewNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-view-line'); viewNodes.delete(node); }
+        for (const node of headings) if (!node.isConnected) { node.remove(); headings.delete(node); }
+      }
       scanAllCards = false; pendingCards.clear();
       if (p.hideSearchAI && kind === 'search') for (const el of document.querySelectorAll('ytd-search yt-ai-search-input-view-model,ytd-search yt-ai-search-result-section-renderer,ytd-search yt-ai-search-ghost-card-view-model')) hide(el,'AI search',found);
       if (p.hideSearchAI && kind === 'search') for (const shelf of document.querySelectorAll('ytd-search ytd-shelf-renderer')) if (/^(?:AI-powered overview|AI overview|AI-generated summary)$/i.test(text(shelf.querySelector('#title')))) hide(shelf,'AI search',found);
@@ -467,7 +472,10 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
       // Native virtualisation can remove cards without adding a replacement.
       // Release detached owned markers in the next batch, without a feed scan.
       for (const node of m.removedNodes) if (feedIsEligible && node.nodeType === 1 &&
-        (node.matches(cardSelector) || node.querySelector(cardSelector))) changed = true;
+        (node.matches(cardSelector) || node.querySelector(cardSelector))) {
+        removalsPending = true;
+        changed = true;
+      }
       if (!changed && m.removedNodes.length && [...owned].some(node => !node.isConnected)) changed = true;
       if (watchTheme && [...m.removedNodes].some(node => node.nodeType === 1 &&
         (node.matches('style.darkreader,link.darkreader') || node.querySelector('style.darkreader,link.darkreader')))) changed = true;

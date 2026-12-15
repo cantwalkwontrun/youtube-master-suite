@@ -370,3 +370,106 @@ test('search result navigation gives keyboard focus to the backup heading', asyn
   assert.equal(await page.locator('#ytms-tab-support').getAttribute('aria-selected'), 'true');
   assert.equal(await page.locator('#ytms-backup-heading').evaluate(el => document.activeElement === el), true);
 });
+
+test('section headings, accessible titles and nested menu actions resolve to real controls', async t => {
+  const page = await pageFor(t);
+  const search = page.locator('#ytms-settings-search');
+  await search.fill('Capture and export');
+  await page.locator('[data-target="snapshotButton"]').click();
+  assert.equal(await page.getByRole('switch', { name:'Show Take snapshot button', exact:true }).count(), 1);
+  await search.fill('Share');
+  await search.press('Enter');
+  await page.getByLabel('Menu for Share', {exact:true}).selectOption('channelTools');
+  await search.fill('Share');
+  await search.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'ytms-menu-action-share');
+  assert.equal(await page.locator('#ytms-menu-location').inputValue(), 'channelTools');
+});
+
+test('section defaults identify edits outside the active tab', async t => {
+  const page = await pageFor(t);
+  const search = page.locator('#ytms-settings-search');
+  await search.fill('Hide all comments');
+  await search.press('Enter');
+  await page.locator('#ytms-hideAllComments').check();
+  await page.locator('#ytms-tab-layout').click();
+  await page.locator('#ytms-restore-section-defaults').click();
+  assert.match(await page.locator('#ytms-settings-status').textContent(), /Hide all comments in Comments/);
+});
+
+
+test('pending changes span tabs, show readable values and undo only the chosen draft', async t => {
+  const page = await pageFor(t, { viewport:{ width:360, height:640 }, light:true });
+  const review = page.locator('#ytms-pending-changes');
+  const trigger = page.locator('#ytms-review-changes');
+  assert.equal(await trigger.isHidden(), true);
+  await page.locator('#ytms-colour-mode').selectOption('preset');
+  await page.locator('#ytms-tab-feed').click();
+  await page.locator('#ytms-hideLiveVideos').check();
+  assert.match(await trigger.textContent(), /changes .2./);
+  await trigger.focus(); await page.keyboard.press('Enter');
+  assert.deepEqual(await review.locator('h4').allTextContents(), ['Comments', 'Feed']);
+  assert.match(await review.textContent(), /Default . Preset palette/);
+  assert.match(await review.textContent(), /Off . On/);
+  assert.equal(await review.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  const undo = review.getByRole('button', { name:'Undo Name colours' });
+  await undo.evaluate(node => node.click());
+  assert.equal(await page.locator('#ytms-colour-mode').inputValue(), 'preset');
+  await undo.click();
+  assert.equal(await page.locator('#ytms-colour-mode').inputValue(), 'default');
+  assert.equal(await page.locator('#ytms-hideLiveVideos').isChecked(), true);
+  assert.equal(await review.locator('button:focus').count(), 1);
+  await page.keyboard.press('Escape');
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#ytms-settings-dialog').isVisible(), true);
+  await trigger.click();
+  await review.locator('button').click();
+  assert.equal(await trigger.isHidden(), true);
+  assert.equal(await page.locator('#ytms-save-preview').isDisabled(), true);
+});
+
+test('pending changes restore mutually exclusive options and preserve invalid drafts', async t => {
+  const page = await pageFor(t);
+  await page.locator('#ytms-colour-mode').selectOption('custom');
+  await page.locator('#ytms-viewer-hex').fill('bad');
+  const search = page.locator('#ytms-settings-search');
+  await search.fill('Hide all comments'); await search.press('Enter');
+  await page.locator('#ytms-hideAllComments').check();
+  await page.locator('#ytms-review-changes').click();
+  const review = page.locator('#ytms-pending-changes');
+  await review.locator('[data-preference="fullscreenComments"] button').click();
+  assert.equal(await page.locator('#ytms-hideAllComments').isChecked(), false);
+  assert.equal(await page.locator('#ytms-fullscreenComments').isChecked(), true);
+  assert.equal(await page.locator('#ytms-viewer-hex').inputValue(), 'bad');
+  assert.match(await review.textContent(), /Invalid colour/);
+  await review.locator('[data-preference="viewerColour"] button').click();
+  assert.equal(await page.locator('#ytms-save-preview').isEnabled(), true);
+  await page.locator('#ytms-save-preview').click();
+  await review.waitFor({state:'hidden'});
+  assert.equal(await page.locator('#ytms-review-changes').isHidden(), true);
+});
+
+test('pending changes treat menu edits as one layout and keep private labels out of review', async t => {
+  const page = await pageFor(t);
+  await page.locator('#ytms-tab-interface').click();
+  await page.locator('#ytms-video-menu-settings > summary').click();
+  await page.locator('#ytms-add-submenu').click();
+  await page.locator('#ytms-submenu-name').fill('Private canary');
+  await page.locator('#ytms-review-changes').click();
+  const review = page.locator('#ytms-pending-changes');
+  assert.doesNotMatch(await review.textContent(), /Private canary/);
+  assert.equal(await review.getByRole('button',{name:'Undo all menu edits'}).count(),1);
+  assert.match(await review.textContent(), /1 submenu .*2 submenus/);
+  await review.locator('[data-preference="menuLayout"] button').click();
+  assert.equal(await page.locator('#ytms-menu-location option').count(), 2);
+  assert.equal(await page.locator('#ytms-save-preview').isDisabled(), true);
+});
+
+test('performance search focuses the local monitor without starting collection', async t => {
+  const page = await pageFor(t);
+  const search = page.locator('#ytms-settings-search');
+  await search.fill('Local performance monitor');
+  await search.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'ytms-performance-heading');
+  assert.equal(await page.locator('#ytms-performance-capture').textContent(), 'Start sample');
+});

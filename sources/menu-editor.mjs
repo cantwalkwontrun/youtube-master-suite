@@ -47,10 +47,19 @@ export function createMenuEditor(document, layouts, options) {
   const effective = () => layouts.fromPreferences(options.getPreferences());
   const isGroup = node => !layouts.actionIds.includes(node.id);
   function label(node) { return isGroup(node) ? node.name : layouts.labels[node.id]; }
-  function path(id, layout) {
+  function rawPath(id, layout) {
     const result = []; let node = layout.nodes.find(item => item.id === id);
     while (node) { result.unshift(node.name); node = layout.nodes.find(item => item.id === node.parent); }
     return result.length ? result.join(' / ') : 'Main menu';
+  }
+  function path(id, layout) {
+    if (id === 'root') return 'Main menu';
+    const text = rawPath(id, layout);
+    const groups = layout.nodes.filter(isGroup);
+    // Keep imported names and IDs intact, including names containing the separator.
+    const paths = groups.map(item => rawPath(item.id, layout));
+    return new Set(['Main menu', ...paths]).size === paths.length + 1
+      ? text : text + ' [' + id + ']';
   }
   function announce(message, error = false) {
     status.textContent = message; status.hidden = !message;
@@ -112,11 +121,21 @@ export function createMenuEditor(document, layouts, options) {
     add.title = `Up to ${layouts.limits.maxGroups} submenus and ${layouts.limits.maxDepth} nested submenu levels.`;
     list.replaceChildren();
     const siblings = layout.nodes.filter(node => node.parent === current);
+    const used = new Set(siblings.filter(node => !isGroup(node)).map(node => label(node).toLowerCase()));
     for (const [index, node] of siblings.entries()) {
       const item = el('li'); item.dataset.menuItem = node.id;
-      const title = el('span', label(node), 'menu-editor-item-label');
+      let display = isGroup(node) && siblings.some(other => other !== node && other.name === node.name)
+        ? path(node.id, layout) : label(node);
       if (isGroup(node)) {
-        const open = button(node.name + ' ›', `Edit ${node.name} submenu`);
+        const base = display;
+        let number = 1;
+        if (used.has(display.toLowerCase())) display = base + ' submenu';
+        while (used.has(display.toLowerCase())) display = base + ' submenu ' + (++number);
+        used.add(display.toLowerCase());
+      }
+      const title = el('span', display, 'menu-editor-item-label');
+      if (isGroup(node)) {
+        const open = button(display + ' ›', `Edit ${display} submenu`);
         open.addEventListener('click', () => { if (invalid) return name.focus(); current = node.id; render(); name.focus(); });
         title.replaceChildren(open);
       } else {
@@ -131,7 +150,7 @@ export function createMenuEditor(document, layouts, options) {
         const visibleLabel = el('label'); visibleLabel.append(visible, el('span', label(node))); title.replaceChildren(visibleLabel);
       }
       item.append(title);
-      const parent = el('select'); parent.setAttribute('aria-label', `Menu for ${label(node)}`);
+      const parent = el('select'); parent.setAttribute('aria-label', `Menu for ${display}`);
       for (const target of targets(layout, node)) { const option = el('option', path(target, layout)); option.value = target; parent.append(option); }
       parent.value = node.parent;
       parent.addEventListener('change', () => {
@@ -141,7 +160,7 @@ export function createMenuEditor(document, layouts, options) {
       });
       item.append(parent);
       for (const [word, symbol, offset] of [['up','↑',-1],['down','↓',1]]) {
-        const move = button(symbol, `Move ${label(node)} ${word}`); move.className = 'menu-order-move'; move.dataset.direction = word;
+        const move = button(symbol, `Move ${display} ${word}`); move.className = 'menu-order-move'; move.dataset.direction = word;
         move.disabled = index + offset < 0 || index + offset >= siblings.length;
         move.addEventListener('click', () => {
           const next = effective(), first = next.nodes.findIndex(entry => entry.id === node.id),
@@ -188,7 +207,10 @@ export function createMenuEditor(document, layouts, options) {
     if (invalid) return name.focus();
     const next = effective(); let index = 1;
     while (next.nodes.some(node => node.id === `submenu-${index}`)) index++;
-    const id = `submenu-${index}`; next.nodes.push({ id, name:'New submenu', parent:current });
+    const id = `submenu-${index}`;
+    let title = 'New submenu', suffix = 2;
+    while (next.nodes.some(node => node.parent === current && node.name === title)) title = 'New submenu ' + suffix++;
+    next.nodes.push({ id, name:title, parent:current });
     if (!layouts.validate(next)) { announce('The submenu or nesting limit has been reached.', true); return; }
     options.setLayout(next); current = id; options.onChange(); render(); name.focus(); name.select();
   });

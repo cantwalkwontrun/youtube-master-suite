@@ -154,3 +154,16 @@ test('clearing a pending lookup cancels it and cannot revive its old result', as
   assert.equal((await pending).code,'cancelled');
   release(response());
 });
+
+test('only a native inline assignment can supply initial channel data', async () => {
+  const assignment = 'var ytInitialData = ' + JSON.stringify({metadata:{channelMetadataRenderer:{externalId:ID}}}) + ';';
+  const script = '<script nonce="abc">' + assignment + '</script>';
+  for (const body of ['<!--' + script + '-->', '<p>' + assignment + '</p>', '<template>' + script + '</template>',
+    '<script type="application/json">' + assignment + '</script>', '<script>/*' + assignment + '*/</script>',
+    '<script>const text = ' + JSON.stringify(assignment) + ';</script>']) {
+    const service = createChannelLookup({fetch:async () => response(body)});
+    assert.equal((await service.lookup(candidate)).code, 'not-found', body);
+  }
+  const service = createChannelLookup({fetch:async () => response(script)});
+  assert.equal((await service.lookup(candidate)).channel.channelId, ID);
+});

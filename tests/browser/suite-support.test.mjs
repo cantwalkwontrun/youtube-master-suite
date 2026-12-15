@@ -292,3 +292,25 @@ for (const [kind,tab,input,save] of [
   if(js) assert.equal(JSON.parse(raw.raw).enabled,false);
   assert.equal(raw.ran,false);
 });
+
+test('a local sample survives closing settings and leaves saved data and reports untouched', async t=>{
+  const page=await openFixture(t,{width:460,height:780});
+  const saved=await stored(page);
+  const capture=page.locator('#ytms-performance-capture');
+  await capture.evaluate(button=>button.click());
+  assert.equal(await capture.textContent(),'Start sample');
+  await capture.click();
+  assert.equal(await capture.textContent(),'Stop sample');
+  await page.keyboard.press('Escape');
+  await page.locator('#ytms-settings-dialog').waitFor({state:'hidden'});
+  await page.evaluate(()=>document.body.append(document.createElement('ytd-rich-item-renderer')));
+  await page.locator('#ytms-settings-button').click();
+  await page.locator('#ytms-tab-support').click();
+  await capture.click();
+  assert.equal(await capture.textContent(),'Start new sample');
+  assert.ok(await page.locator('#ytms-performance-results tbody tr').count());
+  assert.doesNotMatch(await page.locator('#ytms-support-report').inputValue(),/batches|peak|sampleDuration/i);
+  await page.locator('#ytms-performance-clear').click();
+  assert.equal(await page.locator('#ytms-performance-results').textContent(),'');
+  assert.deepEqual(await stored(page),saved);
+});

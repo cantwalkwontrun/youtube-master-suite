@@ -930,3 +930,38 @@ test('AI chapter filtering follows a wrapped panel and releases a reused target'
   await settle(page);
   assert.equal(await panel.isVisible(), true);
 });
+
+test('zero view labels filter while malformed grouping stays visible', async t => {
+  const page = await open(t,{hideFeedLowViews:true, lowViewThreshold:'10000'});
+  await page.evaluate(() => {
+    addCard('zero',{metadata:'No views'});
+    addCard('space',{metadata:'1 2 views'});
+    addCard('decimal',{metadata:'1.2,3K views'});
+  });
+  await hidden(page,'zero');
+  await hidden(page,'space',false);
+  await hidden(page,'decimal',false);
+});
+
+test('a metadata edit skips connectivity checks on unrelated filtered cards', async t => {
+  const page = await open(t,{hideFeedLowViews:true, lowViewThreshold:'1000'});
+  await page.evaluate(() => { for (let i=0; i<100; i++) addCard('tracked'+i); });
+  await hidden(page,'tracked99');
+  await page.evaluate(() => {
+    window.unrelatedReads = 0;
+    const getter = Object.getOwnPropertyDescriptor(Node.prototype,'isConnected').get;
+    for (let i=1; i<100; i++) Object.defineProperty(document.getElementById('tracked'+i),'isConnected',{
+      get() { unrelatedReads++; return getter.call(this); },
+    });
+    document.querySelector('#tracked0 #metadata-line span').textContent = '2K views';
+  });
+  await hidden(page,'tracked0',false);
+  assert.equal(await page.evaluate(() => unrelatedReads),0);
+});
+
+test('one revealed card retains every applicable discovery reason',async t=>{
+  const page=await open(t,{hideFeedAiContent:true,hideFeedLowViews:true,lowViewThreshold:'1000',hideFeedCollaborations:true});
+  await page.evaluate(()=>{addCard('combined',{badge:'AI',collaboration:true});});
+  await hidden(page,'combined');
+  assert.equal(await page.locator('#combined').getAttribute('data-ytms-discovery-reason'),'AI-labelled video, Collaboration, Low view count');
+});

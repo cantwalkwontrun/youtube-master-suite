@@ -101,15 +101,37 @@ export function createChannelLookup({ fetch, origin = 'https://www.youtube.com',
   }
 
   function initialData(html) {
-    const pattern = /(?:\bvar\s+)?\bytInitialData\s*=\s*|window\s*\[\s*["']ytInitialData["']\s*\]\s*=\s*/g;
+    // Only accept a leading native assignment in an inline script. Skip
+    // comments, inert containers and other raw text without executing HTML.
+    const tags = /<!--|<([a-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/ig;
+    const assignment = /^\s*(?:(?:var\s+)?ytInitialData|window\s*\[\s*["']ytInitialData["']\s*\])\s*=\s*/;
     const values = [];
     let match, attempts = 0;
-    while ((match = pattern.exec(html)) && attempts++ < 8) {
-      let start = pattern.lastIndex;
-      while (/\s/.test(html[start] || '') && start < html.length) start++;
+    while ((match = tags.exec(html)) && attempts < 8) {
+      if (match[0] === '<!--') {
+        const end = html.indexOf('-->', tags.lastIndex);
+        if (end < 0) break;
+        tags.lastIndex = end + 3;
+        continue;
+      }
+      const type = match[1].toLowerCase();
+      if (!['script','style','textarea','title','template','noscript','iframe'].includes(type)) continue;
+      const close = new RegExp('</' + type + '\\s*>', 'ig');
+      close.lastIndex = tags.lastIndex;
+      const end = close.exec(html);
+      if (!end) break;
+      const bodyStart = tags.lastIndex;
+      tags.lastIndex = close.lastIndex;
+      if (type !== 'script') continue;
+      const attrs = attributes(match[0]);
+      if (!attrs || attrs.has('src') || (attrs.get('type') && !/^(?:application|text)\/javascript$/i.test(attrs.get('type')))) continue;
+      const prefix = assignment.exec(html.slice(bodyStart,end.index));
+      if (!prefix) continue;
+      attempts++;
+      const start = bodyStart + prefix[0].length;
       if (html[start] !== '{') continue;
       let depth = 0, quoted = false, escaped = false;
-      for (let index = start; index < html.length; index++) {
+      for (let index = start; index < end.index; index++) {
         const character = html[index];
         if (quoted) {
           if (escaped) escaped = false;
@@ -120,7 +142,7 @@ export function createChannelLookup({ fetch, origin = 'https://www.youtube.com',
         else if (character === '}' || character === ']') {
           if (--depth === 0) {
             try { const value = JSON.parse(html.slice(start,index + 1)); if (value && typeof value === 'object') values.push(value); } catch { /* Unsupported native data stays unavailable. */ }
-            pattern.lastIndex = index + 1; break;
+            break;
           }
         }
       }

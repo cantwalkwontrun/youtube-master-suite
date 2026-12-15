@@ -6,7 +6,7 @@ import { test } from 'node:test';
 
 const source = readFileSync(new URL('../youtube-master-suite.user.js', import.meta.url), 'utf8');
 const start = source.indexOf('  function getCapture(options)');
-const end = source.indexOf('  function mutationMatches(observer, mutation)', start);
+const end = source.indexOf('  function dispatchMutations(mutations)', start);
 assert.ok(start >= 0 && end > start);
 function fixture(diagnostics) {
   const target = new EventTarget();

@@ -137,3 +137,13 @@ test('native queue fitting defaults on independently of Suite floating-player si
   assert.equal(f.settings.read().miniplayerWidth, 997);
   assert.equal(f.settings.read().miniplayerEnabled, false);
 });
+
+test('watch donation shelf defaults on for existing profiles independently of shopping', () => {
+  for (const value of [undefined, true, false]) {
+    const f = fixture({ hideMerchandise: false, hideDonationShelf: value });
+    const config = f.settings.overrides('playerPreferencesLite', { feedFilterProfiles: {} });
+    assert.equal(config.hideDonationShelf, value ?? true);
+    assert.equal(config.hideMerchShelf, false);
+    assert.equal(JSON.parse(f.backup.exportData().text).settings.hideDonationShelf, value ?? true);
+  }
+});

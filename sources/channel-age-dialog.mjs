@@ -83,7 +83,18 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
   const copy = rules => rules.map(rule => ({ ...rule }));
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const hasDraft = () => loaded && !same(draft, saved);
-  function updateSaveState() { save.disabled = saving || embedded && !hasDraft() && !editingRule; updateImportPreview?.(); }
+  const record = rules => JSON.stringify({ version: 1, rules });
+  let retrySave = null;
+  function pendingFor(rules) {
+    const value = record(rules), revision = write.pendingRevision?.(value);
+    return revision ? { value, revision, draft: copy(rules) } : null;
+  }
+  function updateSaveState() {
+    const retry = retrySave && same(draft, retrySave.draft);
+    save.textContent = retry ? 'Retry confirmation' : 'Save filters';
+    save.disabled = saving || embedded && !retry && !hasDraft() && !editingRule;
+    updateImportPreview?.();
+  }
   function markChanged() {
     status.hidden = true; status.classList.remove('ytms-age-error'); updateSaveState();
   }
@@ -120,16 +131,26 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
         importMode.value === 'replace' ? ' Replace my entire saved channel list with this file.' : ' Merge these channels into my saved list.'),
       element('div', { class: 'ytms-channel-transfer-actions' }, applyImport, cancelImport));
     const changed = filters.added || filters.changed || filters.removed || orderChanged;
+    // Bind the retry to the exact saved list used to build this preview.
+    const previewValue = !changed && options.channelBackup.channelPreviewRecord?.(result.preview);
+    const revision = previewValue && write.pendingRevision?.(previewValue);
+    let retry = revision ? { revision, value: previewValue } : null;
     const update = () => {
       const dirty = hasDraft();
-      applyImport.disabled = saving || !acknowledgement.checked || !changed || dirty;
+      applyImport.textContent = retry ? 'Retry confirmation' : 'Import channels';
+      applyImport.disabled = saving || !acknowledgement.checked || (!changed && !retry) || dirty;
       if (dirty) setTransferStatus('Save or discard your channel edits before importing. Your draft has been kept.', true);
+      else if (retry) setTransferStatus('Channels were written but not confirmed. Retry confirmation to finish without rewriting the filters.');
       else if (!changed) setTransferStatus('This import would not change your saved channels.');
       else setTransferStatus('Preview only. Other settings are unchanged; nothing has been imported yet.');
     };
     updateImportPreview = update;
     acknowledgement.addEventListener('change', update);
-    cancelImport.addEventListener('click', () => { clearTransfer(); setTransferStatus('Import cancelled. Nothing has been changed.'); });
+    cancelImport.addEventListener('click', () => {
+      if (saving) return;
+      clearTransfer();
+      setTransferStatus(retry ? 'Preview closed. The saved filters still need confirmation.' : 'Import cancelled. Nothing has been changed.');
+    });
     applyImport.addEventListener('click', async event => {
       if (!event.isTrusted || !isActive() || saving) return;
       if (hasDraft()) { update(); return; }
@@ -137,16 +158,34 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
       const confirmed = importToken, request = importGeneration, session = sessionGeneration;
       saving = true; updateSaveState();
       let restored;
-      try { restored = await write(() => {
+      let applied;
+      const validate = () => {
         if (!isActive() || session !== sessionGeneration || request !== importGeneration || confirmed !== importToken ||
             !loaded || !acknowledgement.checked || hasDraft()) {
           return { ok: false, error: 'The channel import changed while waiting. Review the preview and try again.' };
         }
-        return options.channelBackup.restoreChannels(confirmed);
-      }); }
+        return { ok: true };
+      };
+      try {
+        if (retry) {
+          restored = await write.confirmOnly(retry.revision, retry.value, validate);
+          if (restored.ok) restored = { ok: true, rules: service.read(), summary: result.summary };
+        } else {
+          restored = await write(() => {
+            const check = validate();
+            if (!check.ok) return check;
+            applied = options.channelBackup.restoreChannels(confirmed);
+            return applied;
+          });
+        }
+      }
       catch { restored = { ok: false, error: 'Channels could not be imported. Review the saved list before trying again.' }; }
       finally { saving = false; updateSaveState(); }
       if (session !== sessionGeneration || request !== importGeneration || confirmed !== importToken) return;
+      if (restored?.unconfirmed && (retry || applied?.ok)) {
+        retry ??= { revision: restored.retryRevision, value: record(applied.rules) };
+        refresh(); update(); return;
+      }
       clearTransfer();
       if (!restored?.ok) {
         // A concurrent write or incomplete rollback may have changed the saved
@@ -336,6 +375,7 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
   function loadSaved(clearView = false) {
     sessionGeneration++;
     saved = service.read(); draft = copy(saved); loaded = true; newRules = new WeakSet(); editingRule = null;
+    retrySave = pendingFor(saved);
     if (clearView) { search.value = ''; sort.value = 'saved'; }
     markChanged(); render(null);
   }
@@ -344,7 +384,7 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
     clearTransfer(true);
     origin = null;
     if (!defer) { loadSaved(true); return; }
-    saved = []; draft = []; loaded = false; newRules = new WeakSet(); editingRule = null;
+    retrySave = null; saved = []; draft = []; loaded = false; newRules = new WeakSet(); editingRule = null;
     search.value = ''; sort.value = 'saved'; rendered.clear(); list.replaceChildren();
     columns.hidden = true; count.textContent = ''; empty.hidden = true; markChanged();
   }
@@ -358,10 +398,12 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
   function refresh() {
     const latest = service.read();
     if (hasDraft()) {
+      if (retrySave && record(latest) === retrySave.value) return;
       if (!same(latest, saved)) showStatus('Channel filters changed in another window. Your draft has been kept. Cancel before editing the updated list.', true);
       return;
     }
     if (loaded && same(latest, saved)) return;
+    retrySave = pendingFor(latest);
     saved = latest; draft = copy(saved); loaded = true; newRules = new WeakSet(); render(null);
   }
   function add() { if (!loaded) loadSaved(); if (validateDraft()) appendRule(); }
@@ -405,17 +447,33 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
     const confirmed = copy(draft), baseline = copy(saved), request = sessionGeneration, savedOrigin = origin;
     saving = true; updateSaveState();
     let result;
-    try { result = await write(() => {
+    const retry = retrySave && same(confirmed, retrySave.draft) ? retrySave : null;
+    let applied;
+    const validate = () => {
       if (!isActive() || request !== sessionGeneration || !loaded || !same(draft, confirmed) || !same(saved, baseline)) {
         return { ok: false, error: 'Channel edits changed while waiting to save. Review your draft and try again.' };
       }
-      return service.save(confirmed, baseline);
-    }); }
+      return { ok: true };
+    };
+    try {
+      if (retry) result = await write.confirmOnly(retry.revision, retry.value, validate);
+      else result = await write(() => {
+        const check = validate();
+        if (!check.ok) return check;
+        applied = service.save(confirmed, baseline);
+        return applied;
+      });
+    }
     catch { result = { ok: false, error: 'Could not save channel upload filters. Your previous filters are unchanged.' }; }
     finally { saving = false; updateSaveState(); }
     if (request !== sessionGeneration || !loaded) return;
+    if (result?.unconfirmed && applied?.ok) {
+      retrySave = { revision: result.retryRevision, value: record(applied.rules), draft: confirmed };
+      updateSaveState();
+    }
     if (!result?.ok) { showStatus(result?.error || 'Could not save channel upload filters. Your previous filters are unchanged.', true); return; }
     clearTransfer();
+    retrySave = null;
     const change = { origin: savedOrigin, previousRules: baseline, rules: service.getRules() };
     // A UI acknowledgement failure must not undo a successful storage write.
     try { onSaved?.(change); } catch { /* Filtering still applies if its card disappeared. */ }

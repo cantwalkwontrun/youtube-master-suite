@@ -316,6 +316,9 @@ for (const mode of ['all','free','paid','none']) test(`compiled film mode ${mode
       const card=document.createElement('ytd-rich-item-renderer');card.id=id;card.style.display='block';
       const media=document.createElement('ytd-rich-grid-media'),badge=document.createElement('span');badge.className='yt-badge-shape__text';badge.textContent=label;media.append(badge);
       if(rated){const rating=document.createElement('span');rating.className='ytBadgeShapeBadgeText';rating.textContent='PG';media.append(rating);}
+      const lockup=document.createElement('yt-lockup-view-model');
+      lockup.append(document.createElement('yt-lockup-metadata-view-model'));
+      media.append(lockup);
       card.append(media);grid.append(card);
     }
     window.dispatchEvent(new Event('yt-navigate-finish'));window.dispatchEvent(new Event('yt-page-data-updated'));
@@ -421,4 +424,29 @@ test('searching a disabled dependent option focuses its controller without chang
  await page.locator('#ytms-settings-search').fill('JPEG snapshot quality');await page.locator('.settings-search-result[data-target="snapshotQuality"]').click();
  assert.equal(await page.locator('#ytms-snapshotButton').evaluate(el=>document.activeElement===el),true);
  assert.equal(await page.locator('#ytms-snapshotButton').isChecked(),false);assert.equal(await page.evaluate(key=>fixtureStorage.getItem(key),KEY),before);
+});
+
+test('donation setting collapses the late watch wrapper and standalone renderer and can be switched off', async t => {
+  const page = await openFixture(t, {hideMerchandise:false});
+  async function check(hidden) {
+    await page.evaluate(() => {
+      const watch = document.querySelector('ytd-watch-flexy');
+      watch.insertAdjacentHTML('beforeend', '<div id="persistent-panel-container">Keep me</div><div id="donation-shelf" style="height:744px"><ytd-donation-shelf-renderer>Donate now</ytd-donation-shelf-renderer></div><ytd-donation-shelf-renderer id="standalone">Fundraiser</ytd-donation-shelf-renderer>');
+      document.body.insertAdjacentHTML('beforeend','<ytd-donation-shelf-renderer id="elsewhere">Outside watch</ytd-donation-shelf-renderer>');
+    });
+    assert.equal(await page.locator('#donation-shelf').evaluate(el => el.offsetHeight), hidden ? 0 : 744);
+    assert.equal(await page.locator('#standalone').isVisible(), !hidden);
+    for (const selector of ['#persistent-panel-container','#elsewhere']) assert.equal(await page.locator(selector).isVisible(),true);
+  }
+  await check(true);
+  await openPanel(page);
+  await page.locator('#ytms-settings-search').fill('donation');
+  await page.locator('.settings-search-result[data-target="hideDonationShelf"]').click();
+  const checkbox = page.locator('#ytms-hideDonationShelf');
+  assert.equal(await checkbox.isChecked(), true);
+  await checkbox.uncheck();
+  await saveFixtureSettings(page);
+  await page.reload();
+  await healthy(page);
+  await check(false);
 });

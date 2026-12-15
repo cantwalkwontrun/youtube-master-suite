@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    Citizen.youtube.suite-settings
-// @version      1.91
+// @version      1.92
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      GNU GPLv3
@@ -45,6 +45,20 @@
       panel?.openChannels(channel, context);
     } catch (error) {
       suite.reportModuleError('suiteSettings', 'open channel upload filters', error);
+    }
+  };
+
+  // Internal entry point for the trusted feed-filter controls. Never route
+  // arbitrary text to search or expose unrelated panels through this shortcut.
+  suite.openFilterSetting = key => {
+    if (suspended || typeof key !== 'string' ||
+        (key !== 'channelAge' && !Object.hasOwn(settings.defaults, key))) return false;
+    try {
+      openSettings(null, true);
+      return panel?.openFilterSetting(key) || false;
+    } catch (error) {
+      suite.reportModuleError('suiteSettings', 'open feed filter', error);
+      return false;
     }
   };
 
@@ -134,8 +148,6 @@
       showDeArrowTitleButton: 'Show DeArrow’s title-button controls beside the watch-page title. Hidden by default; title and thumbnail replacements remain active. Applies after reload.',
       showDeArrowQueueButton: 'Show DeArrow’s original/custom toggle logo in queue titles. Hiding it does not disable DeArrow title or thumbnail replacements.',
       menuShowDownload: 'Show YouTube’s Download action when available. Hidden by default; this does not enable downloads or change your account permissions.',
-      menuShowHype: 'Show YouTube’s Hype action when available. Hiding it does not send a Hype action.',
-      menuGroupChannelTools: 'On: place Filter channel uploads, Don’t recommend channel and Report in a Channel tools submenu. Off: keep enabled actions separate in the main menu. Not interested always stays in the main menu. Save and reload to apply.',
       menuShowAgeLimit: 'Add Filter channel uploads to set how old a selected channel’s uploads can be. It appears first in Channel tools by default.',
       menuShowNotInterested: 'Keep YouTube’s Not interested action visible when the video menu provides it.',
       menuShowDontRecommend: 'Keep YouTube’s Don’t recommend channel action available, separately or inside Channel tools.',
@@ -206,6 +218,7 @@
       searchDestinationMarks = [];
     }
     function resetSearch() {
+      closeReview();
       clearSearchDestination();
       searchActive = false;
       searchInput.value = ''; searchClear.hidden = true; searchResults.hidden = true;
@@ -267,10 +280,13 @@
     for (const [group, rows] of Object.entries(GROUPS)) {
       for (const [key, labelText, choices, format] of rows) {
         const row = document.createElement('div'); row.className = 'row';
-        const label = document.createElement('label'); label.htmlFor = `ytms-${key}`; label.textContent = labelText;
+        const label = document.createElement('label'); label.htmlFor = `ytms-${key}`;
+        const title = document.createElement('span'); title.id = `ytms-${key}-title`; title.textContent = labelText;
+        label.append(title);
         const description = document.createElement('span'); description.className = 'description';
         description.id = `ytms-${key}-description`; description.textContent = DESCRIPTIONS[key]; label.append(description);
         const input = document.createElement(choices ? 'select' : 'input'); input.id = `ytms-${key}`;
+        input.setAttribute('aria-labelledby', title.id);
         input.setAttribute('aria-describedby', description.id);
         if (choices) {
           for (const value of choices) { const option = document.createElement('option'); option.value = value; option.textContent = format(value); input.append(option); }
@@ -345,7 +361,7 @@
       getAppliedPreferences: () => settings.initial,
       setLayout: layout => {
         if (JSON.stringify(layout) === JSON.stringify(suite.menuLayout.fromPreferences(saved))) {
-          for (const key of Object.keys(DEFAULTS).filter(key => key.startsWith('menu') && key !== 'menuShowHype')) {
+          for (const key of menuKeys) {
             draft[key] = key === 'menuLayout' ? suite.menuLayout.clone(saved[key]) : Array.isArray(saved[key]) ? [...saved[key]] : saved[key];
           }
         } else draft.menuLayout = suite.menuLayout.clone(layout);
@@ -353,7 +369,7 @@
       onChange: () => markDraftChanged(),
       onRender: () => refreshSearchDestination(),
       onReset: () => {
-        for (const key of Object.keys(DEFAULTS).filter(key => key.startsWith('menu') && key !== 'menuShowHype')) {
+        for (const key of menuKeys) {
           draft[key] = Array.isArray(DEFAULTS[key]) ? [...DEFAULTS[key]] : DEFAULTS[key];
         }
         markDraftChanged();
@@ -441,6 +457,7 @@
         .reduce((sum, channel, index) => sum + channel * [.2126, .7152, .0722][index], 0);
     }
     const preferenceKeys = Object.keys(DEFAULTS);
+    const menuKeys = preferenceKeys.filter(key => key.startsWith('menu') && key !== 'menuShowHype');
     const preferenceControlIds = { colourMode: 'colour-mode', viewerColour: 'viewer-hex', ownerColour: 'owner-hex' };
     const preferenceBadges = new Map();
     function samePreference(key, value, other) {
@@ -533,6 +550,7 @@
       if (button.dataset.action !== action) button.dataset.action = action;
       if (button.disabled !== disabled) button.disabled = disabled;
       updatePreferenceStatus(state);
+      updateReview(state);
       supportPanel?.updateDraftState();
       return state;
     }
@@ -708,7 +726,8 @@
     });
     dialog.addEventListener('keydown', event => {
       event.stopPropagation();
-      if (event.key === 'Escape' && pickerTarget) { event.preventDefault(); closePicker(); }
+      if (event.key === 'Escape' && !review.hidden) { event.preventDefault(); closeReview(); reviewButton.focus(); }
+      else if (event.key === 'Escape' && pickerTarget) { event.preventDefault(); closePicker(); }
       else if (event.key === 'Escape' && !$('reload-confirmation').hidden) {
         event.preventDefault(); clearReloadConfirmation(true);
       }
@@ -734,13 +753,19 @@
     dialog.addEventListener('change', markDraftChanged);
     function restoreDraftDefaults(keys, message) {
       for (const key of keys) draft[key] = Array.isArray(DEFAULTS[key]) ? [...DEFAULTS[key]] : DEFAULTS[key];
+      const beforeOpposites = { ...draft };
       resolveDraftOpposites(keys);
+      const affected = [];
+      for (const [tab, rows] of Object.entries(GROUPS)) for (const [key, label] of rows) {
+        if (!keys.includes(key) && draft[key] !== beforeOpposites[key]) affected.push(`${label} in ${$(`tab-${tab}`).textContent}`);
+      }
       markDraftChanged(); closePicker(false); populate(keys);
       if (externalConflict) { showConflictNotice(); return; }
       const state = primaryActionState();
       $('settings-status').textContent = state.dirty ? message : state.pendingReload
         ? 'Defaults match your saved settings. Reload when ready to apply them. Saved channel filters are unchanged.'
         : 'These settings already match the defaults. Saved channel filters are unchanged.';
+      if (affected.length) $('settings-status').textContent += ' Also turned off ' + affected.join(', ') + '.';
       $('settings-status').hidden = false;
     }
     $('restore-section-defaults').addEventListener('click', () => {
@@ -748,7 +773,7 @@
         ? ['colourMode', 'palette', 'viewerColour', 'ownerColour', 'compactComments', 'hideCommentControls', ...(GROUPS.comments || []).map(([key]) => key)]
         : (GROUPS[currentTab] || []).map(([key]) => key);
       if (!keys.length) return;
-      if (currentTab === 'interface') keys.push(...Object.keys(DEFAULTS).filter(key => key.startsWith('menu') && key !== 'menuShowHype'));
+      if (currentTab === 'interface') keys.push(...menuKeys);
       if (currentTab === 'miniplayer') keys.push('miniplayerWidth');
       restoreDraftDefaults(keys, `${$(`tab-${currentTab}`).textContent} defaults restored in this draft. Save to apply. Saved channel filters are unchanged.`);
     });
@@ -903,19 +928,26 @@
     }
     for (const [group, rows] of Object.entries(GROUPS)) {
       for (const [key, label, choices, format] of rows) {
-        addSearchEntry(group, key, label, DESCRIPTIONS[key] || '', choices ? choices.map(format).join(' ') : '');
+        addSearchEntry(group, key, label, DESCRIPTIONS[key] || '', [featureByKey.get(key)?.section, ...(choices ? choices.map(format) : [])].join(' '));
       }
     }
     addSearchEntry('interface', 'menu-order', 'Video context menu editor', menuOrderNote.textContent,
       Object.entries(menuLabels).filter(([id]) => id !== 'hype').map(([,label]) => label).join(' '));
-    const menuSearchActions = suite.menuLayout.preferenceActions;
+    const menuSearchActions = { ...suite.menuLayout.preferenceActions };
     const menuSearchLabels = { menuShowDownload:'Show Download in video menus', menuShowAgeLimit:'Show Filter channel uploads action', menuShowNotInterested:'Show Not interested', menuShowDontRecommend:'Show Don’t recommend channel', menuShowReport:'Show Report' };
-    for (const key of Object.keys(menuSearchActions)) addSearchEntry('interface', key, menuSearchLabels[key], DESCRIPTIONS[key]);
+    for (const [id, label] of Object.entries(menuLabels)) {
+      if (id === 'hype') continue;
+      const key = suite.menuLayout.actionSettings[id]?.key || 'menu-action-' + id;
+      menuSearchActions[key] = id;
+      addSearchEntry('interface', key, menuSearchLabels[key] || label, DESCRIPTIONS[key] || 'Show or move this action in the video context menu.', label);
+    }
 
     addSearchEntry('channels', 'channel-age', 'Channel upload filters', ageDescription.textContent,
       'channels block age restrictions');
     addSearchEntry('support', 'backup-heading', 'Full backup and restore',
       'Download or import saved settings and channel upload filters.', 'export import');
+    addSearchEntry('support', 'performance-heading', 'Local performance monitor',
+      'Review local performance measurements for Suite modules.', 'timings diagnostics');
     addSearchEntry('support', 'support-heading', 'Troubleshooting',
       'Review a local module health and video-menu diagnostic report.', 'support diagnostics report');
     for (const extension of suite.settingsAssets.recommendedExtensions) {
@@ -927,6 +959,135 @@
     addSearchEntry('credits', 'updates-heading', 'Check for script updates', 'Check a release source and open Tampermonkey to install an update.', 'latest version install');
     addSearchEntry('javascript', 'custom-js-heading', 'Custom JavaScript',
       'Run trusted saved code once on each full page load. Review the security warning and save separately.', 'script code startup automation');
+    // The main Save action only writes validated preferences. Keep separately
+    // saved channel data, code, URLs, images and raw invalid input out of review.
+    const reviewButton = document.createElement('button');
+    reviewButton.type = 'button'; reviewButton.id = 'ytms-review-changes';
+    reviewButton.className = 'text-button'; reviewButton.hidden = true;
+    const review = document.createElement('section');
+    review.id = 'ytms-pending-changes'; review.hidden = true;
+    reviewButton.setAttribute('aria-controls', review.id);
+    reviewButton.setAttribute('aria-expanded', 'false');
+    const statusRow = document.createElement('div'); statusRow.className = 'preference-summary';
+    $('preference-status').before(statusRow);
+    statusRow.append($('preference-status'), reviewButton);
+    const reviewTitle = document.createElement('h3');
+    reviewTitle.textContent = 'Pending changes'; reviewTitle.id = 'ytms-review-heading'; reviewTitle.tabIndex = -1;
+    review.setAttribute('aria-labelledby', reviewTitle.id);
+    const reviewNote = document.createElement('p');
+    reviewNote.textContent = 'Saved → draft. Undo restores a saved preference and adjusts any conflicting options. Separately saved tools are excluded.';
+    const reviewList = document.createElement('div');
+    review.append(reviewTitle, reviewNote, reviewList);
+    dialog.querySelector('.content').prepend(review);
+    const reviewEntries = new Map(searchIndex.map(entry => [entry.target, entry]));
+    let reviewSignature = '';
+    function closeReview() {
+      if (review.hidden) return;
+      review.hidden = true; reviewButton.setAttribute('aria-expanded', 'false');
+      reviewList.replaceChildren(); reviewSignature = '';
+    }
+    function reviewValue(key, value) {
+      if (typeof value === 'boolean') return value ? 'On' : 'Off';
+      if (key === 'miniplayerWidth') return validSizeWidth(value) ? value + ' px' : 'Invalid width';
+      const control = $(preferenceControlIds[key] || key);
+      if (control?.options) return [...control.options].find(option => option.value === value)?.textContent || 'Unknown';
+      return normaliseHex(value) || 'Invalid colour';
+    }
+    function menuSummaryText(values) {
+      const nodes = suite.menuLayout.fromPreferences(values).nodes;
+      const groups = nodes.filter(node => !suite.menuLayout.actionIds.includes(node.id));
+      const visible = nodes.filter(node => node.visible).length;
+      return `${values.menuLayout ? 'Custom' : 'Standard'} · ${visible} shown · ${groups.length} submenu${groups.length === 1 ? '' : 's'}`;
+    }
+    function menuEditDetails() {
+      const { actionIds, labels, fromPreferences } = suite.menuLayout;
+      const before = fromPreferences(saved).nodes, after = fromPreferences(draft).nodes;
+      const details = [];
+      let renamed = 0;
+      for (const item of after) {
+        const original = before.find(other => other.id === item.id);
+        if (!original) continue;
+        if (!actionIds.includes(item.id)) {
+          if (item.name !== original.name) renamed++;
+          continue;
+        }
+        if (item.visible !== original.visible) details.push(labels[item.id] + (item.visible ? ' shown' : ' hidden'));
+        if (item.parent !== original.parent) details.push(labels[item.id] + ' moved');
+      }
+      if (renamed) details.push('Submenus renamed: ' + renamed);
+      const order = nodes => nodes.filter(item => before.some(b => b.id === item.id) &&
+        after.some(a => a.id === item.id)).map(item => item.id).join(',');
+      if (order(before) !== order(after)) details.push('Order changed');
+      return details.length ? ' · ' + details.join(' · ') : '';
+    }
+    function undoPreference(key, index) {
+      const keys = key === 'menuLayout' ? menuKeys : [key];
+      for (const name of keys) draft[name] = name === 'menuLayout' ? suite.menuLayout.clone(saved[name])
+        : Array.isArray(saved[name]) ? [...saved[name]] : saved[name];
+      resolveDraftOpposites(keys);
+      closePicker(false); populate(keys); markDraftChanged();
+      const buttons = reviewList.querySelectorAll('button');
+      (buttons[Math.min(index, buttons.length - 1)] || (searchActive ? searchInput : $('tab-' + currentTab))).focus();
+    }
+    function updateReview(state) {
+      const changes = [];
+      if (state.dirty) {
+        for (const key of preferenceKeys) {
+          if (menuKeys.includes(key)) continue;
+          const invalidColour = draft.colourMode === 'custom' && (key === 'viewerColour' || key === 'ownerColour')
+            && !normaliseHex($(preferenceControlIds[key]).value);
+          if (!invalidColour && samePreference(key, draft[key], saved[key])) continue;
+          const entry = reviewEntries.get(preferenceControlIds[key] || key);
+          if (entry) changes.push({ key, entry, invalidColour });
+        }
+        if (!menuEditor.isValid() || menuKeys.some(key => !samePreference(key, draft[key], saved[key]))) {
+          changes.push({ key:'menuLayout', entry:reviewEntries.get('menu-order') });
+        }
+      }
+      reviewButton.hidden = !changes.length;
+      if (!changes.length) { closeReview(); return; }
+      const caption = `Review changes (${changes.length})`;
+      if (reviewButton.textContent !== caption) reviewButton.textContent = caption;
+      if (review.hidden) return;
+      changes.sort((a,b) => tabIds.indexOf(a.entry.tab) - tabIds.indexOf(b.entry.tab));
+      const rows = changes.map(({ key, entry, invalidColour }) => ({
+        key, title:entry.title, section:entry.section,
+        previous:key === 'menuLayout' ? menuSummaryText(saved) : reviewValue(key, saved[key]),
+        next:key === 'menuLayout' ? menuEditor.isValid() ? menuSummaryText(draft) : 'Invalid submenu name'
+          : invalidColour ? 'Invalid colour' : reviewValue(key, draft[key]),
+      }));
+      const signature = JSON.stringify(rows);
+      if (signature === reviewSignature) return;
+      reviewSignature = signature;
+      const fragment = document.createDocumentFragment();
+      let section = '';
+      rows.forEach(({ key, section:tab, title, previous, next }, index) => {
+        if (section !== tab) {
+          const heading = document.createElement('h4'); heading.textContent = section = tab; fragment.append(heading);
+        }
+        const row = document.createElement('div'); row.className = 'pending-change'; row.dataset.preference = key;
+        const details = document.createElement('div'), name = document.createElement('strong'), values = document.createElement('span');
+        name.textContent = title;
+        values.textContent = previous === next && key === 'menuLayout' ? previous + ' → Layout edited' : previous + ' → ' + next;
+        if (key === 'menuLayout' && menuEditor.isValid()) values.textContent += menuEditDetails();
+        details.append(name, values);
+        const undo = document.createElement('button'); undo.type = 'button'; undo.className = 'text-button outlined-button';
+        undo.textContent = key === 'menuLayout' ? 'Undo all menu edits' : 'Undo';
+        undo.setAttribute('aria-label', key === 'menuLayout' ? undo.textContent : 'Undo ' + title);
+        undo.addEventListener('click', event => {
+          if (event.isTrusted && panelSession && dialog.open && !savingPreferences && reviewList.contains(undo)) undoPreference(key, index);
+        });
+        row.append(details, undo); fragment.append(row);
+      });
+      reviewList.replaceChildren(fragment);
+    }
+    reviewButton.addEventListener('click', event => {
+      if (!event.isTrusted || !panelSession || !dialog.open) return;
+      if (!review.hidden) { closeReview(); return; }
+      review.hidden = false; reviewButton.setAttribute('aria-expanded', 'true');
+      updateReview(primaryActionState());
+      dialog.querySelector('.content').scrollTop = 0; reviewTitle.focus({ preventScroll:true });
+    });
     function highlightSearchText(element, text, pattern) {
       // Match literal terms only. User input and setting text never become HTML.
       let end = 0;
@@ -971,7 +1132,54 @@
       const replacement = $(target);
       if (replacement && !replacement.closest('[hidden]')) highlightSearchDestination(replacement, pattern);
     }
+    function openFilterSetting(key) {
+      if (!panelSession || !dialog.open) return false;
+      const entry = searchIndex.find(item => key === 'channelAge'
+        ? item.target === 'channel-age' : item.tab === 'feed' && item.target === key);
+      if (!entry) return false;
+      activateDestination(entry, /(?!)/g);
+      return true;
+    }
+    function activateDestination(entry, highlightPattern) {
+      // The Channels footer only shows filter controls. Use a regular
+      // footer for a global result, without invoking its action.
+      selectTab(entry.tab || (currentTab === 'channels' ? 'comments' : currentTab));
+      let target = entry.target === 'channel-age' ? $('channel-search') || ageRow : $(entry.target);
+      if (entry.tab === 'interface' && (entry.target.startsWith('menu') || entry.target === 'menu-order')) menuDetails.open = true;
+      if (entry.target === 'menu-order') target = menuOrderHeading;
+      if (Object.hasOwn(menuSearchActions, entry.target)) target = menuEditor.focusAction(menuSearchActions[entry.target]);
+      if (entry.target === 'credits-logo') target = heading;
+      if (entry.tab === 'extensions') target = target?.querySelector('h4') || target;
+      // Explain how to reach a conditional setting without changing the draft.
+      let hint = '';
+      if (!target || target.closest('[hidden]') || target.disabled) {
+        const prerequisite = {
+          palette: ['colour-mode', 'Choose Preset palette'],
+          'viewer-hex': ['colour-mode', 'Choose Custom'],
+          'owner-hex': ['colour-mode', 'Choose Custom'],
+          miniplayerWidth: ['miniplayerSizeMode', 'Choose Custom width'],
+          snapshotFormat: ['snapshotButton', 'Turn on Show Take snapshot button'],
+          snapshotQuality: draft.snapshotButton ? ['snapshotFormat', 'Choose JPEG']
+            : ['snapshotButton', 'Turn on Show Take snapshot button and choose JPEG'],
+          lowViewThreshold: ['hideFeedLowViews', 'Turn on Hide low-view videos'],
+          theatreHideHeader: ['fullWindowTheatre', 'Turn on Full-window theatre view'],
+        }[entry.target] || (entry.target.startsWith('shortsHide') && ['redirectShorts', 'Turn off Redirect Shorts to watch pages']);
+        if (prerequisite) {
+          target = $(prerequisite[0]);
+          hint = `${prerequisite[1]} to access “${entry.title}”.`;
+        } else target = $(`tab-${currentTab}`);
+      }
+      for (let details = target.closest('details'); details; details = details.parentElement?.closest('details')) details.open = true;
+      if (!target.matches('button, input, select, textarea, a[href], [tabindex]')) target.tabIndex = -1;
+      highlightSearchDestination(target, highlightPattern);
+      if (hint) {
+        searchHint.textContent = hint;
+        target.labels?.[0]?.append(searchHint);
+      }
+      target.focus({ preventScroll: true }); searchDestination.scrollIntoView({ block: 'nearest' });
+    }
     function showSearch() {
+      closeReview();
       clearSearchDestination();
       const terms = searchInput.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
       searchClear.hidden = !searchInput.value;
@@ -1010,44 +1218,7 @@
         const description = document.createElement('span'); description.className = 'settings-search-description';
         highlightSearchText(description, entry.description, highlightPattern);
         result.append(title, section, description);
-        const activateResult = () => {
-          // The Channels footer only shows filter controls. Use a regular
-          // footer for a global result, without invoking its action.
-          selectTab(entry.tab || (currentTab === 'channels' ? 'comments' : currentTab));
-          let target = entry.target === 'channel-age' ? $('channel-search') || ageRow : $(entry.target);
-          if (entry.tab === 'interface' && (entry.target.startsWith('menu') || entry.target === 'menu-order')) menuDetails.open = true;
-          if (entry.target === 'menu-order') target = menuOrderHeading;
-          if (Object.hasOwn(menuSearchActions, entry.target)) target = menuEditor.focusAction(menuSearchActions[entry.target]);
-          if (entry.target === 'credits-logo') target = heading;
-          if (entry.tab === 'extensions') target = target?.querySelector('h4') || target;
-          // Explain how to reach a conditional setting without changing the draft.
-          let hint = '';
-          if (!target || target.closest('[hidden]') || target.disabled) {
-            const prerequisite = {
-              palette: ['colour-mode', 'Choose Preset palette'],
-              'viewer-hex': ['colour-mode', 'Choose Custom'],
-              'owner-hex': ['colour-mode', 'Choose Custom'],
-              miniplayerWidth: ['miniplayerSizeMode', 'Choose Custom width'],
-              snapshotFormat: ['snapshotButton', 'Turn on Show Take snapshot button'],
-              snapshotQuality: draft.snapshotButton ? ['snapshotFormat', 'Choose JPEG']
-                : ['snapshotButton', 'Turn on Show Take snapshot button and choose JPEG'],
-              lowViewThreshold: ['hideFeedLowViews', 'Turn on Hide low-view videos'],
-              theatreHideHeader: ['fullWindowTheatre', 'Turn on Full-window theatre view'],
-            }[entry.target] || (entry.target.startsWith('shortsHide') && ['redirectShorts', 'Turn off Redirect Shorts to watch pages']);
-            if (prerequisite) {
-              target = $(prerequisite[0]);
-              hint = `${prerequisite[1]} to access “${entry.title}”.`;
-            } else target = $(`tab-${currentTab}`);
-          }
-          for (let details = target.closest('details'); details; details = details.parentElement?.closest('details')) details.open = true;
-          if (!target.matches('button, input, select, textarea, a[href], [tabindex]')) target.tabIndex = -1;
-          highlightSearchDestination(target, highlightPattern);
-          if (hint) {
-            searchHint.textContent = hint;
-            target.labels?.[0]?.append(searchHint);
-          }
-          target.focus({ preventScroll: true }); searchDestination.scrollIntoView({ block: 'nearest' });
-        };
+        const activateResult = () => activateDestination(entry, highlightPattern);
         searchActions.set(result, activateResult);
         result.addEventListener('click', event => { if (event.isTrusted && panelSession && dialog.open) activateResult(); });
         searchList.append(result);
@@ -1067,7 +1238,7 @@
     searchClear.addEventListener('click', event => { if (event.isTrusted && panelSession && dialog.open) { selectTab(currentTab); searchInput.focus(); } });
     dialog.addEventListener('close', () => supportPanel.close());
     populate(); selectTab('comments');
-    return { dialog, open: openPanel, openChannels, resetChannels: () => channelManager.reset({ defer: true }),
+    return { dialog, open: openPanel, openChannels, openFilterSetting, resetChannels: () => channelManager.reset({ defer: true }),
       updateTheme: updateColours, updateChannels: renderChannelRules, reconcileSaved: reconcileStoredPreferences,
       clearReloadConfirmation };
 

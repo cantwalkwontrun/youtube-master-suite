@@ -224,6 +224,37 @@ async function visibleIds(page) {
     .map(row => row.dataset.nativeId || row.dataset.ytmsMenuAction));
 }
 
+for (const sheet of [false,true]) test(`menu keeps native separator and footer slots (${sheet?'sheet':'legacy'})`, async t => {
+  const page = await open(t,{sheet,settings:{menuItemOrder:['watchLater','addToQueue','playNext']}});
+  await page.evaluate(() => document.querySelector('#trigger').addEventListener('click', () => {
+    const rows = menuFixture.originals;
+    rows[0].after(document.createElement('hr'));
+    rows.at(-1).after(document.createElement('footer'));
+  }));
+  await show(page);
+  const order = () => page.evaluate(() => [...menuFixture.originals[0].parentElement.children]
+    .filter(node => !node.hasAttribute('data-ytms-menu-action')).map(node => node.dataset.nativeId || node.localName));
+  const opened = await order();
+  assert.deepEqual(opened.slice(0,4),['watchLater','hr','addToQueue','playNext']);
+  assert.equal(opened.at(-1),'footer');
+  await page.evaluate(() => menuFixture.dropdown.close());
+  const closed = await order();
+  assert.deepEqual(closed.slice(0,4),['playNext','hr','addToQueue','watchLater']);
+  assert.equal(closed.at(-1),'footer');
+});
+
+for (const opaque of [true,false]) test(`editor rejects a conflicting sheet binding (opaque ${opaque})`, async t => {
+  const page = await open(t, {sheet:true});
+  await page.evaluate(opaque => document.querySelector('#trigger').addEventListener('click', () => {
+    const row = menuFixture.originals[0];
+    row.componentProps = {data:()=>opaque ? null : menuFixture.items[0].listItemViewModel};
+    row.polymerController = {data:{title:{content:'Report'}}};
+  }), opaque);
+  await page.locator('#trigger').click();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  assert.equal(await page.locator('[data-ytms-video-menu]').count(),0);
+});
+
 test('video menu pointer handling is confined to the currently managed popup', async t => {
   const page = await open(t, {sheet:true, tracePointer:true});
   const count = selector => page.evaluate(selector => {

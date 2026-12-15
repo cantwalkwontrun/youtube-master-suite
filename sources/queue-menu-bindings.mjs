@@ -3,6 +3,13 @@ export function createQueueMenuBindings() {
   const popupSelector = 'ytd-menu-popup-renderer, yt-sheet-view-model';
   const rowSelector = 'ytd-menu-service-item-renderer, ytd-menu-navigation-item-renderer, ytd-menu-service-item-download-renderer, yt-list-item-view-model, yt-download-list-item-view-model';
   const popups = new WeakMap(), bindings = new WeakMap(), conflict = Symbol('conflicting native model');
+  // If a layout could not be undone, an opaque surviving node no longer
+  // proves its native slot. A fresh stamp must replace it or expose its model.
+  const ambiguous = new WeakSet();
+  function invalidate(popup, rows) {
+    forget(popup);
+    for (const row of rows) ambiguous.add(row);
+  }
   const controller = node => node?.polymerController || node?.getPolymerController?.() || node;
   function signature(value) {
     try {
@@ -39,7 +46,15 @@ export function createQueueMenuBindings() {
       typeof ids[0] === 'string' && /^[\w-]{11}$/.test(ids[0]) &&
       (command.videoId === undefined || command.videoId === ids[0]);
   }
-  function rowMatches(row, item, sheet) {
+  function labelConflict(row, item, items) {
+    // A retained opaque node may have been redrawn in its new slot. An
+    // exact sibling title can veto ownership, never establish it.
+    const expected = item?.listItemViewModel?.title?.content;
+    if (typeof expected !== 'string' || !expected) return false;
+    const label = row.textContent?.trim();
+    return Boolean(label && label !== expected && items.some(other => other?.listItemViewModel?.title?.content === label));
+  }
+  function rowMatches(row, item, sheet, items) {
     const fields = sheet ? ['downloadListItemViewModel', 'listItemViewModel'] :
       ['menuServiceItemRenderer', 'menuNavigationItemRenderer', 'menuServiceItemDownloadRenderer'];
     if (fields.filter(key => item?.[key] !== undefined).length !== 1) return false;
@@ -55,7 +70,7 @@ export function createQueueMenuBindings() {
     if (bound === conflict) return false;
     // Native sheet rows can have an opaque model. Only the original, complete
     // native stamp can establish their slot; get() never infers a new slot.
-    if (sheet && (!bound || typeof bound !== 'object')) return true;
+    if (sheet && (!bound || typeof bound !== 'object')) return !ambiguous.has(row) && !labelConflict(row, item, items);
     if (!sheet) return bound === expected;
     const stamp = signature(expected);
     return stamp !== null && stamp === signature(normalise(bound));
@@ -76,8 +91,8 @@ export function createQueueMenuBindings() {
           new Set(items).size !== items.length || !Array.isArray(rows) || rows.length !== items.length) return false;
       const actual = nativeRows(popup), parent = rows[0]?.parentElement, stamp = signature(items);
       if (!parent || stamp === null || actual.length !== rows.length || actual.some((row, i) => row !== rows[i]) ||
-          rows.some((row, i) => row.parentElement !== parent || !rowMatches(row, items[i], sheet))) return false;
-      const record = { popup, data, items, sourceItems: [...items], rows: [...rows], parent, sheet, stamp };
+          rows.some((row, i) => row.parentElement !== parent || !rowMatches(row, items[i], sheet, items))) return false;
+      const record = { popup, data, items, sourceItems: [...items], rows: [...rows], parent, sheet };
       const entries = rows.map((row, i) => ({ record, row, item: items[i], stamp: signature(items[i]),
         target: row.getAttribute('data-target-id'), queue: queueItem(items[i]) }));
       if (entries.some(entry => entry.stamp === null)) return false;
@@ -93,17 +108,18 @@ export function createQueueMenuBindings() {
         row.getAttribute('data-target-id') !== entry.target || model(popup) !== record.data ||
         (record.sheet ? record.data.content?.listViewModel?.listItems : record.data.items) !== record.items ||
         record.items.length !== record.sourceItems.length || record.items.some((item, i) => item !== record.sourceItems[i]) ||
-        !record.items.includes(entry.item) || !rowMatches(row, entry.item, record.sheet)) return false;
+        !record.items.includes(entry.item) || !rowMatches(row, entry.item, record.sheet, record.items)) return false;
     const actual = nativeRows(popup);
     return actual.length === record.rows.length && actual.every(node => record.rows.includes(node) && node.parentElement === record.parent) &&
-      record.rows.every((node, i) => rowMatches(node, record.items[i], record.sheet));
+      record.rows.every((node, i) => rowMatches(node, record.items[i], record.sheet, record.items));
   }
   function get(row, popup = row?.closest?.(popupSelector)) {
     try {
-      const entry = bindings.get(row), record = entry?.record;
-      // The popup can refresh its own metadata without restamping its actions.
-      // owns() still requires the same popup model, list, items and row hosts.
-      if (!owns(entry, popup) || signature(record.items) !== record.stamp || signature(entry.item) !== entry.stamp) return null;
+      const entry = bindings.get(row);
+      // Sibling labels can update in place. Keep the entire list's identity
+      // and binding checks, but compare content only for the selected action.
+      if (!owns(entry, popup) || signature(entry.item) !== entry.stamp) return null;
+      const { record } = entry;
       return { item: entry.item, data: record.data, items: record.items, sheet: record.sheet };
     } catch { return null; }
   }
@@ -116,5 +132,5 @@ export function createQueueMenuBindings() {
       return Boolean(entry?.queue && owns(entry, popup) && queueItem(entry.item) && !get(row, popup));
     } catch { return false; }
   }
-  return Object.freeze({ capture, get, forget, isStaleQueueAction });
+  return Object.freeze({ capture, get, forget, invalidate, isStaleQueueAction, labelConflict });
 }

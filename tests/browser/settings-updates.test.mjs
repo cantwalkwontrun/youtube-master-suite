@@ -340,3 +340,22 @@ test('a source changed in another tab removes the stale link without another req
   assert.equal(await page.locator('#ytms-updates-install').isHidden(), true);
   assert.equal(network.requests.length, 1);
 });
+
+for (const choice of ['review', 'reload']) test('release source conflict supports explicit ' + choice, async t => {
+  const { page, context, network } = await pageFor(t);
+  const field = page.locator('#ytms-updates-source');
+  const edited = 'https://draft.example.invalid/release-manifest.json', remote = 'https://other.example.invalid/release-manifest.json';
+  await field.fill(edited);
+  const other = await context.newPage();
+  await other.goto(PAGE_URL, { waitUntil:'domcontentloaded' });
+  await other.evaluate(({key,url}) => localStorage.setItem(key, JSON.stringify({version:1,url})), {key:SOURCE_KEY,url:remote});
+  const action = page.locator('#ytms-updates-' + choice + '-source');
+  await action.waitFor({state:'visible'});
+  await page.locator('#ytms-updates-check').click();
+  assert.match(await page.locator('#ytms-updates-status').textContent(), /Review my draft/);
+  await action.click();
+  assert.equal(await field.inputValue(), choice === 'review' ? edited : remote);
+  assert.equal(await page.locator('#ytms-updates-save-source').isEnabled(), choice === 'review');
+  assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).url, SOURCE_KEY), remote);
+  assert.equal(network.requests.length, 0);
+});

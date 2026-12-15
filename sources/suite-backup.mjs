@@ -23,7 +23,8 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const clone = value => JSON.parse(JSON.stringify(value));
 
-  function fail(message) { throw new Error(message); }
+  class ValidationError extends Error {}
+  function fail(message) { throw new ValidationError(message); }
 
   function checkObject(value, allowed, required = allowed) {
     if (!value || typeof value !== "object" || Array.isArray(value) ||
@@ -140,7 +141,7 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
       const text = JSON.stringify({ format, version: 1, language: "en-GB", settings: data.values, channelFilters: data.rules }, null, 2);
       return { ok: true, text, summary: summarise(data, data) };
     } catch (error) {
-      return { ok: false, error: error?.message || "The backup could not be created. Browser storage is unavailable." };
+      return { ok: false, error: error instanceof ValidationError ? error.message : "The backup could not be created. Browser storage is unavailable." };
     }
   }
 
@@ -166,7 +167,7 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
       if (same(previous, next)) confirmations.set(token, staged);
       return { ok: true, preview: token, summary };
     } catch (error) {
-      return { ok: false, error: error?.message || "The backup could not be read. No settings were changed." };
+      return { ok: false, error: error instanceof ValidationError ? error.message : "The backup could not be read. No settings were changed." };
     }
   }
 
@@ -242,7 +243,7 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
       const text = JSON.stringify({ format: channelFormat, version: 1, language: "en-GB", channelFilters: rules }, null, 2);
       return { ok: true, text, count: rules.length };
     } catch (error) {
-      return { ok: false, error: error?.message || "Channel filters could not be exported. Browser storage is unavailable." };
+      return { ok: false, error: error instanceof ValidationError ? error.message : "Channel filters could not be exported. Browser storage is unavailable." };
     }
   }
 
@@ -283,8 +284,13 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
       channelPreviews.set(token, { rules: frozen(clone(next)), raw, summary });
       return { ok: true, preview: token, summary };
     } catch (error) {
-      return { ok: false, error: error?.message || "The channel export could not be read. No saved data was changed." };
+      return { ok: false, error: error instanceof ValidationError ? error.message : "The channel export could not be read. No saved data was changed." };
     }
+  }
+
+  function channelPreviewRecord(token) {
+    const staged = channelPreviews.get(token);
+    return staged ? JSON.stringify({ version: 1, rules: staged.rules }) : null;
   }
 
   function restoreChannels(token) {
@@ -338,5 +344,5 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
     return { ok: true, rules: clone(staged.rules), summary: staged.summary };
   }
 
-  return Object.freeze({ exportData, preview, restore, confirmRestore, exportChannels, previewChannels, restoreChannels });
+  return Object.freeze({ exportData, preview, restore, confirmRestore, exportChannels, previewChannels, channelPreviewRecord, restoreChannels });
 }

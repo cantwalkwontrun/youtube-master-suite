@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    Citizen.youtube.player-preferences-lite
-// @version      1.154
+// @version      1.156
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
 // @author       Citizen
 // @updateURL    none
@@ -33,6 +33,7 @@
     hideInlineSaveButton: false,
     hideJoinButton: true,
     hideMerchShelf: true,
+    hideDonationShelf: true,
     hideBrandVideoShelf: true,
     hideStatementBanners: true,
     hideMetadataTeaserCarousel: true,
@@ -459,6 +460,8 @@
   let legacyActionHiddenCleared = false;
   let theaterModeUserDisabled = false;
   let preferredQualityVideoId = "";
+  let preferredQualityAwaitingMetadata = false;
+  let preferredQualityPausedAttempts = 0;
   let preferredQualityNavigationPending = false;
   const preferredQualityRetryTimers = new Set();
   let theaterModeAttemptKey = "";
@@ -586,9 +589,14 @@
     }
   }
 
-  function getWatchUrlForShort(shortId) {
-    const url = new URL("/watch", location.origin);
-    url.searchParams.set("v", shortId);
+  function getWatchUrlForShort(shortId, source, alternate = false) {
+    const url = new URL(alternate ? `/watch/${shortId}` : "/watch", location.origin);
+    if (!alternate) url.searchParams.set("v", shortId);
+    const params = new URL(source, location.origin).searchParams;
+    const comment = params.get("lc");
+    const time = params.get("t");
+    if (comment && /^[\w-]{1,128}(?:\.[\w-]{1,128})?$/.test(comment)) url.searchParams.set("lc", comment);
+    if (time && /^(?:\d{1,9}|(?:\d{1,6}h)?(?:\d{1,6}m)?(?:\d{1,9}s)?)$/.test(time)) url.searchParams.set("t", time);
     return url.toString();
   }
 
@@ -763,7 +771,7 @@
       const returning = Boolean(previous?.id === shortId && !freshVisit);
       if (returning && previous.alternate) return;
 
-      const target = returning ? new URL(`/watch/${shortId}`, location.origin).href : getWatchUrlForShort(shortId);
+      const target = getWatchUrlForShort(shortId, location.href, returning);
       const attempt = JSON.stringify({ id: shortId, at: now, alternate: returning, entry });
       storage.setItem(SHORTS_NAVIGATION_KEY, attempt);
       if (storage.getItem(SHORTS_NAVIGATION_KEY) === attempt) location.replace(target);
@@ -804,7 +812,7 @@
       }
 
       link.setAttribute(SHORTS_CONVERTED_ATTRIBUTE, shortId);
-      link.href = getWatchUrlForShort(shortId);
+      link.href = getWatchUrlForShort(shortId, link.href || link.getAttribute("href"));
     });
   }
 
@@ -823,7 +831,7 @@
       return;
     }
 
-    const watchUrl = getWatchUrlForShort(shortId);
+    const watchUrl = getWatchUrlForShort(shortId, link.href || link.getAttribute("href"));
     link.setAttribute(SHORTS_CONVERTED_ATTRIBUTE, shortId);
     link.href = watchUrl;
 
@@ -942,10 +950,7 @@
     return getStreamCardState(card) === "live";
   }
 
-  function setCardHidden(card, datasetKey, hidden) {
-    const container =
-      closestElement(card, FEED_CARD_CONTAINER_SELECTOR) || card;
-
+  function setCardHidden(container, datasetKey, hidden) {
     if (hidden) {
       if (container.dataset[datasetKey] !== "1") {
         container.dataset[datasetKey] = "1";
@@ -985,9 +990,18 @@
       return;
     }
 
-    candidates.forEach((card) => {
-      setCardHidden(card, datasetKey, predicate(card));
-    });
+    // A recycled lockup may also carry a marker from when it stood alone.
+    // Inspect the whole renderer once, including its nested model and siblings.
+    const containers = new Set();
+    for (const card of candidates) {
+      const container = closestElement(card, FEED_CARD_CONTAINER_SELECTOR) ||
+        closestElement(card, UPCOMING_STREAM_SCAN_SELECTOR) || card;
+      if (container !== card) setCardHidden(card, datasetKey, false);
+      containers.add(container);
+    }
+    for (const container of containers) {
+      setCardHidden(container, datasetKey, predicate(container));
+    }
   }
 
   function hideUpcomingStreams(root = document) {
@@ -2498,6 +2512,15 @@
         }
       `);
 
+    if (CONFIG.hideDonationShelf) {
+      rules.push(`
+        ytd-watch-flexy #donation-shelf,
+        ytd-watch-flexy ytd-donation-shelf-renderer {
+          display: none !important;
+        }
+      `);
+    }
+
     if (CONFIG.hideMerchShelf) {
       rules.push(`
         ytd-watch-flexy ytd-merch-shelf-renderer {
@@ -3048,6 +3071,7 @@
 
   function getVideoMirrorTarget(videoId = getVideoMirrorRouteId()) {
     if (!videoId) return null;
+    let target = null;
     const placeholderOwner = document
       .querySelector("#ytsmp-player-placeholder")
       ?.closest("ytd-watch-flexy");
@@ -3074,9 +3098,12 @@
       if (playerVideoId !== videoId) continue;
       const video = Array.from(player.querySelectorAll("video.html5-main-video"))
         .find(isVisibleVideoMirrorSurface);
-      if (video) return { player, video, owner };
+      if (!video) continue;
+      // Retained and incoming players can expose the same video ID.
+      if (target) return null;
+      target = { player, video, owner };
     }
-    return null;
+    return target;
   }
 
   function clearVideoMirrorElements() {
@@ -4377,7 +4404,14 @@
     return QUALITY_LEVELS_HIGH_TO_LOW.slice(limit).find((quality) => levels.includes(quality)) || "";
   }
 
-  function clearPreferredQualityAttempts() {
+  function clearPreferredQualityAttempts(suspend = false) {
+    // Never resume a same-video override after the setter was tried.
+    if (suspend && preferredQualityAwaitingMetadata) {
+      preferredQualityPausedAttempts ||= preferredQualityRetryTimers.size;
+    } else {
+      preferredQualityPausedAttempts = 0;
+      preferredQualityAwaitingMetadata = false;
+    }
     preferredQualityRetryTimers.forEach((timerId) => clearTimeout(timerId));
     preferredQualityRetryTimers.clear();
   }
@@ -4396,8 +4430,8 @@
     if (player.classList.contains("ad-showing") || player.classList.contains("ad-interrupting")) {
       // A preroll can outlast startup retries. Defer to the content's next
       // metadata/page event rather than consuming attempts on the advert.
+      if (preferredQualityAwaitingMetadata) preferredQualityVideoId = "";
       clearPreferredQualityAttempts();
-      preferredQualityVideoId = "";
       return false;
     }
     if (isRenderedWatchFlexy(player.querySelector(".ytp-settings-menu"))) {
@@ -4422,6 +4456,7 @@
       }
       const quality = getPreferredQualityLevel(levels);
       if (!quality) return false;
+      preferredQualityAwaitingMetadata = false;
       if (player.getPlaybackQuality() !== quality) player.setPlaybackQualityRange(quality, quality);
       // A setter returning normally does not establish that it took effect.
       // Cancel the remaining bounded attempts only after the player confirms.
@@ -4433,7 +4468,7 @@
     return false;
   }
 
-  function schedulePreferredQualityAttempts() {
+  function schedulePreferredQualityAttempts(fromMetadata = false) {
     if (!CONFIG.preferredVideoQuality || CONFIG.preferredVideoQuality === "off" || !isWatchPath()) {
       preferredQualityVideoId = "";
       clearPreferredQualityAttempts();
@@ -4441,12 +4476,21 @@
     }
     if (preferredQualityNavigationPending || videoMirrorPageSuspended) return;
     const videoId = getVideoMirrorRouteId();
-    if (!videoId || videoId === preferredQualityVideoId) return;
+    if (!videoId) return;
+    // If startup never reached a usable stream, allow one more bounded
+    // batch on matching content metadata. Never repeat a setter budget.
+    const sameVideo = videoId === preferredQualityVideoId;
+    const remaining = sameVideo && preferredQualityPausedAttempts;
+    if (sameVideo && !remaining && (!fromMetadata || !preferredQualityAwaitingMetadata || preferredQualityRetryTimers.size)) return;
     const player = getVideoMirrorTarget(videoId)?.player;
     if (player?.classList.contains("ad-showing") || player?.classList.contains("ad-interrupting")) return;
+    const awaitingMetadata = !sameVideo || (remaining > 0 && preferredQualityAwaitingMetadata);
     preferredQualityVideoId = videoId;
     clearPreferredQualityAttempts();
-    for (const delay of PREFERRED_QUALITY_RETRY_DELAYS_MS) {
+    preferredQualityAwaitingMetadata = awaitingMetadata;
+    // Resume immediately, without replenishing attempts already spent before pagehide.
+    const delays = PREFERRED_QUALITY_RETRY_DELAYS_MS;
+    for (const delay of remaining ? delays.slice(0, remaining) : delays) {
       const timerId = setTimeout(() => {
         preferredQualityRetryTimers.delete(timerId);
         applyPreferredPlaybackQuality(videoId);
@@ -4456,7 +4500,7 @@
   }
 
   function handleManualQualitySelection(event) {
-    if (!preferredQualityRetryTimers.size || !event.isTrusted ||
+    if ((!preferredQualityRetryTimers.size && !preferredQualityPausedAttempts && !preferredQualityAwaitingMetadata) || !event.isTrusted ||
       (event.type === "keydown" && !["Enter", " "].includes(event.key))) return;
     const control = closestElement(event.target, ".ytp-settings-button, .ytp-settings-menu");
     if (!control || control.closest("#movie_player") !== getVideoMirrorTarget()?.player) return;
@@ -4466,7 +4510,7 @@
   }
 
   function handlePreferredQualityMetadata(event) {
-    if (event.target === getVideoMirrorTarget()?.video) schedulePreferredQualityAttempts();
+    if (event.target === getVideoMirrorTarget()?.video) schedulePreferredQualityAttempts(true);
   }
 
   function getPlayerFromTarget(target) {
@@ -4880,7 +4924,7 @@
     resetLiveChat();
     preferredQualityNavigationPending = true;
     clearTheaterModeAttempts();
-    clearPreferredQualityAttempts();
+    clearPreferredQualityAttempts(true);
     resetVideoMirror();
     document.documentElement?.removeAttribute(FULLSCREEN_COMMENTS_ATTRIBUTE);
     clearLiveChatCollapseAttempts();
@@ -5209,7 +5253,7 @@
     const previewMotionEndEvents = ['animationend', 'animationcancel', 'transitionend', 'transitioncancel'];
     let player = null, track = null, frame = 0, owned = null, resizeObserver = null, textRoot = null;
     let resumeCandidate = null, sponsorMotion = null;
-    let suspended = false;
+    let suspended = false, pageSuspended = false;
     // YouTube may update an existing text node without a child-list mutation.
     // Observe only the active preview, never the whole player's text churn.
     const textObserver = new MutationObserver(() => schedule());
@@ -5762,9 +5806,9 @@
     window.addEventListener('blur', suspendHover);
     window.addEventListener('focus', resumeHover);
     window.addEventListener('yt-navigate-start', () => { suspended = true; resumeCandidate = null; stop(); }, true);
-    window.addEventListener('yt-navigate-finish', () => { suspended = false; }, true);
-    window.addEventListener('pagehide', () => { suspended = true; resumeCandidate = null; stop(); }, true);
-    window.addEventListener('pageshow', () => { suspended = false; }, true);
+    window.addEventListener('yt-navigate-finish', () => { if (!pageSuspended) suspended = false; }, true);
+    window.addEventListener('pagehide', () => { pageSuspended = suspended = true; resumeCandidate = null; stop(); }, true);
+    window.addEventListener('pageshow', () => { if (pageSuspended) pageSuspended = suspended = false; }, true);
   }
 
   installTimelinePreviewSizing();
@@ -5893,7 +5937,7 @@
       videoMirrorPageSuspended = true;
       clearTheaterModeAttempts();
       resetLiveChat();
-      clearPreferredQualityAttempts();
+      clearPreferredQualityAttempts(true);
       resetVideoMirror();
       document.documentElement?.removeAttribute(FULLSCREEN_COMMENTS_ATTRIBUTE);
       cancelScheduledAnimationWork();

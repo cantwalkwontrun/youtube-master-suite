@@ -256,6 +256,7 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
     };
     if (id === "playerPreferencesLite") return {
       convertShortsToWatch: values.redirectShorts, hideMerchShelf: values.hideMerchandise,
+      hideDonationShelf: values.hideDonationShelf,
       disableVideoPreviews: values.disableVideoPreviews,
       useStandardMastheadLogo: values.useStandardMastheadLogo, hidePayToWatchCards: values.hidePayToWatchCards,
       showAutoplayUpNextCard: values.showAutoplayUpNextCard, enableCleanVideoUrlCopy: values.enableCleanVideoUrlCopy,

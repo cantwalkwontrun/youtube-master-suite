@@ -355,3 +355,21 @@
   #ytms-age-dialog .ytms-age-toolbar-field, #ytms-age-dialog .ytms-age-sort-field { flex-basis: 100%; }
   #ytms-age-dialog .ytms-age-toolbar > #ytms-age-add { align-self: flex-start; }
 }
+
+#ytms-settings-dialog #ytms-performance-results { overflow-x: auto; }
+#ytms-settings-dialog #ytms-performance-results table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+#ytms-settings-dialog #ytms-performance-results :is(th,td) { text-align: end; padding: 9px 6px; border-bottom: 1px solid var(--line); }
+#ytms-settings-dialog #ytms-performance-results th:first-child { text-align: start; }
+#ytms-settings-dialog #ytms-performance-results thead { color: var(--muted); }
+
+#ytms-settings-dialog .preference-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 0 24px 4px; }
+#ytms-settings-dialog .preference-summary #ytms-preference-status { margin: 0; }
+#ytms-settings-dialog #ytms-review-changes { color: var(--link); padding: 5px 9px; font-size: 13px; }
+#ytms-settings-dialog #ytms-review-changes[aria-expanded="true"] { background: var(--hover); }
+#ytms-settings-dialog #ytms-pending-changes { background: var(--field); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 12px 0; }
+#ytms-settings-dialog #ytms-pending-changes h3 { font-size: 17px; margin: 0; }
+#ytms-settings-dialog #ytms-pending-changes h4 { font-size: 14px; margin: 18px 0 4px; }
+#ytms-settings-dialog #ytms-pending-changes p, #ytms-settings-dialog .pending-change span { display: block; margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+#ytms-settings-dialog .pending-change { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#ytms-settings-dialog .pending-change strong { font-weight: 500; }
+#ytms-settings-dialog .pending-change button { flex-shrink: 0; }

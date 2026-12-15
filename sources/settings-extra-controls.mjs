@@ -82,6 +82,12 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
     markerPreparing = false;
     markerStatus.textContent = result.ok ? 'Preview ready. Save image to apply it.' : result.error;
     if (result.ok) { markerDraft = result.value; markerChanged = true; }
+    else {
+      file.value = '';
+      if (markerDraft) markerStatus.textContent += markerChanged
+        ? ' The previous preview is still selected. Save image will use that preview.'
+        : ' Your saved image is still shown.';
+    }
     renderMarker();
   });
   markerSize.addEventListener('input', () => {
@@ -131,18 +137,23 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
   const check = button('updates-check', 'Check for updates');
   const saveSource = button('updates-save-source', 'Save release source');
   const resetSource = button('updates-reset-source', 'Remove damaged URL and restore default');
+  const reloadSource = button('updates-reload-source', 'Use saved source');
+  const reviewSource = button('updates-review-source', 'Review my draft');
+  let sourceConflict = false;
   resetSource.hidden = true;
   saveSource.disabled = true;
   let trustedSourceDraft = null, sourceGeneration = 0, damagedSource = null;
   function renderSource() {
+    reloadSource.hidden = reviewSource.hidden = !sourceConflict;
+    reviewSource.disabled = trustedSourceDraft === null || source.value !== trustedSourceDraft;
     resetSource.hidden = !damagedSource;
     resetSource.disabled = sourceSaving;
     source.disabled = Boolean(damagedSource);
-    saveSource.disabled = sourceSaving || Boolean(damagedSource) || trustedSourceDraft === null || trustedSourceDraft === sourceBaseline;
+    saveSource.disabled = sourceConflict || sourceSaving || Boolean(damagedSource) || trustedSourceDraft === null || trustedSourceDraft === sourceBaseline;
   }
   const install = make('a', 'updates-install', 'Install update'); install.className = 'text-button extension-link';
   install.target = '_blank'; install.rel = 'noopener noreferrer'; install.hidden = true;
-  updateActions.append(saveSource, check, install, resetSource);
+  updateActions.append(saveSource, check, install, resetSource, reloadSource, reviewSource);
   const updateStatus = make('p', 'updates-status'); updateStatus.className = 'section-note'; updateStatus.setAttribute('role', 'status');
   updates.append(updatesHeading, updatesNote, sourceLabel, source, latest, updateActions, updateStatus); find('section-credits').append(updates);
   function cancelUpdate() {
@@ -152,10 +163,26 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
     ++sourceGeneration;
     cancelUpdate(); latest.textContent = 'Latest version: Not checked'; updateStatus.textContent = '';
     trustedSourceDraft = event.isTrusted ? source.value : null;
+    if (source.value === sourceBaseline) sourceConflict = false;
+    if (sourceConflict) explainConflict();
     renderSource();
+  });
+  function explainConflict() {
+    updateStatus.textContent = 'The release source changed in another window. Choose Use saved source to discard your draft or Review my draft before saving.';
+  }
+  reloadSource.addEventListener('click', event => {
+    if (!event.isTrusted || !opened || !sourceConflict || sourceSaving) return;
+    source.value = sourceBaseline; trustedSourceDraft = null; sourceConflict = false;
+    renderSource(); source.focus(); updateStatus.textContent = 'Saved release source loaded.';
+  });
+  reviewSource.addEventListener('click', event => {
+    if (!event.isTrusted || !opened || !sourceConflict || sourceSaving || trustedSourceDraft === null || source.value !== trustedSourceDraft) return;
+    sourceConflict = false; renderSource(); source.focus();
+    updateStatus.textContent = 'Review your draft. Save release source will replace the source saved in the other window.';
   });
   async function persistSource(event) {
     if (!event.isTrusted || !opened || sourceSaving) return;
+    if (sourceConflict) return explainConflict();
     const reset = event.currentTarget === resetSource;
     if (reset ? !damagedSource : damagedSource || trustedSourceDraft === null || trustedSourceDraft !== source.value) return;
     const token = sourceGeneration, confirmed = trustedSourceDraft, baseline = sourceBaseline;
@@ -173,6 +200,10 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
     if (!opened || token !== sourceGeneration) return;
     if (saved.unconfirmed) { updateStatus.textContent = 'Release source written but unconfirmed. Reopen settings to review it before making further changes.'; return; }
     if (!saved.ok) { updateStatus.textContent = saved.conflict ? 'The release source is still synchronising or changed in another window. Keep your draft and try again.' : saved.error; return; }
+    if (reset && source.value !== baseline && source.value !== saved.url) {
+      sourceBaseline = saved.url; damagedSource = null; sourceConflict = true;
+      renderSource(); explainConflict(); return;
+    }
     source.value = sourceBaseline = saved.url;
     damagedSource = null; trustedSourceDraft = null; renderSource();
     updateStatus.textContent = saved.url ? `Release source saved. Checks use ${new URL(saved.url).host}.` : 'Release source cleared.';
@@ -183,6 +214,7 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
     if (!event.isTrusted || !opened || sourceSaving) return;
     cancelUpdate();
     latest.textContent = 'Latest version: Not checked';
+    if (sourceConflict) return explainConflict();
     if (source.value !== sourceBaseline) { updateStatus.textContent = 'Save the edited release source before checking.'; return; }
     const token = updateGeneration; check.disabled = true; updateStatus.textContent = 'Checking for updates…';
     const result = await suite.updates.check();
@@ -209,10 +241,13 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
     const hasDraft = source.value !== sourceBaseline;
     cancelUpdate(); latest.textContent = 'Latest version: Not checked';
     const result = suite.updates.readSource();
-    if (!hasDraft && result.ok) source.value = result.url;
-    sourceBaseline = result.ok ? result.url : '';
+    if (!hasDraft) source.value = result.ok ? result.url : '';
+    if (result.ok || !hasDraft) sourceBaseline = result.ok ? result.url : '';
     damagedSource = result.canReset ? result : null;
-    trustedSourceDraft = null; renderSource();
+    sourceConflict = result.ok && source.value !== sourceBaseline;
+    if (!hasDraft || source.value !== trustedSourceDraft) trustedSourceDraft = null;
+    renderSource();
+    if (sourceConflict) return explainConflict();
     updateStatus.textContent = result.ok ? 'The release source changed in another window. Check again before installing.' : result.error;
   }
   for (const section of [marker, updates]) {
@@ -230,7 +265,7 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
       ++sourceGeneration;
       const result = suite.updates.readSource(); source.value = sourceBaseline = result.ok ? result.url : '';
       damagedSource = result.canReset ? result : null;
-      trustedSourceDraft = null; renderSource();
+      sourceConflict = false; trustedSourceDraft = null; renderSource();
       unsubscribeStorage?.();
       if (suite.storage?.subscribe) unsubscribeStorage = suite.storage.subscribe(sourceChanged);
       else {

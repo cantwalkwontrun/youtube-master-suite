@@ -25,7 +25,7 @@ function card({ channel = ID, date = "2 weeks ago", anchors = [], data = {}, liv
   const node = {
     data: { ownerText: { runs: [{ text: "News", navigationEndpoint: { browseEndpoint: { browseId: channel } } }] }, publishedTimeText: { simpleText: date }, ...data },
     querySelector: () => live ? {} : null,
-    querySelectorAll: selector => selector.includes("#channel-name") ? anchors : [],
+    querySelectorAll: selector => selector.includes("#channel-name") ? anchors : live && selector.includes("overlay-style") ? [{}] : [],
   };
   return node;
 }
@@ -650,4 +650,52 @@ test('an independent single-creator handle is not inferred to be a second collab
   assert.equal(identity.status,'unique');
   assert.equal(service.channelFromCard(node).channelId,ID);
   assert.equal(identity.handles.length,1,'the separate handle is available without guessing whether it belongs to this ID');
+});
+
+test('hidden publication dates cannot hide an undated card or rescue an old one', () => {
+  const service = ageService();
+  for (const [date, stale, expected] of [['', '2 weeks ago', null], ['2 weeks ago', '1 day ago', 'Channel age']]) {
+    const node = card({date});
+    const wrapper = {hidden:true, parentElement:node};
+    const field = {textContent:stale, parentElement:wrapper, getAttribute:() => null};
+    node.querySelectorAll = selector => selector.includes('time[datetime]') ? [field] : [];
+    assert.equal(service.cardFilterReason(node), expected);
+    wrapper.hidden = false;
+    assert.notEqual(service.cardFilterReason(node), expected);
+  }
+});
+
+test('two conflicting watch links prevent byline-only blocks and age filtering', () => {
+  for (const blocked of [false,true]) {
+    const service = ageService({blocked}), node = card();
+    const links = ['aaaaaaaaaaa','bbbbbbbbbbb'].map(id => ({getAttribute:() => '/watch?v=' + id}));
+    node.querySelectorAll = selector => selector === 'a[href]' ? links : [];
+    assert.equal(service.cardFilterReason(node), null);
+    links.pop();
+    assert.equal(service.cardFilterReason(node), blocked ? 'Channel hidden' : 'Channel age');
+  }
+});
+
+test('hidden Live badges and overlays cannot exempt a stale upload', () => {
+  const service = ageService();
+  for (const selectorPart of ['overlay-style', 'ytd-badge-supported-renderer']) {
+    const node = card(), wrapper = { hidden: true, parentElement: node };
+    const badge = { textContent: 'Live', parentElement: wrapper };
+    node.querySelectorAll = selector => selector.includes(selectorPart) ? [badge] : [];
+    assert.equal(service.cardFilterReason(node), 'Channel age');
+    wrapper.hidden = false;
+    assert.equal(service.cardFilterReason(node), null);
+    badge.hidden = true;
+    assert.equal(service.cardFilterReason(node), 'Channel age');
+  }
+});
+
+test('metadata wrappers cannot expose hidden publication dates',()=>{
+  const service=ageService(), node=card({date:''}), inner={hidden:true};
+  const outer={childElementCount:1,querySelectorAll:()=>[inner],getAttribute:()=>null,textContent:'3 weeks ago'};
+  inner.parentElement=outer;
+  node.querySelectorAll=selector=>selector.includes('#metadata-line > span')?[outer]:[];
+  assert.equal(service.cardFilterReason(node),null);
+  inner.hidden=false;
+  assert.equal(service.cardFilterReason(node),'Channel age');
 });

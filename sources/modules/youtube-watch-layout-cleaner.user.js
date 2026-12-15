@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Watch Layout Cleaner
 // @namespace    Citizen.youtube.watch-layout-cleaner
-// @version      1.128
+// @version      1.129
 // @description  Expands YouTube watch pages, keeps the right rail fixed at SponsorBlock-friendly width, preserves its visible popup, and widens metadata/comments.
 // @author       Citizen
 // @updateURL    none
@@ -2263,15 +2263,16 @@ ${buildQueueCompatibilityCss()}
 
     function ownedRowMatches(row, record) {
       try {
-        const model = typeof row?.componentProps?.data === 'function'
-          ? row.componentProps.data() : controller(row)?.data;
-        // Native sheet rows can expose an opaque/write-only model. An explicit
-        // object binding is stronger evidence than a retained data-target-id.
-        if (!model || typeof model !== 'object') return true;
-        const bound = model.listItemViewModel || model.menuServiceItemRenderer || model;
-        if (bound === record) return true;
-        const expected = boundedMenuSignature(record);
-        return expected !== null && boundedMenuSignature(bound) === expected;
+        const current = typeof row?.componentProps?.data === 'function' ? row.componentProps.data() : null;
+        // Neither an opaque getter nor a matching one overrides an explicit
+        // conflicting binding on the other native interface.
+        return [current, controller(row)?.data].every(model => {
+          if (!model || typeof model !== 'object') return true;
+          const bound = model.listItemViewModel || model.menuServiceItemRenderer || model;
+          if (bound === record) return true;
+          const expected = boundedMenuSignature(record);
+          return expected !== null && boundedMenuSignature(bound) === expected;
+        });
       } catch { return false; } // Disposal must not cancel another accepted request.
     }
 

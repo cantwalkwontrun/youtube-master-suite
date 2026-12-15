@@ -129,7 +129,9 @@ cannot reliably establish their age; whole-channel rules also hide those cards.
 
 Watched-video filtering remains separate. These rules neither import nor change
 YouTube's own **Don't recommend channel** choices. **Filtered · Show** temporarily
-reveals filtered cards without exposing advertisements.
+reveals filtered cards without exposing advertisements. Revealed cards show
+the reasons they were filtered. Select a reason to review the relevant
+setting. Opening it leaves your preferences unchanged.
 
 ## Play next in queue
 
@@ -200,6 +202,20 @@ These recommendations do not detect, install or enable extensions. Independent
 uBlock cosmetic filters can still hide elements even when a Suite setting shows
 them. DeArrow's title and thumbnail replacements are independent of the Suite's
 icon-visibility settings.
+
+## Reviewing changes and performance
+
+Choose **Review changes** above the settings search field to compare pending
+edits with the saved values. **Undo** reverts one change while keeping the
+others. Menu layout edits undo together to keep submenus intact. Save to
+apply your remaining changes.
+
+Under **Support → Local performance monitor**, choose **Start sample** and
+use the page normally. You can close settings. Reopen Support to refresh or
+stop the sample, which ends automatically after 60 seconds. The table shows
+total and peak time spent in synchronous Suite observer callbacks. It cannot
+measure all sources of lag. Results stay in memory in this tab until cleared
+or the page unloads and are excluded from troubleshooting reports.
 
 ## Backup and support
 

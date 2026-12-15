@@ -1285,8 +1285,8 @@ for (const layoutRefreshRequirement of [
 }
 assert.match(
   playerPreferencesSource,
-  /function handleNavigateStart\(\) \{\s+dynamicNavigationPending = true;\s+liveChatNavigationPending = true;\s+resetLiveChat\(\);\s+preferredQualityNavigationPending = true;\s+clearTheaterModeAttempts\(\);\s+clearPreferredQualityAttempts\(\);\s+resetVideoMirror\(\);\s+document\.documentElement\?\.removeAttribute\(FULLSCREEN_COMMENTS_ATTRIBUTE\);\s+clearLiveChatCollapseAttempts\(\);\s+clearPlayerLayoutRefreshAttempts\(\);/,
-  "Navigation start must clear live chat, theatre and quality attempts, mirroring, fullscreen-comment styling and pending player-layout retries",
+  /function handleNavigateStart\(\) \{\s+dynamicNavigationPending = true;\s+liveChatNavigationPending = true;\s+resetLiveChat\(\);\s+preferredQualityNavigationPending = true;\s+clearTheaterModeAttempts\(\);\s+clearPreferredQualityAttempts\(true\);\s+resetVideoMirror\(\);\s+document\.documentElement\?\.removeAttribute\(FULLSCREEN_COMMENTS_ATTRIBUTE\);\s+clearLiveChatCollapseAttempts\(\);\s+clearPlayerLayoutRefreshAttempts\(\);/,
+  "Navigation start must suspend pending quality retries and clear live chat, theatre attempts, mirroring, fullscreen-comment styling and pending player-layout retries",
 );
 for (const mutationAttribute of [
   "aria-label",
@@ -1563,7 +1563,7 @@ assert(
 );
 assert.match(
   userscript,
-  /function dispatchMutations\(mutations\) \{[\s\S]{0,400}?flushPreservedMutationBatches\(\);[\s\S]{0,400}?dispatchMutationsWithDiagnostics\(mutations\)/,
+  /function dispatchMutations\(mutations\) \{[\s\S]{0,400}?const batch = prepareMutationBatch\(mutations, nativeLogicalObserverStates\.values\(\)\);\s+flushPreservedMutationBatches\(\);\s+deliverMutationBatch\(batch\)/,
   "Preserved mutation records must be delivered before replacement-observer records",
 );
 for (const [moduleName, source] of [

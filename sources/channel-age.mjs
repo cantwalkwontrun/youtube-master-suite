@@ -215,8 +215,8 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     } catch { return null; }
   }
 
-  function hiddenByline(anchor, card) {
-    // Test the byline itself, even when a previous filter hides its card.
+  function hiddenMetadataBranch(anchor, card) {
+    // Test the native metadata itself, even when a previous filter hides its card.
     for (let node = anchor; node && node !== card; node = node.parentElement) {
       if (node.hidden) return true;
       // A confirmation temporarily suppresses every direct native child.
@@ -244,7 +244,7 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
       if (!existing || (named && (!existing.name || priority > existing.priority))) candidates.set(channelId, { channelId, name: named, priority });
     }
     for (const anchor of Array.from(card.querySelectorAll(bylineSelector)).slice(0, 20)) {
-      if (hiddenByline(anchor, card)) continue;
+      if (hiddenMetadataBranch(anchor, card)) continue;
       const href = anchor.getAttribute("href") || "";
       add(href.startsWith("/channel/") ? `https://www.youtube.com${href}` : href, anchor.textContent, 3);
       const value = normaliseChannelId(href.startsWith('/channel/') ? `https://www.youtube.com${href}` : href) || handleFromUrl(href)?.url;
@@ -320,7 +320,7 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
       add(command.urlEndpoint?.url, name, id);
     }
     for (const anchor of Array.from(card.querySelectorAll(bylineSelector)).slice(0, 20)) {
-      if (!hiddenByline(anchor, card)) add(anchor.getAttribute('href'), anchor.textContent);
+      if (!hiddenMetadataBranch(anchor, card)) add(anchor.getAttribute('href'), anchor.textContent);
     }
     for (const record of data) {
       const avatar = record.metadata?.lockupMetadataViewModel?.image?.decoratedAvatarViewModel;
@@ -430,9 +430,15 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
   }
 
   function liveOrUpcoming(card, data) {
-    if (card.matches?.('[data-ytppl-upcoming-hidden="1"]') || card.querySelector('[overlay-style="LIVE"], [overlay-style="UPCOMING"], [data-ytppl-upcoming-hidden="1"]')) return true;
+    if (card.matches?.('[data-ytppl-upcoming-hidden="1"]')) return true;
+    for (const overlay of card.querySelectorAll('[overlay-style="LIVE"], [overlay-style="UPCOMING"], [data-ytppl-upcoming-hidden="1"]')) {
+      if (!hiddenMetadataBranch(overlay, card)) return true;
+    }
     for (const element of Array.from(card.querySelectorAll("ytd-badge-supported-renderer, ytd-thumbnail-overlay-time-status-renderer, .yt-badge-shape__text, .ytBadgeShapeBadgeText")).slice(0, 20)) {
-      if (/^(?:live|live now|upcoming|premiere|scheduled)$/i.test(String(element.textContent || "").trim())) return true;
+      if (hiddenMetadataBranch(element, card)) continue;
+      // A visible badge renderer can wrap a hidden, stale label.
+      if (/^(?:live|live now|upcoming|premiere|scheduled)$/i.test(String(element.textContent || "").trim()) &&
+          !Array.from(element.querySelectorAll?.('*') || []).some(child => child.textContent?.trim() && hiddenMetadataBranch(child, element))) return true;
     }
     return data.some(record => record.isLiveNow === true || Boolean(record.upcomingEventData)
       || (Array.isArray(record.badges) && record.badges.slice(0, 5).some(badge => /LIVE_NOW|UPCOMING/.test(badge?.metadataBadgeRenderer?.style || "")))
@@ -513,7 +519,12 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
     }
     const selector = '#metadata-line > span, #metadata-line > yt-formatted-string, #metadata > span, .yt-content-metadata-view-model__metadata-text, .ytContentMetadataViewModelMetadataText, time[datetime]';
     for (const element of Array.from(card.querySelectorAll(selector)).slice(0, 20)) {
-      dates.push(element.getAttribute("datetime") || element.textContent);
+      if (hiddenMetadataBranch(element, card)) continue;
+      const datetime = element.getAttribute("datetime");
+      // Never treat hidden dates inside recycled metadata as visible evidence.
+      if (!datetime && element.childElementCount &&
+          Array.from(element.querySelectorAll('*')).some(child => hiddenMetadataBranch(child, element))) continue;
+      dates.push(datetime || element.textContent);
     }
     const publications = dates.map(value => latestPublication(value, timestamp)).filter(value => value !== null);
     // A fresh DOM date alongside stale renderer data must keep the card visible
@@ -538,10 +549,8 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
       if (record.videoId) modelIds.add(record.videoId);
       if (record.contentType === 'LOCKUP_CONTENT_TYPE_VIDEO' && record.contentId) modelIds.add(record.contentId);
     }
-    if (modelIds.size) {
-      for (const id of linkedVideoIds(card)) modelIds.add(id);
-      if (modelIds.size > 1) return null;
-    }
+    for (const id of linkedVideoIds(card)) modelIds.add(id);
+    if (modelIds.size > 1) return null;
     // Suite-owned blocks are not YouTube recommendation-feedback history.
     // Deliberately hide all uploads, including undated/live cards, but only
     // on the feed surfaces selected by the caller.

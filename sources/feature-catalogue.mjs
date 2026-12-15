@@ -643,6 +643,14 @@ export function createFeatureCatalogue() {
     "default": true
   },
   {
+    "key": "hideDonationShelf",
+    "tab": "layout",
+    "section": "Watch page cleanup",
+    "label": "Hide donation shelves",
+    "description": "Hide Donate now fundraising panels on watch pages. Save and reload to apply.",
+    "default": true
+  },
+  {
     "key": "hideVideoMetadata",
     "tab": "layout",
     "section": "Watch page cleanup",

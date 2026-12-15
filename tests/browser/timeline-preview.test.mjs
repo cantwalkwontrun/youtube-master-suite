@@ -482,11 +482,16 @@ test('late native preview insertion and viewport changes are handled only during
 test('navigation and pagehide restore presentation without touching playback', async t => {
   const page=await fixture(t);
   for (const name of ['yt-navigate-start','pagehide']) {
-    await page.evaluate(() => window.dispatchEvent(new Event('pageshow'))); await hover(page);
+    await hover(page);
     assert.notEqual((await geometry(page)).scale,'');
     const before=await page.locator('video').evaluate(v => ({time:v.currentTime,paused:v.paused,src:v.getAttribute('src')}));
     await page.evaluate(name => window.dispatchEvent(new Event(name)),name);
     assert.equal((await geometry(page)).scale,'');
+    await page.mouse.move(10,10);
+    await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+    await hover(page);
+    assert.equal((await geometry(page)).scale !== '', name === 'pagehide');
+    if (name === 'yt-navigate-start') await page.evaluate(() => window.dispatchEvent(new Event('yt-navigate-finish')));
     assert.deepEqual(await page.locator('video').evaluate(v => ({time:v.currentTime,paused:v.paused,src:v.getAttribute('src')})),before);
     await page.mouse.move(10,10);
   }
