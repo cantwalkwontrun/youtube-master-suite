@@ -414,7 +414,7 @@ Release-tag pushes do not repeat the already-tested `main` run.
 Publishing does not update installed scripts: `@updateURL` and `@downloadURL`
 are `none`. Never put authentication tokens in userscript metadata.
 
-The generated userscript uses [GNU GPLv3](../LICENSE). Retain the bundled
+The Suite code uses the [MIT licence](../LICENSE). Retain the bundled
 [artwork notices](../assets/recommended-extensions.NOTICE.txt) and
 [extension-artwork licence](../assets/extension-logos.LICENSE.txt) when
 redistributing the relevant assets.

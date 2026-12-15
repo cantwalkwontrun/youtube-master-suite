@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         YouTube Comment Cleaner
-// @namespace    Citizen.youtube.comment-cleaner
-// @version      1.37
+// @namespace    cantwalkwontrun.youtube.comment-cleaner
+// @version      1.38
 // @description  Cleans YouTube comments, prevents stale comments across SPA navigation, preserves replies, compacts spacing, and colours commenter/uploader names.
-// @author       Citizen
-// @license      GNU GPLv3
+// @author       cantwalkwontrun
+// @license      MIT
 // @updateURL    none
 // @downloadURL  none
 // @run-at       document-idle

@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
-// @namespace    Citizen.youtube.player-preferences-lite
-// @version      1.156
+// @namespace    cantwalkwontrun.youtube.player-preferences-lite
+// @version      1.157
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
-// @author       Citizen
+// @author       cantwalkwontrun
+// @license      MIT
 // @updateURL    none
 // @downloadURL  none
 // @match        https://www.youtube.com/*

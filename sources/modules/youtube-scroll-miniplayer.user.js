@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         YouTube Scroll Miniplayer
-// @namespace    Citizen.youtube.scroll-miniplayer
-// @version      5.48
+// @namespace    cantwalkwontrun.youtube.scroll-miniplayer
+// @version      5.49
 // @description  Floats the active YouTube player with compact queue context, YouTube-style controls, and synchronised corner selection across open windows.
-// @author       Citizen
+// @author       cantwalkwontrun
+// @license      MIT
 // @updateURL    none
 // @downloadURL  none
 // @match        https://www.youtube.com/*

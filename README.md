@@ -333,5 +333,5 @@ versions are recorded in [sources.lock.json](sources.lock.json).
 
 ## Licence
 
-The userscript is published under [GNU GPLv3](LICENSE). Bundled artwork includes
-[third-party notices](assets/recommended-extensions.NOTICE.txt).
+The Suite code is available under the [MIT licence](LICENSE). Bundled extension
+logos retain their [original licences and credits](assets/recommended-extensions.NOTICE.txt).

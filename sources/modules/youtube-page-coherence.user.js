@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         YouTube Page Coherence Guard
-// @namespace    Citizen.youtube.page-coherence
-// @version      1.19
+// @namespace    cantwalkwontrun.youtube.page-coherence
+// @version      1.20
 // @description  Detects incomplete YouTube queue navigation, publishes identity diagnostics, and rechecks restored foreground pages without hiding native page content.
-// @author       Citizen
-// @license      GNU GPLv3
+// @author       cantwalkwontrun
+// @license      MIT
 // @updateURL    none
 // @downloadURL  none
 // @match        https://www.youtube.com/*

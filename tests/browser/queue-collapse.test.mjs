@@ -354,3 +354,32 @@ for (const compiled of [false, true]) test('a cloned collapsed Watch queue enter
   assert.equal(await page.locator('.playlist-items').isVisible(), true);
   assert.equal(await page.getByRole('button', { name: 'Close queue' }).isVisible(), true);
 });
+
+for (const nativeToggle of [false,true]) test('watch queue colour reaches rounded bottom with '+(nativeToggle?'native':'Suite')+' toggle', async t=>{
+  const page=await open(t,{compiled:true,nativeToggle,theme:nativeToggle?'dark':'light'});
+  await page.addStyleTag({content:`
+    .panel,.panel #container,.panel .playlist-items { height:auto }
+    .panel .playlist-items { padding-bottom:4px; max-height:104px; }
+    .panel #items > :last-child { background:rgb(55,40,36) }
+  `});
+  for(const count of [1,3]){
+    const result=await page.evaluate(count=>{
+      const container=document.querySelector('.panel > #container');
+      const list=container.querySelector('.playlist-items');
+      const row=list.firstElementChild;
+      list.replaceChildren(...Array.from({length:count},()=>row.cloneNode(true)));
+      list.scrollTop=list.scrollHeight;
+      const box=container.getBoundingClientRect(),last=list.lastElementChild;
+      const x=box.left+box.width/2,y=box.bottom-2;
+      return [box.bottom-last.getBoundingClientRect().bottom,document.elementFromPoint(x,y)===last,
+        document.elementFromPoint(box.left+2,y)===last, list.scrollHeight>list.clientHeight];
+    },count);
+    assert.deepEqual(result,[1,true,false,count>1]);
+  }
+});
+
+for(const options of [{list:'PLordinary'},{mini:true}]) test('preserve bottom spacing outside watch queues '+JSON.stringify(options),async t=>{
+  const page=await open(t,options);
+  await page.addStyleTag({content:'.panel .playlist-items { padding-bottom:4px }'});
+  assert.equal(await page.locator('.panel .playlist-items').evaluate(list=>getComputedStyle(list).paddingBottom),'4px');
+});

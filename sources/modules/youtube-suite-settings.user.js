@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
-// @namespace    Citizen.youtube.suite-settings
-// @version      1.92
+// @namespace    cantwalkwontrun.youtube.suite-settings
+// @version      1.93
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
-// @license      GNU GPLv3
+// @license      MIT
 // @match        https://www.youtube.com/*
 // @run-at       document-start
 // @grant        none
@@ -442,7 +442,7 @@
     logo.src = suite.settingsAssets.logo; logo.alt = 'YouTube Master Suite logo'; logo.width = 96; logo.height = 96;
     const heading = document.createElement('h3'); heading.textContent = 'YouTube Master Suite';
     const author = document.createElement('p'); author.textContent = 'Created by cantwalkwontrun';
-    const version = document.createElement('p'); version.textContent = `Version ${suite.version} · GNU GPLv3`;
+    const version = document.createElement('p'); version.textContent = `Version ${suite.version} · MIT`;
     credits.append(logo, heading, author, version); $('section-credits').append(credits);
     extraControls = suite.createSettingsExtraControls(document, window, suite, dialog);
     javascriptPanel = suite.createCustomJavascriptPanel(document, suite.customJavascript);

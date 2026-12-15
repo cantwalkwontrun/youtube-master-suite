@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         YouTube Watch Layout Cleaner
-// @namespace    Citizen.youtube.watch-layout-cleaner
-// @version      1.129
+// @namespace    cantwalkwontrun.youtube.watch-layout-cleaner
+// @version      1.130
 // @description  Expands YouTube watch pages, keeps the right rail fixed at SponsorBlock-friendly width, preserves its visible popup, and widens metadata/comments.
-// @author       Citizen
+// @author       cantwalkwontrun
+// @license      MIT
 // @updateURL    none
 // @downloadURL  none
 // @match        https://www.youtube.com/*
