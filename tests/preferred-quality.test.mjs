@@ -30,7 +30,7 @@ function harness({ preference = 'hd1080', confirm = true, levels = ['hd2160', 'h
   };
   const context = vm.createContext({
     CONFIG: { preferredVideoQuality: preference },
-    preferredQualityVideoId: '', preferredQualityNavigationPending: false,
+    preferredQualityVideoId: '', preferredQualityPausedAttempts: 0, preferredQualityAwaitingMetadata: false, preferredQualityNavigationPending: false,
     preferredQualityRetryTimers: new Set(), videoMirrorPageSuspended: false,
     routeId: player.id, watch: true,
     isWatchPath: () => context.watch,
@@ -143,6 +143,36 @@ test('late stream/API readiness is retried within the existing deadline', () => 
   assert.equal(h.calls[0].min, 'hd720'); assert.equal(h.timers.size, 0);
 });
 
+test('late matching metadata rescues missing startup targets with one bounded batch', () => {
+  const h = harness();
+  h.context.targetAvailable = false;
+  h.context.schedulePreferredQualityAttempts(); h.advance(9000);
+  h.context.targetAvailable = true;
+  h.context.schedulePreferredQualityAttempts();
+  h.context.handlePreferredQualityMetadata({ target: {} });
+  assert.equal(h.timers.size, 0);
+  h.context.handlePreferredQualityMetadata({ target: h.video });
+  h.advance(10000);
+  assert.equal(h.calls.length, 1);
+  const unavailable = harness({ levels: [] });
+  unavailable.context.schedulePreferredQualityAttempts(); unavailable.advance(9000);
+  unavailable.context.handlePreferredQualityMetadata({ target: unavailable.video });
+  assert.equal(unavailable.timers.size, 6);
+  unavailable.advance(20000);
+  unavailable.context.handlePreferredQualityMetadata({ target: unavailable.video });
+  assert.equal(unavailable.timers.size, 0);
+});
+
+test('manual selection after an unavailable startup suppresses late metadata recovery', () => {
+  const h = harness({ levels: [] });
+  h.context.schedulePreferredQualityAttempts(); h.advance(9000);
+  h.context.handleManualQualitySelection({ type: 'click', isTrusted: true,
+    target: { control: { closest: () => h.player } } });
+  h.player.levels = ['hd1080'];
+  h.context.handlePreferredQualityMetadata({ target: h.video }); h.advance(20000);
+  assert.deepEqual(h.calls, []);
+});
+
 test('old player identity, pending navigation and suspended pages cannot receive quality writes', () => {
   for (const customise of [
     h => { h.player.id = 'bbbbbbbbbbb'; }, h => { h.context.routeId = 'bbbbbbbbbbb'; },
@@ -203,10 +233,46 @@ test('cancellation clears all timer registrations; a new video gets its own boun
 });
 
 test('quality lifecycle uses existing route events, cancels on navigation/suspension and registers no observer or polling interval', () => {
-  for (const name of ['handleNavigateStart']) assert.match(extract(name), /clearPreferredQualityAttempts\(\)/);
+  for (const name of ['handleNavigateStart']) assert.match(extract(name), /clearPreferredQualityAttempts\(true\)/);
   const pagehide = SOURCE.slice(SOURCE.lastIndexOf('    "pagehide",'), SOURCE.lastIndexOf('    "pageshow",'));
-  assert.match(pagehide, /clearPreferredQualityAttempts\(\)/);
+  assert.match(pagehide, /clearPreferredQualityAttempts\(true\)/);
   const body = functions.map(extract).join('\n');
   assert.doesNotMatch(body, /setInterval|new MutationObserver|\.play\(|\.pause\(|playVideo|pauseVideo|location\.reload/);
   assert.match(SOURCE, /if \(CONFIG\.preferredVideoQuality !== "off"\) \{/);
+});
+
+test('pagehide pauses pending quality attempts without refreshing the budget or undoing manual choices', () => {
+  for (const mode of ['missing', 'unconfirmed', 'manual', 'success']) {
+    const h = harness({ confirm: mode === 'success' || mode === 'missing' });
+    const c = h.context;
+    c.targetAvailable = mode !== 'missing';
+    c.schedulePreferredQualityAttempts();
+    h.advance(300);
+    if (mode === 'manual') c.handleManualQualitySelection({ type: 'click', isTrusted: true, target: { control: { closest: () => h.player } } });
+    c.videoMirrorPageSuspended = true;
+    c.clearPreferredQualityAttempts(true);
+    h.advance(10000);
+    assert.equal(h.timers.size, 0);
+    c.targetAvailable = true;
+    c.videoMirrorPageSuspended = false;
+    h.player.quality = 'large';
+    c.schedulePreferredQualityAttempts();
+    assert.equal(h.timers.size, mode === 'missing' ? 4 : 0);
+    h.advance(20000);
+    c.handlePreferredQualityMetadata({ target: h.video });
+    h.advance(30000);
+    assert.equal(h.calls.length, { missing: 1, unconfirmed: 2, manual: 2, success: 1 }[mode]);
+  }
+});
+
+test('an ad after a quality write cannot grant a fresh retry budget',()=>{
+  const h=harness({confirm:false});
+  h.context.schedulePreferredQualityAttempts();
+  h.advance(0);
+  h.classes.add('ad-showing');
+  h.advance(10000);
+  h.classes.clear();
+  h.context.handlePreferredQualityMetadata({target:h.video});
+  h.advance(30000);
+  assert.equal(h.calls.length,1);
 });

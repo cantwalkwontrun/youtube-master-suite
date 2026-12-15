@@ -1094,3 +1094,12 @@ for (const key of [SETTINGS, CORNER, FILTERS]) test('restore confirmation never 
   assert.equal(f.writes.length,count);
   assert.equal(f.data.get(key),'changed');
 });
+
+test('parse failures never disclose text from private files or storage', () => {
+  const secret = 'PRIVATE_FILE_DEMO';
+  const {backup} = fixture({[SETTINGS]:secret});
+  for (const result of [backup.preview(secret), backup.previewChannels(secret, 'merge')]) {
+    assert.equal(result.ok, false);
+    assert.doesNotMatch(result.error, /PRIVATE_FILE/);
+  }
+});

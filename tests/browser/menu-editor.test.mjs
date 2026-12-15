@@ -273,3 +273,29 @@ test('renaming a submenu preserves the first click on its action controls',async
  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
  assert.equal((await effective(page)).nodes.find(node=>node.id==='report').visible,false);
 });
+
+test('duplicate imported destinations and fresh submenu names are distinct', async t => {
+  const menuLayout = createMenuLayout().fromPreferences();
+  menuLayout.nodes.push({ id:'submenu-1', name:'New submenu', parent:'root' },
+    { id:'submenu-2', name:'New submenu', parent:'root' },
+    { id:'submenu-3', name:'A / B', parent:'root' },
+    { id:'submenu-4', name:'A', parent:'root' },
+    { id:'submenu-5', name:'B', parent:'submenu-4' });
+  const page = await open(t, { menuLayout });
+  const labels = await page.locator('#ytms-menu-location option').allTextContents();
+  assert.equal(new Set(labels).size, labels.length);
+  assert.deepEqual((await draft(page)).menuLayout, menuLayout);
+  await page.locator('#ytms-add-submenu').click();
+  assert.equal(await page.locator('#ytms-submenu-name').inputValue(), 'New submenu 2');
+});
+
+test('Share and a sibling submenu named Share have distinct accessible names', async t => {
+  const menuLayout = createMenuLayout().fromPreferences();
+  menuLayout.nodes.push({ id:'submenu-share', name:'Share', parent:'root' });
+  const page = await open(t, {menuLayout});
+  for (const label of ['Share','Share submenu']) {
+    assert.equal(await page.getByLabel('Menu for ' + label, {exact:true}).count(),1);
+    assert.equal(await page.getByRole('button',{name:'Move ' + label + ' up',exact:true}).count(),1);
+  }
+  assert.deepEqual((await draft(page)).menuLayout,menuLayout);
+});

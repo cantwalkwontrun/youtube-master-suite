@@ -101,3 +101,56 @@ test('a comment-heavy watch page converges toolbar order after late native contr
   assert.equal(await page.evaluate(() => toolbarAudit.changes), afterHydration);
   assert.ok(afterHydration <= 40, `hydration inserted or moved ${afterHydration} toolbar elements`);
 });
+
+for (const diagnostics of [false, true]) test('shared observers preserve original targets and detached descendants, diagnostics ' + diagnostics, async t => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  await context.route('**/*', route => route.fulfill({contentType:'text/html', body:'<!doctype html><body></body>'}));
+  const page = await context.newPage();
+  await page.goto('https://www.youtube.com/');
+  let script = suite.replace('class SharedMutationObserver {', 'class SharedMutationObserver { static { window.testObserver = this; }')
+    .replace('suite.support = (function', 'window.testSupport = suite.support = (function');
+  if (diagnostics) script = script.replace(/(const DIAGNOSTICS = Object.freeze\(\{\s*enabled: )false/, '$1true');
+  await page.addScriptTag({content:script});
+  await waitForSuiteHealth(page,manifest.registeredModules,{timeoutMs:10000,requireReady:true});
+  const result = await page.evaluate(async () => {
+    document.documentElement.setAttribute('data-yt-master-runtime-errors', JSON.stringify([{module:'suiteSettings'}]));
+    const support = window.testSupport.snapshot();
+    const Observer = window.testObserver;
+    const a = document.createElement('div'), b = document.createElement('div');
+    const child = a.appendChild(document.createElement('span'));
+    const opts = {attributes:true,subtree:true};
+    const seen = [];
+    const first = new Observer(() => second.replaceRegistrations([[b,opts]]));
+    const second = new Observer(records => {
+      for (const record of records) seen.push(record.target === child ? 'child' : record.target === a ? 'original' : 'wrong');
+    });
+    first.observe(a,opts);
+    first.observe(b,opts);
+    second.observe(a,opts);
+    a.title = 'one';
+    b.title = 'two';
+    child.title = 'three';
+    child.remove();
+    await new Promise(resolve => setTimeout(resolve,0));
+    first.disconnect();
+    second.disconnect();
+    const routed = [];
+    const before = new Observer(records=>routed.push(['before',records.length]));
+    const after = new Observer(records=>routed.push(['after',records.length]));
+    a.append(child);
+    before.observe(a,opts);
+    after.observe(b,opts);
+    child.title = 'before move';
+    // A new registration drains native records before the move, then
+    // callbacks are delivered after the node has changed parents.
+    const extra = new Observer(()=>{});
+    extra.observe(document.createElement('div'),opts);
+    b.append(child);
+    child.title = 'after move';
+    await new Promise(resolve=>setTimeout(resolve,0));
+    before.disconnect(); after.disconnect(); extra.disconnect();
+    return {seen, routed, modules:support.health.modules.length, errors:support.runtimeErrors.total};
+  });
+  assert.deepEqual(result,{seen:['original','child'],routed:[['before',1],['after',1]],modules:8,errors:1});
+});

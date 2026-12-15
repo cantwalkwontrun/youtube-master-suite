@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Page Coherence Guard
 // @namespace    Citizen.youtube.page-coherence
-// @version      1.18
+// @version      1.19
 // @description  Detects incomplete YouTube queue navigation, publishes identity diagnostics, and rechecks restored foreground pages without hiding native page content.
 // @author       Citizen
 // @license      GNU GPLv3
@@ -730,9 +730,15 @@
   };
 
   const handlePageShow = () => {
-    pageSuspended = false;
-    beginNavigationGeneration(getVideoIdFromUrl(location.href));
-    navigationInProgress = false;
+    // Initial pageshow can follow an SPA start. Only a real restoration
+    // supersedes that navigation and replenishes the recovery budget.
+    if (pageSuspended) {
+      pageSuspended = false;
+      beginNavigationGeneration(getVideoIdFromUrl(location.href));
+      navigationInProgress = false;
+    } else {
+      alignNavigationGenerationToCurrentUrl();
+    }
     scheduleChecks(recordNavigationEvent("pageshow"));
   };
 

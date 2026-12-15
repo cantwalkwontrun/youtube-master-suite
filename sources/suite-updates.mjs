@@ -174,7 +174,7 @@ export function createSuiteUpdates({
     if (!record || typeof record !== 'object' || Array.isArray(record) ||
         Object.keys(record).length !== fields.length || fields.some(field => !Object.hasOwn(record, field)) ||
         record.schemaVersion !== 1 || record.name !== 'YouTube Master Suite' || !versionParts(record.version) ||
-        record.source !== scriptName || !/^[0-9a-f]{64}$/.test(record.sha256) || !scriptSize(record.bytes) ||
+        record.source !== scriptName || typeof record.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(record.sha256) || !scriptSize(record.bytes) ||
         !Number.isSafeInteger(record.characters) || record.characters <= 0 || record.characters > record.bytes ||
         !Number.isInteger(record.registeredModules) || record.registeredModules < 1 || record.registeredModules > 64) {
       fail('The update source returned an incompatible release manifest.');

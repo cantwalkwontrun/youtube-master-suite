@@ -839,6 +839,10 @@ test("Page Coherence preserves accepted-response ownership and lifecycle guards 
     ["hidden flexy", ({ watch }) => { watch.flexy.hidden = true; }],
     ["missing native API", ({ watch }) => { delete watch.flexy.updatePageData_; }],
     ["hidden document", ({ harness }) => { harness.document.visibilityState = "hidden"; }],
+    ["initial pageshow during same-video navigation", ({ harness }) => {
+      harness.dispatchWindow("yt-navigate-start");
+      harness.dispatchWindow("pageshow");
+    }],
     ["same-video in-flight navigation", ({ harness }) => { harness.dispatchWindow("yt-navigate-start"); }],
     ["suspended page", ({ harness }) => { harness.dispatchWindow("pagehide"); }],
     ["non-watch route", ({ harness }) => { harness.location.setUrl("https://www.youtube.com/"); }],

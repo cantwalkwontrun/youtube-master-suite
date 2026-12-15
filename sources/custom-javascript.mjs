@@ -26,7 +26,7 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
       const value = JSON.parse(raw);
       if (!value || Array.isArray(value) || Object.keys(value).length !== 3 || value.version !== 1 ||
           typeof value.enabled !== 'boolean' || typeof value.code !== 'string' || value.code.length > maxLength) throw new Error();
-      return { ok: true, raw, value: { enabled: value.enabled, code: value.code } };
+      return { ok: true, raw, value: { enabled: value.enabled, code: value.code }, pendingRevision: write.pendingRevision?.(raw, true) };
     } catch { return { ok: false, error: 'Saved JavaScript is unavailable or incompatible. It has been left unchanged.' }; }
   }
   const initial = read();
@@ -36,7 +36,8 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
     // still has page access and must be treated as fully trusted code.
     return new CompileFunction('"use strict";\n' + code);
   }
-  async function save(value, expectedRaw, acknowledged) {
+  let pendingRetry = null;
+  async function save(value, expectedRaw, acknowledged, pendingRevision = null) {
     if (!value || typeof value.enabled !== 'boolean' || typeof value.code !== 'string' || value.code.length > maxLength) {
       return { ok: false, error: 'Enter JavaScript no longer than 65,536 characters.' };
     }
@@ -47,7 +48,18 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
       try { compile(checked.code); }
       catch { return { ok: false, error: 'JavaScript could not be compiled. Check its syntax and whether this page allows dynamic scripts.' }; }
     }
-    const result = await write(() => {
+    const requested = JSON.stringify({ version: 1, ...checked });
+    const sameRetry = pendingRetry && pendingRetry.baseline === expectedRaw && pendingRetry.value === requested;
+    if (pendingRevision || sameRetry) {
+      if (pendingRevision && requested !== expectedRaw) return { ok: false, conflict: true, error: 'Review the saved JavaScript again before confirming.' };
+      const confirmed = await write.confirmReviewed(pendingRevision || pendingRetry.revision, requested);
+      if (!confirmed.ok) return confirmed;
+      pendingRetry = null;
+      stop();
+      setStatus(checked.enabled ? 'ready-next-load' : 'disabled');
+      return { ok: true, raw: requested, value: checked };
+    }
+    const persist = () => {
       let desired;
       try {
         const current = read();
@@ -56,7 +68,7 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
         if (status === 'coordination-missing' && checked.enabled === current.value.enabled && checked.code === current.value.code) {
           return { ok: true, raw: current.raw, value: checked };
         }
-        desired = JSON.stringify({ version: 1, ...checked });
+        desired = requested;
         setValue(key, desired);
         if (getValue(key, null) !== desired) throw new Error();
         if (status === 'scheduled' && desired !== initial.raw) stop();
@@ -66,7 +78,10 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
         catch { /* Retain the explicit save failure if protected storage is unavailable. */ }
         return { ok: false, error: 'JavaScript could not be saved. Keep your draft and try again.' };
       }
-    });
+    };
+    const result = await (write.writeReviewed ? write.writeReviewed(persist, expectedRaw) : write(persist));
+    if (result.unconfirmed && result.retryRevision) pendingRetry = { baseline: expectedRaw, revision: result.retryRevision, value: requested };
+    else if (result.ok) pendingRetry = null;
     if (result.ok && status === 'coordination-missing') setStatus(checked.enabled ? 'ready-next-load' : 'disabled');
     return result;
   }
@@ -76,7 +91,7 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
     if (skipped || recoveryRequested()) { setStatus('skipped'); return; }
     const current = read();
     if (!current.ok) { setStatus('unavailable'); return; }
-    if (current.raw !== initial.raw) { setStatus('skipped'); return; }
+    if (current.pendingRevision || current.raw !== initial.raw) { setStatus('skipped'); return; }
     if (coordination) {
       try {
         const { key, getRevision } = coordination;
@@ -109,7 +124,7 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
     if (started) return;
     started = true;
     if (!initial.ok) { setStatus('unavailable'); return; }
-    if (skipped) { setStatus('skipped'); return; }
+    if (skipped || initial.pendingRevision) { setStatus('skipped'); return; }
     if (!initial.value.enabled || !initial.value.code.trim()) return;
     setStatus('scheduled');
     window.addEventListener('pagehide', stop, { once: true });

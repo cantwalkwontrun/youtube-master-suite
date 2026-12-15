@@ -679,3 +679,35 @@ test('a moved confirmation cannot leave a blank or incorrectly exempted card', a
   assert.equal(await page.locator('.ytms-channel-filter-confirmation').count(), 0);
   await hidden(page, 'origin', true);
 });
+
+test('age filtering follows visibility changes on a recycled date branch', async t => {
+  const page = await open(t);
+  await page.evaluate(() => ageFixture.add('reused'));
+  await hidden(page,'reused',true);
+  await page.evaluate(() => { document.querySelector('#reused #metadata-line').hidden = true; });
+  await hidden(page,'reused',false);
+  await page.evaluate(() => { document.querySelector('#reused #metadata-line').hidden = false; });
+  await hidden(page,'reused',true);
+  await page.evaluate(() => { document.querySelector('#reused #metadata-line span').style.display = 'none'; });
+  await hidden(page,'reused',false);
+});
+
+test('age filtering follows visibility on badge and overlay wrappers', async t => {
+  const page = await open(t);
+  for (const id of ['badge', 'overlay']) {
+    await page.evaluate(id => {
+      ageFixture.add(id);
+      const wrapper = document.createElement('div');
+      wrapper.className = 'badge-wrapper';
+      wrapper.innerHTML = id === 'badge' ? '<span class="ytBadgeShapeBadgeText">Live</span>' : '<span overlay-style="UPCOMING"></span>';
+      wrapper.hidden = true;
+      document.querySelector('#' + id + ' ytd-rich-grid-media').append(wrapper);
+    }, id);
+    await hidden(page,id,true);
+    const wrapper = page.locator('#' + id + ' .badge-wrapper');
+    await wrapper.evaluate(el => { el.hidden = false; });
+    await hidden(page,id,false);
+    await wrapper.evaluate(el => { el.style.display = 'none'; });
+    await hidden(page,id,true);
+  }
+});

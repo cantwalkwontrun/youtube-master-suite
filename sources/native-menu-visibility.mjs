@@ -33,7 +33,7 @@ export function installNativeMenuVisibility({ document, window, preferences = {}
         if(stamp===null||stamp!==signature(right))return ambiguousModel;
       }
     }
-    return current;
+    return current && typeof current==='object' ? current : legacy;
   }
   function sheetBindingMatches(row,item) {
     const bound=model(row), expected=item?.downloadListItemViewModel || item?.listItemViewModel;

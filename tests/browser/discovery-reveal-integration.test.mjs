@@ -41,10 +41,17 @@ test('the generated Suite counts and reveals filtered cards without exposing hid
   await page.waitForFunction(()=>document.querySelector('#yt-master-filter-toggle')?.textContent.includes('Filtered: 1'));
   assert.equal(await page.locator('#audit-low-card').isVisible(),false);
   assert.doesNotMatch(await page.locator('#yt-master-filter-toggle').getAttribute('title'),/AI search|Subscribed channels/);
+  await page.locator('#audit-low-card').evaluate(card=>card.closest('ytd-search').hidden=true);
+  await page.locator('#yt-master-filter-toggle').waitFor({state:'detached'});
+  await page.locator('#audit-low-card').evaluate(card=>card.closest('ytd-search').hidden=false);
   await page.locator('#yt-master-filter-toggle').click();
   assert.equal(await page.locator('#audit-low-card').isVisible(),true);
   assert.equal(await page.locator('#audit-ai').isVisible(),false);
   assert.equal(await page.locator('#audit-sidebar').isVisible(),false);
   const after=await page.evaluate(()=>({playing:fixture.playerId,paused:document.querySelector('video').paused,time:document.querySelector('video').currentTime}));
   assert.deepEqual(after,before,'A reveal action must not issue media commands');
+  const reason = page.locator('#audit-low-card').getByRole('button',{name:/Low view count/});
+  await reason.click();
+  await page.locator('#ytms-hideFeedLowViews').waitFor({state:'visible'});
+  assert.equal(await page.locator('#ytms-hideFeedLowViews').isChecked(),true);
 });

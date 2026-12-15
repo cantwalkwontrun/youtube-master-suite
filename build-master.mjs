@@ -26,6 +26,7 @@ import { createChannelAgeService } from "./sources/channel-age.mjs";
 import { createChannelAgeDialog } from "./sources/channel-age-dialog.mjs";
 import { createSuiteBackup } from "./sources/suite-backup.mjs";
 import { createSuiteSupport } from "./sources/suite-support.mjs";
+import { createPerformanceMonitor } from "./sources/performance-monitor.mjs";
 import { createSettingsSupportPanel } from "./sources/settings-support-panel.mjs";
 import { installVideoMenu } from "./sources/video-menu.mjs";
 import { createQueueMenuBindings } from "./sources/queue-menu-bindings.mjs";
@@ -41,7 +42,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.188";
+const MASTER_VERSION = "1.2.191";
 const suiteDirectory = dirname(fileURLToPath(import.meta.url));
 const outputPath = join(suiteDirectory, "youtube-master-suite.user.js");
 const releaseManifestPath = join(suiteDirectory, "release-manifest.json");
@@ -386,6 +387,7 @@ function mutationMatchesRegistrations(
   registrations,
   mutation,
   ignoredAttributeName,
+  path,
 ) {
   if (
     mutation.type === "attributes" &&
@@ -399,6 +401,14 @@ function mutationMatchesRegistrations(
       (mutation.type === "characterData" && options.characterData) ||
       (mutation.type === "attributes" && options.attributes &&
         (!options.attributeFilter || options.attributeFilter.includes(mutation.attributeName)));
+  }
+
+  if (path) {
+    for (const node of path) {
+      const options = registrations.get(node);
+      if (options && (node === mutation.target || options.subtree) && matchesType(options)) return true;
+    }
+    return false;
   }
 
   // A queue can register hundreds of individual rows. Only the record's
@@ -429,7 +439,10 @@ function buildMutationCoverage(activeObservers) {
     observer.registrations.forEach((options, target) => {
       registrations.set(
         target,
-        mergeMutationOptions(registrations.get(target), options),
+        // Capture subtree removals for ancestry reconstruction without
+        // changing the record types requested by the logical listener.
+        mergeMutationOptions(registrations.get(target), options.subtree && !options.childList
+          ? { ...options, childList: true } : options),
       );
     });
   });
@@ -1379,7 +1392,11 @@ function runTransformSelfTests() {
   if (
     registrationCoverage.registrations.size !== 2 ||
     !rootCoverageOptions?.attributes ||
-    rootCoverageOptions.childList ||
+    // Subtree removals are captured by the broker only. They must never
+    // leak through an attribute-only logical registration.
+    !rootCoverageOptions.childList ||
+    registrations.get(rootTarget).childList ||
+    mutationMatchesRegistrations(registrations, { type: "childList", target: rootTarget }, "data-runtime-errors") ||
     !rootCoverageOptions.subtree ||
     rootCoverageOptions.attributeFilter?.join(",") !== "style" ||
     descendantCoverageOptions?.attributes ||
@@ -1547,6 +1564,17 @@ const sourceModules = await Promise.all(
   }),
 );
 
+// Keep standalone fallbacks in the input scripts, but emit their identical
+// registration helper once. Do not silently combine divergent implementations.
+let registrationHelper;
+for (const module of sourceModules) {
+  const helper = module.body.match(/^  function replaceObserverRegistrations\([^\n]*\) \{[\s\S]*?^  \}$/m)?.[0];
+  if (!helper) continue;
+  if (registrationHelper && helper !== registrationHelper) throw new Error('Observer helpers differ');
+  registrationHelper = helper;
+  module.body = module.body.replace(helper, '');
+}
+
 const moduleSwitches = sourceModules
   .map(({ id }) => `    ${id}: true,`)
   .join("\n");
@@ -1559,7 +1587,12 @@ const moduleInitialisers = sourceModules
     ${JSON.stringify(`${label} v${version}`)},
     ${JSON.stringify(phase)},
     () => {
-      const MutationObserver = suite.SharedMutationObserver;
+      const MutationObserver = class extends suite.SharedMutationObserver {
+        constructor(callback) {
+          super(callback);
+          this.ownerId = ${JSON.stringify(id)};
+        }
+      };
 ${/\bGM_addStyle\s*\(/.test(body) ? `      const GM_addStyle = (css) => suite.setStyle(${JSON.stringify(id)}, css);\n` : ""}
 
 ${body
@@ -1698,6 +1731,8 @@ ${sourceModules.flatMap(({ id }) => id === "watchLayoutCleaner" ? [id, "watchLay
   const registeredModuleIds = new Set();
   const moduleStates = new Map();
   const diagnosticStats = new Map();
+  const performanceMonitor = (${createPerformanceMonitor.toString()})(now, globalThis);
+  globalThis.addEventListener("pagehide", performanceMonitor.clear);
   const runtimeErrors = [];
   let nativeMutationObserver = null;
   let nativeMutationCoverage = null;
@@ -1711,6 +1746,7 @@ ${sourceModules.flatMap(({ id }) => id === "watchLayoutCleaner" ? [id, "watchLay
   let styleRenderPending = false;
 
 ${runtimeMutationCoverageHelpers}
+${registrationHelper || ""}
 
   function publishRuntimeErrors() {
     const root = document.documentElement;
@@ -1928,94 +1964,11 @@ ${runtimeMutationCoverageHelpers}
     registrations?.delete(key);
   }
 
-  function mutationMatches(observer, mutation) {
-    return mutationMatchesRegistrations(
-      observer.registrations,
-      mutation,
-      RUNTIME_ERRORS_ATTRIBUTE,
-    );
-  }
-
-  function dispatchMutationsWithDiagnostics(mutations) {
-    const dispatchStartedAt = now();
-    let accountedMs = 0;
-    try {
-      for (const observer of [...sharedMutationObservers]) {
-        if (!observer.active) continue;
-        const filterStartedAt = now();
-        let matchingMutations;
-        try {
-          matchingMutations = mutations.filter((mutation) =>
-            mutationMatches(observer, mutation),
-          );
-        } finally {
-          const filterElapsedMs = now() - filterStartedAt;
-          recordDiagnosticMeasurement(
-            observer.ownerId,
-            "mutation:filter",
-            mutations.length,
-            filterElapsedMs,
-          );
-          accountedMs += now() - filterStartedAt;
-        }
-        if (!matchingMutations.length) continue;
-
-        const callbackStartedAt = now();
-        try {
-          runWithDiagnostics(
-            observer.ownerId,
-            "mutation",
-            matchingMutations.length,
-            () => observer.callback(matchingMutations, observer),
-          );
-        } catch (error) {
-          reportModuleError(
-            observer.ownerId,
-            "mutation observer callback",
-            error,
-          );
-        } finally {
-          accountedMs += now() - callbackStartedAt;
-        }
-      }
-    } finally {
-      recordDiagnosticMeasurement(
-        "suite",
-        "mutation:dispatch-overhead",
-        mutations.length,
-        Math.max(0, now() - dispatchStartedAt - accountedMs),
-      );
-    }
-  }
-
   function dispatchMutations(mutations) {
-    // A native observer notification may already be queued when a rebuild
-    // drains its records. Flush that older batch before any records captured
-    // by the replacement observer so logical callbacks retain DOM order.
+    // This map is replaced, never mutated, when registrations change.
+    const batch = prepareMutationBatch(mutations, nativeLogicalObserverStates.values());
     flushPreservedMutationBatches();
-
-    if (DIAGNOSTICS.enabled) {
-      dispatchMutationsWithDiagnostics(mutations);
-      return;
-    }
-
-    for (const observer of [...sharedMutationObservers]) {
-      if (!observer.active) continue;
-      const matchingMutations = mutations.filter((mutation) =>
-        mutationMatches(observer, mutation),
-      );
-      if (!matchingMutations.length) continue;
-
-      try {
-        observer.callback(matchingMutations, observer);
-      } catch (error) {
-        reportModuleError(
-          observer.ownerId,
-          "mutation observer callback",
-          error,
-        );
-      }
-    }
+    deliverMutationBatch(batch);
   }
 
   function snapshotLogicalMutationObservers(activeObservers) {
@@ -2025,6 +1978,7 @@ ${runtimeMutationCoverageHelpers}
         {
           observer,
           generation: observer.generation,
+          types: mutationTypes(observer.registrations),
           registrations: cloneLogicalMutationRegistrations(
             observer.registrations,
           ),
@@ -2033,59 +1987,85 @@ ${runtimeMutationCoverageHelpers}
     );
   }
 
-  function dispatchPreservedMutationBatch({ records, observerStates }) {
-    const dispatch = () => {
-      for (const state of observerStates) {
-        const { observer } = state;
-        if (
-          !observer.active ||
-          observer.generation !== state.generation
-        ) {
-          continue;
-        }
+  function mutationTypes(registrations) {
+    const types = new Set();
+    for (const options of registrations.values()) {
+      if (options.attributes) types.add("attributes");
+      if (options.childList) types.add("childList");
+      if (options.characterData) types.add("characterData");
+      if (types.size === 3) break;
+    }
+    return types;
+  }
 
-        const filter = () =>
-          records.filter((mutation) => mutationMatches(state, mutation));
-        const matchingMutations = DIAGNOSTICS.enabled
-          ? runWithDiagnostics(
-              observer.ownerId,
-              "mutation:filter",
-              records.length,
-              filter,
-            )
-          : filter();
-        if (!matchingMutations.length) continue;
-
-        try {
-          if (DIAGNOSTICS.enabled) {
-            runWithDiagnostics(
-              observer.ownerId,
-              "mutation",
-              matchingMutations.length,
-              () => observer.callback(matchingMutations, observer),
-            );
-          } else {
-            observer.callback(matchingMutations, observer);
+  function prepareMutationBatch(records, observerStates, preserved = false) {
+    let filterTime = 0;
+    const sample = performanceMonitor.batch(records.length);
+    const deliveries = [];
+    const started = DIAGNOSTICS.enabled ? now() : 0;
+    // A detached subtree can be observed directly before it is inserted.
+    // Walk backwards only if a later tree edit could affect an earlier record.
+    let paths;
+    if (records.length > 1 && records.some((record, i) => i > 0 && record.type === "childList" &&
+        (record.removedNodes?.length || record.addedNodes?.length))) {
+      const parents = new Map(), cached = new Map();
+      for (let i = records.length - 1; i >= 0; i--) {
+        const record = records[i];
+        if (parents.size) {
+          let path = cached.get(record.target);
+          if (!path) {
+            path = new Set();
+            for (let node = record.target; node && !path.has(node); node = parents.has(node) ? parents.get(node) : node.parentNode) {
+              path.add(node);
+            }
+            cached.set(record.target, path);
           }
-        } catch (error) {
-          reportModuleError(
-            observer.ownerId,
-            "mutation observer callback",
-            error,
-          );
+          (paths ||= new Map()).set(record, path);
+        }
+        if (record.type === "childList") {
+          cached.clear();
+          for (const node of record.addedNodes || []) parents.set(node, null);
+          for (const node of record.removedNodes || []) parents.set(node, record.target);
         }
       }
-    };
+    }
+    // Resolve all recipients before any callback can change the live tree.
+    for (const state of observerStates) {
+      const { observer, generation, registrations } = state;
+      if (!observer.active || observer.generation !== generation) continue;
+      const filterStart = DIAGNOSTICS.enabled ? now() : 0;
+      const matches = records.filter(record => state.types.has(record.type) && mutationMatchesRegistrations(
+        registrations, record, RUNTIME_ERRORS_ATTRIBUTE, paths?.get(record),
+      ));
+      if (DIAGNOSTICS.enabled) {
+        const elapsed = now() - filterStart;
+        filterTime += elapsed;
+        recordDiagnosticMeasurement(observer.ownerId, "mutation:filter", records.length, elapsed);
+      }
+      if (matches.length) deliveries.push({ observer, generation, matches });
+    }
+    if (DIAGNOSTICS.enabled) recordDiagnosticMeasurement("suite",
+      preserved ? "mutation:preserved-dispatch" : "mutation:dispatch-overhead",
+      records.length, Math.max(0, now() - started - filterTime));
+    return { deliveries, sample };
+  }
 
-    if (DIAGNOSTICS.enabled) {
-      runWithDiagnostics(
-        "suite",
-        "mutation:preserved-dispatch",
-        records.length,
-        dispatch,
-      );
-    } else {
-      dispatch();
+  function deliverMutationBatch({ deliveries, sample }) {
+    for (const { observer, generation, matches } of deliveries) {
+      if (!observer.active || observer.generation !== generation) continue;
+      const callbackStart = sample ? now() : 0;
+      try {
+        if (DIAGNOSTICS.enabled) runWithDiagnostics(observer.ownerId, "mutation", matches.length, () => observer.callback(matches, observer));
+        else observer.callback(matches, observer);
+      } catch (error) {
+        reportModuleError(
+          observer.ownerId,
+          "mutation observer callback",
+          error,
+        );
+      } finally {
+        if (sample) performanceMonitor.record(sample, observer.ownerId, matches.length, now() - callbackStart);
+      }
     }
   }
 
@@ -2097,7 +2077,10 @@ ${runtimeMutationCoverageHelpers}
     );
     if (!observerStates.length) return;
 
-    preservedMutationBatches.push({ records, observerStates });
+    // Resolve before a later move changes which subtree owns the record.
+    const batch = prepareMutationBatch(records, observerStates, true);
+    if (!batch.deliveries.length) return;
+    preservedMutationBatches.push(batch);
     if (preservedMutationFlushPending) return;
     preservedMutationFlushPending = true;
     queueMicrotask(flushPreservedMutationBatches);
@@ -2106,7 +2089,7 @@ ${runtimeMutationCoverageHelpers}
   function flushPreservedMutationBatches() {
     preservedMutationFlushPending = false;
     const batches = preservedMutationBatches.splice(0);
-    batches.forEach(dispatchPreservedMutationBatch);
+    for (const batch of batches) deliverMutationBatch(batch);
   }
 
   function requestMutationRefresh() {
@@ -2205,9 +2188,7 @@ ${runtimeMutationCoverageHelpers}
       requestMutationRefresh();
     }
 
-    takeRecords() {
-      return [];
-    }
+    // No takeRecords method. The shared native queue belongs to every listener.
   }
 
   function getCombinedCss() {
@@ -2454,6 +2435,7 @@ ${runtimeMutationCoverageHelpers}
     installPlayerPresentation: ${installPlayerPresentation.toString()},
     settingsAssets: ${JSON.stringify(settingsAssets)},
     createSettingsDialog: ${createSettingsDialog.toString()},
+    performanceMonitor,
     createSettingsSupportPanel: ${createSettingsSupportPanel.toString()},
     createSettingsExtraControls: ${createSettingsExtraControls.toString()},
     createCustomJavascriptPanel: ${createCustomJavascriptPanel.toString()},
@@ -2505,7 +2487,7 @@ ${runtimeMutationCoverageHelpers}
   });
   suite.channelLookup = (${createChannelLookup.toString()})({ fetch: (...args) => window.fetch(...args), origin: location.origin });
   suite.backup = (${createSuiteBackup.toString()})(() => storage, suite.settings, suite.channelAge);
-  suite.support = (${createSuiteSupport.toString()})(document, MASTER_VERSION, STYLE_ORDER);
+  suite.support = (${createSuiteSupport.toString()})(document, MASTER_VERSION, Object.keys(ENABLED_MODULES));
   suite.playheadMarker = (${createPlayheadMarker.toString()})({ document, window, getStorage: () => storage, subscribeStorage: storage.subscribe });
   suite.updates = (${createSuiteUpdates.toString()})({
     getStorage: () => storage, installedVersion: MASTER_VERSION,

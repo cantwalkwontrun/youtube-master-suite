@@ -450,6 +450,19 @@ test("H leaves modifiers, composition, repeats and handled keys untouched", () =
   assert.equal(h.frames.size, 0);
 });
 
+test("quality and mirror target selection waits for a unique visible same-ID player", () => {
+  const h = createHarness();
+  const duplicate = h.makeWatch();
+  assert.equal(h.context.getVideoMirrorTarget(), null);
+  h.context.handleVideoMirrorMetadata({ target: duplicate.video });
+  h.settle();
+  assert.equal(h.button(), null);
+  duplicate.watch.remove();
+  h.settle();
+  assert.equal(h.context.getVideoMirrorTarget()?.player, h.player);
+  assert.ok(h.button());
+});
+
 test("H does not claim search, comments, page focus or another player's key events", () => {
   const h = createHarness();
   const comments = h.watch.appendChild(h.document.createElement("ytd-comments"));
@@ -751,7 +764,7 @@ test("tooltip clears the current player's seek bar and falls back for hidden or 
       h.button().dispatch("mouseleave");
     }
     progress.remove();
-    const other = h.makeWatch();
+    const other = h.makeWatch(VIDEO_B);
     other.player.appendChild(progress);
     progress.bounds = barBounds;
     h.button().dispatch("mouseenter");

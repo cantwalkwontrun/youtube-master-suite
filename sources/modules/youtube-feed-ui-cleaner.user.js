@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    Citizen.youtube.feed-ui-cleaner
-// @version      2.48
+// @version      2.49
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       Citizen
 // @updateURL    none
@@ -310,6 +310,9 @@
     `[${PERMANENT_HIDDEN_FLAG}]`,
   ].join(',');
   const AGE_MUTATION_TRIGGER_SELECTOR = [
+    '[overlay-style]', '[data-ytppl-upcoming-hidden="1"]',
+    'ytd-badge-supported-renderer', 'ytd-thumbnail-overlay-time-status-renderer',
+    '.yt-badge-shape__text', '.ytBadgeShapeBadgeText',
     '#metadata-line',
     '#metadata',
     '.yt-content-metadata-view-model__metadata-text',
@@ -704,6 +707,7 @@
   function getFilteredContainers() {
     const containers = new Set();
     document.querySelectorAll(FEED_SURFACE_SELECTOR).forEach((surface) => {
+      if (surface.closest('ytd-browse[hidden], ytd-search[hidden]')) return;
       surface.querySelectorAll(FILTERED_CARD_SELECTOR).forEach((container) => {
         if (
           !container.closest(`[${PERMANENT_HIDDEN_FLAG}="1"]`) &&
@@ -716,27 +720,112 @@
     return containers;
   }
 
-  function getFilteredReasonSummary(containers) {
-    const counts = new Map();
-    const markerReasons = [
-      ['data-ytppl-live-hidden', 'Live'],
-      ['data-ytppl-upcoming-hidden', 'Upcoming'],
-      ['data-ytppl-pay-to-watch-hidden', 'Pay to watch'],
-      ['data-ytppl-watched-hidden', 'Watched'],
-    ];
+  // Only fixed labels can reach the summary or settings navigation. Never
+  // echo page-provided metadata, channel names or arbitrary marker values.
+  const reasonSettings = new Map([
+    ['Channel age','channelAge'], ['Channel hidden','channelAge'], ['Mix','hideMixes'],
+    ['Members only','hideMembersOnly'], ['Podcast','hidePodcasts'], ['Live','hideLiveVideos'],
+    ['Upcoming','hideUpcomingStreams'], ['Pay to watch','hidePayToWatchCards'], ['Watched','hideWatchedVideos'],
+    ['AI-labelled video','hideFeedAiContent'], ['Playlist','hideFeedPlaylists'], ['Stream archive','hideFeedVods'],
+    ['Auto-dubbed','hideFeedDubbed'], ['Film or television','filmVisibility'],
+    ['Collaboration','hideFeedCollaborations'], ['Low view count','hideFeedLowViews'],
+  ]);
+  const markerReasons = [
+    ['data-ytppl-live-hidden', 'Live'], ['data-ytppl-upcoming-hidden', 'Upcoming'],
+    ['data-ytppl-pay-to-watch-hidden', 'Pay to watch'], ['data-ytppl-watched-hidden', 'Watched'],
+  ];
+  const explanationCss = `
+    :host { display:block; width:100%; min-width:0; grid-column:1 / -1; align-self:stretch; }
+    div { display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; padding:6px 2px;
+      font:500 12px/18px Roboto,Arial,sans-serif; color:var(--yt-spec-text-secondary,#777); }
+    button,span { font:inherit; color:var(--yt-spec-text-primary,#fff);
+      background:var(--yt-spec-badge-chip-background,#333); border:0; border-radius:14px;
+      padding:4px 10px; min-height:26px; box-sizing:border-box; }
+    button { cursor:pointer; }
+    button:hover { text-decoration:underline; }
+    button:focus-visible { outline:2px solid var(--yt-spec-call-to-action,#3ea6ff); outline-offset:2px; }
+  `;
 
-    containers.forEach((container) => {
-      const reasons = new Set(
-        String(container.getAttribute(HIDDEN_REASON_ATTRIBUTE) || '')
-          .split(',')
-          .map((reason) => reason.trim())
-          .filter(Boolean),
-      );
-      markerReasons.forEach(([attribute, reason]) => {
-        if (container.getAttribute(attribute) === '1') reasons.add(reason);
-      });
-      if (container.getAttribute('data-ytms-discovery-hidden') === '1') reasons.add(container.getAttribute('data-ytms-discovery-reason') || 'Additional filter');
-      reasons.forEach((reason) => counts.set(reason, (counts.get(reason) || 0) + 1));
+  let explanationSheet;
+  const explanationBars = new Map();
+
+  function cardReasons(card) {
+    const reasons = new Set();
+    function include(attribute) {
+      for (const token of (card.getAttribute(attribute) || '').split(',')) {
+        const reason = token.trim();
+        if (reasonSettings.has(reason)) reasons.add(reason);
+      }
+    }
+    if (card.getAttribute(HIDDEN_FLAG) === '1') include(HIDDEN_REASON_ATTRIBUTE);
+    for (const [attribute, reason] of markerReasons) {
+      if (card.getAttribute(attribute) === '1') reasons.add(reason);
+    }
+    if (card.getAttribute('data-ytms-discovery-hidden') === '1') include('data-ytms-discovery-reason');
+    if (!reasons.size) reasons.add('Additional filter');
+    return reasons;
+  }
+
+  function clearExplanations(keep) {
+    for (const [card, record] of explanationBars) {
+      if (keep?.has(card)) continue;
+      explanationBars.delete(card);
+      record.host.remove();
+    }
+  }
+
+  function explainCard(card, reasons) {
+    const signature = [...reasons].join(',');
+    const previous = explanationBars.get(card);
+    if (previous?.signature === signature && previous.host.parentElement === card) return;
+    // Keep labels out of native card text, search indexes and filter evidence.
+    const host = document.createElement('div');
+    host.className = 'ytms-filter-reasons';
+    const shadow = host.attachShadow({ mode: 'open' });
+    if (!explanationSheet && 'adoptedStyleSheets' in shadow && typeof CSSStyleSheet.prototype.replaceSync === 'function') {
+      explanationSheet = new CSSStyleSheet();
+      explanationSheet.replaceSync(explanationCss);
+    }
+    if (explanationSheet) shadow.adoptedStyleSheets = [explanationSheet];
+    const group = document.createElement('div');
+    group.setAttribute('role','group');
+    group.setAttribute('aria-label','Why this card was filtered');
+    group.textContent = 'Filtered by';
+    const canOpen = typeof suite !== 'undefined' && typeof suite.openFilterSetting === 'function';
+    for (const reason of reasons) {
+      const key = reasonSettings.get(reason);
+      const item = document.createElement(canOpen && key ? 'button' : 'span');
+      item.textContent = reason;
+      if (canOpen && key) {
+        item.type = 'button';
+        item.title = 'Open filter settings for ' + reason;
+        item.setAttribute('aria-label', reason + ', open filter settings');
+        item.addEventListener('click', event => {
+          event.stopPropagation();
+          if (!event.isTrusted || !host.isConnected || host.parentElement !== card ||
+              explanationBars.get(card)?.host !== host || !cardReasons(card).has(reason) ||
+              card.closest(AD_SLOT_SELECTOR) || card.closest('[' + PERMANENT_HIDDEN_FLAG + ']') ||
+              document.documentElement.getAttribute(FILTER_REVEAL_ATTRIBUTE) !== '1') return;
+          suite.openFilterSetting(key);
+        });
+      }
+      group.append(item);
+    }
+    shadow.append(group);
+    explanationBars.set(card,{host, signature});
+    previous?.host.remove();
+    // Cloned renderers copy the empty host without its shadow or handlers.
+    for (const copy of card.querySelectorAll(':scope > .ytms-filter-reasons')) copy.remove();
+    card.append(host);
+  }
+
+  function getFilteredReasonSummary(containers, revealed) {
+    const counts = new Map();
+    clearExplanations(revealed ? containers : null);
+    containers.forEach(container => {
+      const reasons = cardReasons(container);
+      if (revealed) explainCard(container, reasons);
+      reasons.forEach(reason => counts.set(reason, (counts.get(reason) || 0) + 1));
     });
 
     return [...counts.entries()]
@@ -764,6 +853,7 @@
     filterToggleUpdateFrame = 0;
     const existing = document.getElementById(FILTER_TOGGLE_ID);
     if (onChannel || !CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
+      clearExplanations();
       existing?.remove();
       setFilteredItemsRevealed(false);
       return;
@@ -771,6 +861,7 @@
 
     const containers = getFilteredContainers();
     if (!containers.size) {
+      clearExplanations();
       existing?.remove();
       setFilteredItemsRevealed(false);
       return;
@@ -784,7 +875,7 @@
     const label = `Filtered: ${containers.size} · ${revealed ? 'Hide' : 'Show'}`;
     if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
     if (button.textContent !== label) button.textContent = label;
-    const reasons = getFilteredReasonSummary(containers);
+    const reasons = getFilteredReasonSummary(containers, revealed);
     const title = reasons || `${containers.size} filtered items`;
     if (button.title !== title) button.title = title;
     if (!existing) {
@@ -804,6 +895,7 @@
   }
 
   function resetTemporaryReveal() {
+    clearExplanations();
     document.documentElement?.removeAttribute(FILTER_REVEAL_ATTRIBUTE);
     document.getElementById(FILTER_TOGGLE_ID)?.remove();
   }
@@ -913,6 +1005,12 @@
           element.closest(OUTER_CONTAINER_SELECTORS + ',' + INNER_CONTAINER_SELECTORS));
       }
       if (scope.affectsVisibility) return true;
+      // Publication labels share metadata rows with view counters. Ignore
+      // cosmetic changes to a counter while still following date wrappers.
+      if (channelAge?.hasEnabledRules() && (element.closest(AGE_MUTATION_TRIGGER_SELECTOR) ||
+          (element.firstElementChild && element.querySelector(AGE_MUTATION_TRIGGER_SELECTOR))) &&
+          element.closest(OUTER_CONTAINER_SELECTORS + ',' + INNER_CONTAINER_SELECTORS) &&
+          (element.firstElementChild || !/\bviews?$/i.test(element.textContent.trim()))) return true;
     }
     if (mutation.attributeName === 'style') return false;
     if (mutation.attributeName === 'hidden') {
@@ -924,6 +1022,7 @@
       if (scope.inBadge) return true;
       // A recycled renderer may lose its badge class before delivery.
       return mutation.attributeName === 'class' && (
+        channelAge?.hasEnabledRules() && /(?:^|\s)(?:ytBadgeShapeBadgeText|yt-badge-shape__text)(?:\s|$)/.test(mutation.oldValue || '') ||
         membersOnly && /(?:^|\s)(?:badge-style-type-members-only|ytBadgeShapeBadgeText|yt-badge-shape__text|ytContentMetadataViewModelMetadataRow|ytContentMetadataViewModelMetadataRowMetadataRowWrap|yt-content-metadata-view-model__metadata-row)(?:\s|$)/.test(mutation.oldValue || '') ||
         mixes && /(?:^|\s)(?:ytThumbnailOverlayBadgeViewModelHost|badge-shape-wiz)(?:\s|$)/.test(mutation.oldValue || '')
       );
@@ -952,6 +1051,11 @@
     const badgeSelector = [profile.membersOnly && MEMBERS_ONLY_SELECTOR, profile.mixes && MIX_BADGE_SELECTOR].filter(Boolean).join(',');
     let toggleDirty = false;
     for (const mutation of mutations) {
+      if (mutation.attributeName === 'hidden' && mutation.target.matches?.('ytd-browse, ytd-search')) toggleDirty = true;
+      if (explanationBars.size && mutation.removedNodes.length) {
+        const bar = explanationBars.get(mutation.target);
+        if (bar && bar.host.parentElement !== mutation.target) toggleDirty = true;
+      }
       if (typeof suite !== 'undefined' && suite.isUnrelatedFeedDecorationMutation?.(mutation)) continue;
       if (mutation.type === 'attributes' && mutation.attributeName?.startsWith('data-ytms-discovery-')) {
         toggleDirty = true;
@@ -1102,6 +1206,7 @@
     if (isRuntimeFeedRoute()) scheduleCleanUp(document);
   });
   window.addEventListener('pagehide', () => {
+    clearExplanations();
     clearConfirmations();
     stopMutationObservation();
     resetScheduledWork();

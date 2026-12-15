@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
+import { isUnrelatedFeedDecorationMutation } from "../../sources/feed-decoration-mutations.mjs";
 import { createChannelAgeService } from "../../sources/channel-age.mjs";
 import { launchFixtureBrowser } from "./fixture-browser.mjs";
 
@@ -55,7 +56,7 @@ async function open(t, { count = 2, route = "/", playerQueue = false } = {}) {
     .replace("function cleanUp(root = document) {", "function cleanUp(root = document) { window.feedAudit.cleanups.push(root.id || root.nodeName);")
     .replace("function getFilteredContainers() {", "function getFilteredContainers() { window.feedAudit.scans += 1;")
     .replace("  GM_addStyle(buildCss());", `window.feedQueueProbe = { schedule: scheduleCleanUp, pause: () => observer.disconnect() };\n  GM_addStyle(buildCss());`);
-  await page.addScriptTag({ content: `const suite={channelAge:(${createChannelAgeService.toString()})(()=>localStorage,()=>${NOW})};
+  await page.addScriptTag({ content: `const suite={isUnrelatedFeedDecorationMutation:${isUnrelatedFeedDecorationMutation.toString()},channelAge:(${createChannelAgeService.toString()})(()=>localStorage,()=>${NOW})};
     const age = suite.channelAge.cardFilterReason; suite.channelAge.cardFilterReason = card => { window.feedAudit.ages += 1; return age(card); };
     function GM_addStyle(css){const style=document.createElement('style');style.textContent=css;document.head.append(style);}
     ${source}` });
@@ -429,3 +430,52 @@ for (const moveInside of [false, true]) {
     assert.deepEqual(await page.evaluate(() => window.playerQueueAudit), moveInside ? ["wrapper"] : ["card-0", "wrapper"]);
   });
 }
+
+test('revealed cards explain combined rules, open only trusted settings and remove stale controls', async t => {
+  const page = await open(t);
+  const toggle = page.locator('#yt-master-filter-toggle');
+  const bar = page.locator('#card-1 .ytms-filter-reasons');
+  await page.evaluate(() => {
+    window.opened = [];
+    suite.openFilterSetting = key => opened.push(key);
+    const card = document.getElementById('card-1');
+    card.addEventListener('click', () => opened.push('native click'));
+    card.insertAdjacentHTML('beforeend','<ytd-badge-supported-renderer>Members only</ytd-badge-supported-renderer>');
+    card.setAttribute('data-ytppl-watched-hidden','1');
+    card.setAttribute('data-ytms-discovery-reason','AI-labelled video, Low view count, private text');
+    card.setAttribute('data-ytms-discovery-hidden','1');
+    const ad = document.createElement('ytd-ad-slot-renderer');
+    ad.setAttribute('data-ytppl-watched-hidden','1');
+    document.querySelector('#contents').append(ad);
+  });
+  await settle(page);
+  assert.equal(await bar.count(),0);
+  assert.doesNotMatch(await toggle.getAttribute('title'), /private text/);
+  await page.evaluate(() => feedAuditReset());
+  await toggle.click();
+  const links = bar.getByRole('button');
+  await links.first().waitFor();
+  assert.deepEqual(await links.allTextContents(),['Channel age','Members only','Watched','AI-labelled video','Low view count']);
+  assert.equal(await page.locator('ytd-ad-slot-renderer').isVisible(),false);
+  assert.equal(await page.locator('ytd-ad-slot-renderer .ytms-filter-reasons').count(),0);
+  await links.first().evaluate(button => button.click());
+  await links.first().press('Enter');
+  for (let i=1; i<5; i++) await links.nth(i).click();
+  assert.deepEqual(await page.evaluate(() => opened),['channelAge','hideMembersOnly','hideWatchedVideos','hideFeedAiContent','hideFeedLowViews']);
+  assert.deepEqual(await page.evaluate(() => feedAudit.cleanups),[]);
+  await page.evaluate(() => {
+    const card = document.getElementById('card-1');
+    card.removeAttribute('data-ytppl-watched-hidden');
+    card.removeAttribute('data-ytms-discovery-hidden');
+    card.querySelector('ytd-badge-supported-renderer').remove();
+    card.querySelector('.ytms-filter-reasons').remove();
+  });
+  await settle(page);
+  assert.deepEqual(await links.allTextContents(),['Channel age']);
+  await toggle.click();
+  await bar.waitFor({state:'detached'});
+  await toggle.click();
+  await bar.waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event('yt-navigate-start')));
+  assert.equal(await bar.count(),0);
+});

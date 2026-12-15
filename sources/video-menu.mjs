@@ -175,13 +175,18 @@ export function installVideoMenu(suite) {
     } catch { return null; }
   }
 
-  function sheetBindingMatches(row,item) {
-    const bound=typeof row?.componentProps?.data==='function' ? row.componentProps.data() : controller(row)?.data;
+  function sheetBindingMatches(row,item,items) {
+    const current = row.componentProps?.data?.(), legacy = controller(row)?.data;
     const expected=item?.downloadListItemViewModel || item?.listItemViewModel;
-    if(!bound || typeof bound!=='object' || bound===item || bound===expected)return true;
-    const candidate=bound.downloadListItemViewModel || bound.listItemViewModel || bound;
-    const expectedSignature=menuSignature([expected]);
-    return expectedSignature!==null && expectedSignature===menuSignature([candidate]);
+    if (![current,legacy].some(bound => bound && typeof bound === 'object') &&
+        (ambiguousRows.has(row) || suite.queueMenuBindings?.labelConflict?.(row,item,items))) return false;
+    // An opaque getter cannot overrule an explicit conflicting binding.
+    return [current,legacy].every(bound => {
+      if(!bound || typeof bound!=='object' || bound===item || bound===expected)return true;
+      const candidate=bound.downloadListItemViewModel || bound.listItemViewModel || bound;
+      const expectedSignature=menuSignature([expected]);
+      return expectedSignature!==null && expectedSignature===menuSignature([candidate]);
+    });
   }
 
   function nativeMenuSignature(button, card) {
@@ -410,14 +415,31 @@ export function installVideoMenu(suite) {
     else row.style.removeProperty('display');
   }
 
-  function appendInOrder(parent, nodes) {
+  const ambiguousRows = new WeakSet();
+  function nativeRows(popup) {
+    return [...popup.querySelectorAll(rowSelector)].filter(row => {
+      const downloadHost = row.closest('yt-download-list-item-view-model');
+      return !downloadHost || row === downloadHost;
+    });
+  }
+
+  function rowAnchors(rows) {
+    return new Map(rows.map(row => [row, rows.includes(row.nextSibling) ? null : row.nextSibling]));
+  }
+
+  function appendInOrder(parent, nodes, anchors) {
     // Native icon/rendering hosts keep their existing connection when their
     // order is already correct. Insert only new or genuinely misplaced rows.
-    let next = null;
+    let slot = anchors.size - 1;
+    const boundaries = [...anchors.values()];
+    let next = boundaries[slot];
     for (let index = nodes.length - 1; index >= 0; index--) {
       const node = nodes[index];
+      // Only native actions consume native slots. Keep separators, footer
+      // controls and other unrecognised siblings connected and in place.
       if (node.parentNode !== parent || node.nextSibling !== next) parent.insertBefore(node, next);
       next = node;
+      if (anchors.has(node)) next = boundaries[--slot] || node;
     }
   }
 
@@ -439,8 +461,7 @@ export function installVideoMenu(suite) {
     const current = active;
     if (!current || !current.popup.isConnected) return;
     cancelLookup(current);
-    current.page = page === false ? 'root' : page === true ? 'channelTools' : page;
-    current.tools = current.page === 'channelTools';
+    current.page = page;
     for (const entry of current.entries) {
       if (entry.enabled && entry.parent === current.page) restoreRow(entry.row,entry.display);
       else hideRow(entry);
@@ -494,9 +515,20 @@ export function installVideoMenu(suite) {
     for (const entry of current.entries) {
       if (!entry.custom) restoreRow(entry.row, entry.display);
     }
-    // Only restore a still-owned, fully stamped list. Do not resurrect detached native rows.
-    if (current.original.every(row => row.parentElement === current.parent)) {
-      appendInOrder(current.parent, current.original);
+    // Rebuild slot boundaries from live separators and footers. Never move
+    // replacement rows or resurrect a row removed during native restamping.
+    const rows = nativeRows(current.popup);
+    let redraw = false;
+    if (current.popup.matches('yt-sheet-view-model')) {
+      try { redraw = current.original.some((row,i) => !sheetBindingMatches(row,current.items[i],current.items)); }
+      catch { redraw = true; }
+    }
+    if (!redraw && current.arranged?.length === rows.length && rows.every((row,i) =>
+        row === current.arranged[i] && row.parentElement === current.parent)) {
+      appendInOrder(current.parent, current.original, rowAnchors(rows));
+    } else if (current.arranged?.some((row,i) => row !== current.original[i])) {
+      for (const row of current.original) ambiguousRows.add(row);
+      suite.queueMenuBindings?.invalidate?.(current.popup, current.original);
     }
     if (current.popup.getAttribute('data-ytms-video-menu') === '1') current.popup.removeAttribute('data-ytms-video-menu');
   }
@@ -613,14 +645,11 @@ export function installVideoMenu(suite) {
     if (queueIds.some(id => id !== selection.videoId)) return diagnostic('queue-target-mismatch');
     // Native Download is an outer action host containing its own list-item row.
     // Keep that original host and handler intact; do not count or move its child.
-    const rows = [...popup.querySelectorAll(rowSelector)].filter(row => {
-      const downloadHost = row.closest('yt-download-list-item-view-model');
-      return !downloadHost || row === downloadHost;
-    });
+    const rows = nativeRows(popup);
     if (rows.length !== items.length) return retry('row-count');
     if (rows.some(row => row.parentElement !== rows[0].parentElement)) return diagnostic('row-parent');
     const parent = rows[0].parentElement;
-    if (sheet && rows.some((row, index) => !sheetBindingMatches(row,items[index]) || (items[index]?.downloadListItemViewModel
+    if (sheet && rows.some((row, index) => !sheetBindingMatches(row,items[index],items) || (items[index]?.downloadListItemViewModel
       ? !row.matches('yt-download-list-item-view-model')
       : !items[index]?.listItemViewModel || !row.matches('yt-list-item-view-model')))) return retry('row-binding');
     if (rows.some(row => !popup.contains(row)) || rows.some((row, index) => {
@@ -686,6 +715,29 @@ export function installVideoMenu(suite) {
         [...groups.values()].some(group => group.parent === id && groupEnabled(group.id,new Set(seen)));
     };
     for (const group of groups.values()) group.enabled = groupEnabled(group.id);
+    // Preserve the visible user name while distinguishing submenu controls
+    // from native actions, Back and other submenus on the same page.
+    const names = new Map();
+    const normaliseName = value => value.trim().replace(/\s+/g,' ').toLowerCase();
+    for (const group of groups.values()) {
+      if (!group.enabled) continue;
+      if (!names.has(group.parent)) {
+        const used = new Set(group.parent === 'root' ? [] : ['back']);
+        for (const entry of entries.filter(item => item.enabled && item.parent === group.parent)) {
+          for (const label of [entry.row.textContent, entry.row.getAttribute('aria-label'),
+            entry.row.querySelector('[aria-label]')?.getAttribute('aria-label'), suite.menuLayout?.labels?.[entry.id]]) {
+            if (label) used.add(normaliseName(label));
+          }
+        }
+        names.set(group.parent,used);
+      }
+      const used = names.get(group.parent);
+      let label = group.name, number = 1;
+      if (used.has(normaliseName(label))) label = group.name + ' submenu';
+      while (used.has(normaliseName(label))) label = group.name + ' submenu ' + (++number);
+      used.add(normaliseName(label));
+      if (label !== group.name) group.row.setAttribute('aria-label',label);
+    }
     const back = customAction('back','Back','M15 5l-7 7 7 7 1.4-1.4-5.6-5.6 5.6-5.6L15 5z');
     ownedRows.add(back);
     // Unknown rows keep their original native slots. Only recognised native
@@ -697,9 +749,10 @@ export function installVideoMenu(suite) {
       const before = arranged.findIndex(entry => entry.id && rank(entry.id)>rank(item.id));
       arranged.splice(before<0 ? arranged.length : before,0,item);
     }
+    const anchors = rowAnchors(rows);
     active = { popup,parent,original:rows,entries,age,groups,back,channel,identity,ownedRows,
       creatorRows:[],lookupStatus:null,lookupController:null,card:selection.card,videoId:selection.videoId,
-      model:data,items,trigger:selection.button,page:'root',stack:[],tools:false,
+      model:data,items,trigger:selection.button,page:'root',stack:[],
       keyboard:selection.keyboard,interacted:false,redirectingFocus:false,ownsTabIndex:!popup.hasAttribute('tabindex') };
     popup.addEventListener('pointerdown', pointer, true);
     popup.addEventListener('pointermove', pointer, {capture:true, passive:true});
@@ -707,9 +760,10 @@ export function installVideoMenu(suite) {
     // Opaque sheet rows lose their original slot once submenus rearrange them.
     // Share this verified native stamp before the first physical layout move.
     suite.queueMenuBindings?.capture(popup, { data, items, rows, sheet });
-    appendInOrder(parent,[back,...arranged.map(entry => entry.row)]);
+    active.arranged = arranged.filter(entry => anchors.has(entry.row)).map(entry => entry.row);
+    appendInOrder(parent,[back,...arranged.map(entry => entry.row)],anchors);
     popup.setAttribute('data-ytms-video-menu', '1');
-    setPage(false, false);
+    setPage('root', false);
     const focusedElement = document.activeElement;
     if (focusedElement === selection.button || focusedElement === document.body || popup.contains(focusedElement)) {
       focusTarget(active, selection.keyboard ? navigableRows(active)[0]?.target || popup : popup);

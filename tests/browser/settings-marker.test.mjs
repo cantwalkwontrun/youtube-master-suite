@@ -236,3 +236,15 @@ for(const light of [false,true])test(`marker controls fit a narrow ${light?'ligh
   assert.equal(await page.locator('#ytms-marker-size-value').textContent(),'25 px');
   assert.equal(await page.locator('#ytms-save-preview').isDisabled(),true);
 });
+
+test('rejected replacement clears the file picker and identifies the retained draft', async t => {
+  const page = await open(t);
+  await choose(page);
+  const preview = await page.locator('#ytms-marker-preview').getAttribute('src');
+  const file = page.locator('#ytms-marker-file');
+  await file.setInputFiles({ name:'bad.png', mimeType:'image/png', buffer:Buffer.from('invalid') });
+  await page.waitForFunction(() => document.getElementById('ytms-marker-status').textContent.includes('previous preview'));
+  assert.equal(await file.inputValue(), '');
+  await markerSaved(page);
+  assert.equal(JSON.parse((await stored(page)).marker).dataUrl, preview);
+});

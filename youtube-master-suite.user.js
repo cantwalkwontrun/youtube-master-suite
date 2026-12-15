@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.188
+// @version      1.2.191
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      GNU GPLv3
@@ -92,7 +92,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.188";
+  const MASTER_VERSION = "1.2.191";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -141,6 +141,55 @@
   const registeredModuleIds = new Set();
   const moduleStates = new Map();
   const diagnosticStats = new Map();
+  const performanceMonitor = (function createPerformanceMonitor(clock, timers) {
+  const names = new Map(Object.entries({
+    commentCleaner:'Comments', feedUiCleaner:'Feed filters', miniplayerButtonRestorer:'Miniplayer button',
+    pageCoherence:'Page checks', playerPreferencesLite:'Player preferences', scrollMiniplayer:'Scroll miniplayer',
+    suiteSettings:'Settings', watchLayoutCleaner:'Watch layout'
+  }));
+  let timer = null, session = null;
+  function stop() {
+    if (timer !== null) timers.clearTimeout(timer);
+    timer = null;
+    if (session && session.active) {
+      session.active = false;
+      session.duration = Math.min(60000, Math.max(0, clock() - session.start));
+    }
+  }
+  function start(onEnd) {
+    stop();
+    const current = session = { start:clock(), active:true, batches:0, records:0, rows:new Map() };
+    timer = timers.setTimeout(() => {
+      if (session !== current || !current.active) return;
+      stop();
+      onEnd?.();
+    }, 60000);
+  }
+  function batch(count) {
+    if (!session?.active || !count || clock() - session.start >= 60000) return null;
+    session.batches++;
+    session.records += count;
+    return session;
+  }
+  function record(sample, owner, count, duration) {
+    if (sample !== session || !sample?.active) return;
+    const label = names.get(owner) || 'Shared controls';
+    let row = sample.rows.get(label);
+    if (!row) sample.rows.set(label, row = {label, calls:0, records:0, total:0, peak:0});
+    row.calls++;
+    row.records += count;
+    row.total += duration;
+    row.peak = Math.max(row.peak, duration);
+  }
+  function snapshot() {
+    if (!session) return null;
+    const {active, start, duration, batches, records, rows} = session;
+    return {active, seconds:Math.floor((active ? Math.min(60000, clock()-start) : duration)/1000),
+      batches, records, rows:Array.from(rows.values(), row => ({...row})).sort((a,b) => b.total-a.total)};
+  }
+  return Object.freeze({ start, stop, batch, record, snapshot, clear() { stop(); session = null; } });
+})(now, globalThis);
+  globalThis.addEventListener("pagehide", performanceMonitor.clear);
   const runtimeErrors = [];
   let nativeMutationObserver = null;
   let nativeMutationCoverage = null;
@@ -473,6 +522,7 @@
     registrations,
     mutation,
     ignoredAttributeName,
+    path,
   ) {
     if (
       mutation.type === "attributes" &&
@@ -486,6 +536,14 @@
         (mutation.type === "characterData" && options.characterData) ||
         (mutation.type === "attributes" && options.attributes &&
           (!options.attributeFilter || options.attributeFilter.includes(mutation.attributeName)));
+    }
+
+    if (path) {
+      for (const node of path) {
+        const options = registrations.get(node);
+        if (options && (node === mutation.target || options.subtree) && matchesType(options)) return true;
+      }
+      return false;
     }
 
     // A queue can register hundreds of individual rows. Only the record's
@@ -516,12 +574,26 @@
       observer.registrations.forEach((options, target) => {
         registrations.set(
           target,
-          mergeMutationOptions(registrations.get(target), options),
+          // Capture subtree removals for ancestry reconstruction without
+          // changing the record types requested by the logical listener.
+          mergeMutationOptions(registrations.get(target), options.subtree && !options.childList
+            ? { ...options, childList: true } : options),
         );
       });
     });
 
     return { registrations };
+  }
+  function replaceObserverRegistrations(targetObserver, registrations) {
+    if (typeof targetObserver.replaceRegistrations === "function") {
+      targetObserver.replaceRegistrations(registrations);
+      return;
+    }
+
+    targetObserver.disconnect();
+    registrations.forEach(([target, options]) =>
+      targetObserver.observe(target, options),
+    );
   }
 
   function publishRuntimeErrors() {
@@ -740,94 +812,11 @@
     registrations?.delete(key);
   }
 
-  function mutationMatches(observer, mutation) {
-    return mutationMatchesRegistrations(
-      observer.registrations,
-      mutation,
-      RUNTIME_ERRORS_ATTRIBUTE,
-    );
-  }
-
-  function dispatchMutationsWithDiagnostics(mutations) {
-    const dispatchStartedAt = now();
-    let accountedMs = 0;
-    try {
-      for (const observer of [...sharedMutationObservers]) {
-        if (!observer.active) continue;
-        const filterStartedAt = now();
-        let matchingMutations;
-        try {
-          matchingMutations = mutations.filter((mutation) =>
-            mutationMatches(observer, mutation),
-          );
-        } finally {
-          const filterElapsedMs = now() - filterStartedAt;
-          recordDiagnosticMeasurement(
-            observer.ownerId,
-            "mutation:filter",
-            mutations.length,
-            filterElapsedMs,
-          );
-          accountedMs += now() - filterStartedAt;
-        }
-        if (!matchingMutations.length) continue;
-
-        const callbackStartedAt = now();
-        try {
-          runWithDiagnostics(
-            observer.ownerId,
-            "mutation",
-            matchingMutations.length,
-            () => observer.callback(matchingMutations, observer),
-          );
-        } catch (error) {
-          reportModuleError(
-            observer.ownerId,
-            "mutation observer callback",
-            error,
-          );
-        } finally {
-          accountedMs += now() - callbackStartedAt;
-        }
-      }
-    } finally {
-      recordDiagnosticMeasurement(
-        "suite",
-        "mutation:dispatch-overhead",
-        mutations.length,
-        Math.max(0, now() - dispatchStartedAt - accountedMs),
-      );
-    }
-  }
-
   function dispatchMutations(mutations) {
-    // A native observer notification may already be queued when a rebuild
-    // drains its records. Flush that older batch before any records captured
-    // by the replacement observer so logical callbacks retain DOM order.
+    // This map is replaced, never mutated, when registrations change.
+    const batch = prepareMutationBatch(mutations, nativeLogicalObserverStates.values());
     flushPreservedMutationBatches();
-
-    if (DIAGNOSTICS.enabled) {
-      dispatchMutationsWithDiagnostics(mutations);
-      return;
-    }
-
-    for (const observer of [...sharedMutationObservers]) {
-      if (!observer.active) continue;
-      const matchingMutations = mutations.filter((mutation) =>
-        mutationMatches(observer, mutation),
-      );
-      if (!matchingMutations.length) continue;
-
-      try {
-        observer.callback(matchingMutations, observer);
-      } catch (error) {
-        reportModuleError(
-          observer.ownerId,
-          "mutation observer callback",
-          error,
-        );
-      }
-    }
+    deliverMutationBatch(batch);
   }
 
   function snapshotLogicalMutationObservers(activeObservers) {
@@ -837,6 +826,7 @@
         {
           observer,
           generation: observer.generation,
+          types: mutationTypes(observer.registrations),
           registrations: cloneLogicalMutationRegistrations(
             observer.registrations,
           ),
@@ -845,59 +835,85 @@
     );
   }
 
-  function dispatchPreservedMutationBatch({ records, observerStates }) {
-    const dispatch = () => {
-      for (const state of observerStates) {
-        const { observer } = state;
-        if (
-          !observer.active ||
-          observer.generation !== state.generation
-        ) {
-          continue;
-        }
+  function mutationTypes(registrations) {
+    const types = new Set();
+    for (const options of registrations.values()) {
+      if (options.attributes) types.add("attributes");
+      if (options.childList) types.add("childList");
+      if (options.characterData) types.add("characterData");
+      if (types.size === 3) break;
+    }
+    return types;
+  }
 
-        const filter = () =>
-          records.filter((mutation) => mutationMatches(state, mutation));
-        const matchingMutations = DIAGNOSTICS.enabled
-          ? runWithDiagnostics(
-              observer.ownerId,
-              "mutation:filter",
-              records.length,
-              filter,
-            )
-          : filter();
-        if (!matchingMutations.length) continue;
-
-        try {
-          if (DIAGNOSTICS.enabled) {
-            runWithDiagnostics(
-              observer.ownerId,
-              "mutation",
-              matchingMutations.length,
-              () => observer.callback(matchingMutations, observer),
-            );
-          } else {
-            observer.callback(matchingMutations, observer);
+  function prepareMutationBatch(records, observerStates, preserved = false) {
+    let filterTime = 0;
+    const sample = performanceMonitor.batch(records.length);
+    const deliveries = [];
+    const started = DIAGNOSTICS.enabled ? now() : 0;
+    // A detached subtree can be observed directly before it is inserted.
+    // Walk backwards only if a later tree edit could affect an earlier record.
+    let paths;
+    if (records.length > 1 && records.some((record, i) => i > 0 && record.type === "childList" &&
+        (record.removedNodes?.length || record.addedNodes?.length))) {
+      const parents = new Map(), cached = new Map();
+      for (let i = records.length - 1; i >= 0; i--) {
+        const record = records[i];
+        if (parents.size) {
+          let path = cached.get(record.target);
+          if (!path) {
+            path = new Set();
+            for (let node = record.target; node && !path.has(node); node = parents.has(node) ? parents.get(node) : node.parentNode) {
+              path.add(node);
+            }
+            cached.set(record.target, path);
           }
-        } catch (error) {
-          reportModuleError(
-            observer.ownerId,
-            "mutation observer callback",
-            error,
-          );
+          (paths ||= new Map()).set(record, path);
+        }
+        if (record.type === "childList") {
+          cached.clear();
+          for (const node of record.addedNodes || []) parents.set(node, null);
+          for (const node of record.removedNodes || []) parents.set(node, record.target);
         }
       }
-    };
+    }
+    // Resolve all recipients before any callback can change the live tree.
+    for (const state of observerStates) {
+      const { observer, generation, registrations } = state;
+      if (!observer.active || observer.generation !== generation) continue;
+      const filterStart = DIAGNOSTICS.enabled ? now() : 0;
+      const matches = records.filter(record => state.types.has(record.type) && mutationMatchesRegistrations(
+        registrations, record, RUNTIME_ERRORS_ATTRIBUTE, paths?.get(record),
+      ));
+      if (DIAGNOSTICS.enabled) {
+        const elapsed = now() - filterStart;
+        filterTime += elapsed;
+        recordDiagnosticMeasurement(observer.ownerId, "mutation:filter", records.length, elapsed);
+      }
+      if (matches.length) deliveries.push({ observer, generation, matches });
+    }
+    if (DIAGNOSTICS.enabled) recordDiagnosticMeasurement("suite",
+      preserved ? "mutation:preserved-dispatch" : "mutation:dispatch-overhead",
+      records.length, Math.max(0, now() - started - filterTime));
+    return { deliveries, sample };
+  }
 
-    if (DIAGNOSTICS.enabled) {
-      runWithDiagnostics(
-        "suite",
-        "mutation:preserved-dispatch",
-        records.length,
-        dispatch,
-      );
-    } else {
-      dispatch();
+  function deliverMutationBatch({ deliveries, sample }) {
+    for (const { observer, generation, matches } of deliveries) {
+      if (!observer.active || observer.generation !== generation) continue;
+      const callbackStart = sample ? now() : 0;
+      try {
+        if (DIAGNOSTICS.enabled) runWithDiagnostics(observer.ownerId, "mutation", matches.length, () => observer.callback(matches, observer));
+        else observer.callback(matches, observer);
+      } catch (error) {
+        reportModuleError(
+          observer.ownerId,
+          "mutation observer callback",
+          error,
+        );
+      } finally {
+        if (sample) performanceMonitor.record(sample, observer.ownerId, matches.length, now() - callbackStart);
+      }
     }
   }
 
@@ -909,7 +925,10 @@
     );
     if (!observerStates.length) return;
 
-    preservedMutationBatches.push({ records, observerStates });
+    // Resolve before a later move changes which subtree owns the record.
+    const batch = prepareMutationBatch(records, observerStates, true);
+    if (!batch.deliveries.length) return;
+    preservedMutationBatches.push(batch);
     if (preservedMutationFlushPending) return;
     preservedMutationFlushPending = true;
     queueMicrotask(flushPreservedMutationBatches);
@@ -918,7 +937,7 @@
   function flushPreservedMutationBatches() {
     preservedMutationFlushPending = false;
     const batches = preservedMutationBatches.splice(0);
-    batches.forEach(dispatchPreservedMutationBatch);
+    for (const batch of batches) deliverMutationBatch(batch);
   }
 
   function requestMutationRefresh() {
@@ -1017,9 +1036,7 @@
       requestMutationRefresh();
     }
 
-    takeRecords() {
-      return [];
-    }
+    // No takeRecords method. The shared native queue belongs to every listener.
   }
 
   function getCombinedCss() {
@@ -1817,6 +1834,14 @@
     "default": true
   },
   {
+    "key": "hideDonationShelf",
+    "tab": "layout",
+    "section": "Watch page cleanup",
+    "label": "Hide donation shelves",
+    "description": "Hide Donate now fundraising panels on watch pages. Save and reload to apply.",
+    "default": true
+  },
+  {
     "key": "hideVideoMetadata",
     "tab": "layout",
     "section": "Watch page cleanup",
@@ -2605,6 +2630,7 @@
     };
     if (id === "playerPreferencesLite") return {
       convertShortsToWatch: values.redirectShorts, hideMerchShelf: values.hideMerchandise,
+      hideDonationShelf: values.hideDonationShelf,
       disableVideoPreviews: values.disableVideoPreviews,
       useStandardMastheadLogo: values.useStandardMastheadLogo, hidePayToWatchCards: values.hidePayToWatchCards,
       showAutoplayUpNextCard: values.showAutoplayUpNextCard, enableCleanVideoUrlCopy: values.enableCleanVideoUrlCopy,
@@ -2863,8 +2889,8 @@
     } catch { return null; }
   }
 
-  function hiddenByline(anchor, card) {
-    // Test the byline itself, even when a previous filter hides its card.
+  function hiddenMetadataBranch(anchor, card) {
+    // Test the native metadata itself, even when a previous filter hides its card.
     for (let node = anchor; node && node !== card; node = node.parentElement) {
       if (node.hidden) return true;
       // A confirmation temporarily suppresses every direct native child.
@@ -2892,7 +2918,7 @@
       if (!existing || (named && (!existing.name || priority > existing.priority))) candidates.set(channelId, { channelId, name: named, priority });
     }
     for (const anchor of Array.from(card.querySelectorAll(bylineSelector)).slice(0, 20)) {
-      if (hiddenByline(anchor, card)) continue;
+      if (hiddenMetadataBranch(anchor, card)) continue;
       const href = anchor.getAttribute("href") || "";
       add(href.startsWith("/channel/") ? `https://www.youtube.com${href}` : href, anchor.textContent, 3);
       const value = normaliseChannelId(href.startsWith('/channel/') ? `https://www.youtube.com${href}` : href) || handleFromUrl(href)?.url;
@@ -2968,7 +2994,7 @@
       add(command.urlEndpoint?.url, name, id);
     }
     for (const anchor of Array.from(card.querySelectorAll(bylineSelector)).slice(0, 20)) {
-      if (!hiddenByline(anchor, card)) add(anchor.getAttribute('href'), anchor.textContent);
+      if (!hiddenMetadataBranch(anchor, card)) add(anchor.getAttribute('href'), anchor.textContent);
     }
     for (const record of data) {
       const avatar = record.metadata?.lockupMetadataViewModel?.image?.decoratedAvatarViewModel;
@@ -3078,9 +3104,15 @@
   }
 
   function liveOrUpcoming(card, data) {
-    if (card.matches?.('[data-ytppl-upcoming-hidden="1"]') || card.querySelector('[overlay-style="LIVE"], [overlay-style="UPCOMING"], [data-ytppl-upcoming-hidden="1"]')) return true;
+    if (card.matches?.('[data-ytppl-upcoming-hidden="1"]')) return true;
+    for (const overlay of card.querySelectorAll('[overlay-style="LIVE"], [overlay-style="UPCOMING"], [data-ytppl-upcoming-hidden="1"]')) {
+      if (!hiddenMetadataBranch(overlay, card)) return true;
+    }
     for (const element of Array.from(card.querySelectorAll("ytd-badge-supported-renderer, ytd-thumbnail-overlay-time-status-renderer, .yt-badge-shape__text, .ytBadgeShapeBadgeText")).slice(0, 20)) {
-      if (/^(?:live|live now|upcoming|premiere|scheduled)$/i.test(String(element.textContent || "").trim())) return true;
+      if (hiddenMetadataBranch(element, card)) continue;
+      // A visible badge renderer can wrap a hidden, stale label.
+      if (/^(?:live|live now|upcoming|premiere|scheduled)$/i.test(String(element.textContent || "").trim()) &&
+          !Array.from(element.querySelectorAll?.('*') || []).some(child => child.textContent?.trim() && hiddenMetadataBranch(child, element))) return true;
     }
     return data.some(record => record.isLiveNow === true || Boolean(record.upcomingEventData)
       || (Array.isArray(record.badges) && record.badges.slice(0, 5).some(badge => /LIVE_NOW|UPCOMING/.test(badge?.metadataBadgeRenderer?.style || "")))
@@ -3161,7 +3193,12 @@
     }
     const selector = '#metadata-line > span, #metadata-line > yt-formatted-string, #metadata > span, .yt-content-metadata-view-model__metadata-text, .ytContentMetadataViewModelMetadataText, time[datetime]';
     for (const element of Array.from(card.querySelectorAll(selector)).slice(0, 20)) {
-      dates.push(element.getAttribute("datetime") || element.textContent);
+      if (hiddenMetadataBranch(element, card)) continue;
+      const datetime = element.getAttribute("datetime");
+      // Never treat hidden dates inside recycled metadata as visible evidence.
+      if (!datetime && element.childElementCount &&
+          Array.from(element.querySelectorAll('*')).some(child => hiddenMetadataBranch(child, element))) continue;
+      dates.push(datetime || element.textContent);
     }
     const publications = dates.map(value => latestPublication(value, timestamp)).filter(value => value !== null);
     // A fresh DOM date alongside stale renderer data must keep the card visible
@@ -3186,10 +3223,8 @@
       if (record.videoId) modelIds.add(record.videoId);
       if (record.contentType === 'LOCKUP_CONTENT_TYPE_VIDEO' && record.contentId) modelIds.add(record.contentId);
     }
-    if (modelIds.size) {
-      for (const id of linkedVideoIds(card)) modelIds.add(id);
-      if (modelIds.size > 1) return null;
-    }
+    for (const id of linkedVideoIds(card)) modelIds.add(id);
+    if (modelIds.size > 1) return null;
     // Suite-owned blocks are not YouTube recommendation-feedback history.
     // Deliberately hide all uploads, including undated/live cards, but only
     // on the feed surfaces selected by the caller.
@@ -3218,24 +3253,28 @@
     }
     return unconfirmed();
   }
-  const unconfirmed = () => ({ ok: false, conflict: true, unconfirmed: true,
+  const unconfirmed = () => ({ ok: false, conflict: true, unconfirmed: true, retryRevision: pendingReceipt?.revision,
     error: 'The settings were written but could not be confirmed. Keep this tab open and retry here to finish the save.' });
-  let recoveryReceipt = null;
+  let recoveryReceipt = null, initialProof;
   try {
     // After clearing site data, a newly opened tab can re-establish the opaque
     // marker from its initial protected receipt. Existing tabs cannot do this.
-    if (getCoordinationStorage().getItem(key) === null) recoveryReceipt = getValue(key, null);
+    if (getCoordinationStorage().getItem(key) === null) {
+      recoveryReceipt = getValue(key, null);
+      if (recoverInterrupted) initialProof = getValue(recoveryKey, null);
+    }
   } catch { /* The settings remain readable if coordination storage is unavailable. */ }
-  function matchingProof(revision, value, previous) {
-    if (!recoverInterrupted || typeof revision !== 'string' || !revision) return null;
+  function matchingProof(revision, value, previous, includeMissing = false) {
+    if (!recoverInterrupted || (!includeMissing && !revision)) return null;
     const proof = getValue(recoveryKey, null);
     if (typeof proof !== 'string' || !proof) return null;
     let saved;
     try { saved = JSON.parse(proof); } catch { return null; }
-    return saved?.revision === revision && saved.value === value && saved.previous === previous &&
+    if (includeMissing && revision === null) revision = saved?.revision;
+    return typeof revision === 'string' && revision && saved?.revision === revision && saved.value === value && saved.previous === previous &&
       saved.receipt === JSON.stringify({ revision, value }) ? saved : null;
   }
-  async function writeSettings(write, coordinate = callback => callback(), checks = []) {
+  async function writeSettings(write, coordinate = callback => callback(), checks = [], retry = null, review = null) {
     if (typeof locks?.request !== 'function') {
       return { ok: false, error: 'This browser cannot coordinate safe settings saves. Your draft is still open.' };
     }
@@ -3243,9 +3282,10 @@
     const timer = setTimeout(() => controller.abort(), 4000);
     try {
       return await locks.request(key, { signal: controller.signal }, () => coordinate(() => {
-        let coordination, revision, rawReceipt, before, next;
+        let coordination, revision, rawReceipt, before, next, replacedProof, staged;
         const restoreRevision = () => {
           if (coordination.getItem(key) !== next) return false;
+          if (replacedProof && staged && getValue(recoveryKey, null) === staged) setValue(recoveryKey, replacedProof);
           if (revision === null) coordination.removeItem(key);
           else coordination.setItem(key, revision);
           return true;
@@ -3273,7 +3313,32 @@
           revision = coordination.getItem(key);
           rawReceipt = getValue(key, null);
           before = getMainRecord();
-          if (!pendingReceipt) pendingReceipt = matchingProof(revision, before, rawReceipt);
+          // Validate a reviewed script under the lock before repairing any receipt.
+          // An edit replaces the pending script without ever enabling its old contents.
+          if (review) {
+            if (before !== review.expected) return { ...conflict(),
+              error: 'Saved JavaScript changed in another tab. Copy any edits you want to keep, then choose Reload saved code.' };
+            const proof = matchingProof(revision, before, rawReceipt, true);
+            if (proof && revision === null) {
+              if (initialProof !== JSON.stringify(proof) || recoveryReceipt !== rawReceipt ||
+                  (retry && retry.revision !== proof.revision) || coordination.getItem(key) !== null ||
+                  getMainRecord() !== before || getValue(key, null) !== rawReceipt) return conflict();
+              coordination.setItem(key, proof.revision);
+              revision = coordination.getItem(key);
+              if (revision !== proof.revision) return conflict();
+            }
+            if (!retry && proof) replacedProof = JSON.stringify(proof);
+            pendingReceipt = null;
+          }
+          if (retry) {
+            if (revision !== retry.revision || before !== retry.value ||
+                !matchingProof(revision, before, rawReceipt)) return conflict();
+            const check = retry.validate();
+            if (!check?.ok) return check;
+            pendingReceipt = matchingProof(revision, before, rawReceipt);
+            if (!pendingReceipt) return conflict();
+          }
+          if (!review && !pendingReceipt) pendingReceipt = matchingProof(revision, before, rawReceipt);
           if (pendingReceipt) {
             const pending = pendingReceipt;
             if (revision === pending.revision && before === pending.value && rawReceipt === pending.previous) {
@@ -3295,14 +3360,22 @@
             revision = coordination.getItem(key);
           }
           recoveryReceipt = null;
-          if (revision !== (committed?.revision ?? null) || (committed && committed.value !== before)) return conflict();
+          if (replacedProof) {
+            if (getValue(recoveryKey, null) !== replacedProof || coordination.getItem(key) !== revision) return conflict();
+          } else if (revision !== (committed?.revision ?? null) || (committed && committed.value !== before)) return conflict();
+
+          if (retry) {
+            if (coordination.getItem(key) !== revision || getMainRecord() !== before ||
+                getValue(key, null) !== rawReceipt) return conflict();
+            return { ok: true };
+          }
 
           // Publish only an opaque revision before writing. A stale cache cannot
           // pass until both its private receipt and its actual record agree.
           next = newRevision();
           coordination.setItem(key, next);
           if (coordination.getItem(key) !== next) return conflict();
-          let staged, prepared = false, preparedValue;
+          let prepared = false, preparedValue;
           const prepare = value => {
             prepared = false;
             if (value === before) return; // Includes rollback to the original.
@@ -3358,6 +3431,21 @@
     finally { clearTimeout(timer); }
   }
   // UI hint only. Proof is checked again under the lock before any repair.
+  writeSettings.pendingRevision = (value, includeMissing = false) => {
+    try {
+      if (getMainRecord() !== value) return null;
+      return matchingProof(getCoordinationStorage().getItem(key), value, getValue(key, null), includeMissing)?.revision ?? null;
+    } catch (error) {
+      // A script must not be mistaken for legacy code when its proof is unreadable.
+      if (includeMissing) throw error;
+      return null;
+    }
+  };
+  writeSettings.writeReviewed = (write, expected) => writeSettings(write, undefined, [], null, { expected });
+  writeSettings.confirmReviewed = (revision, value) =>
+    writeSettings(null, undefined, [], { revision, value, validate: () => ({ ok: true }) }, { expected: value });
+  writeSettings.confirmOnly = (revision, value, validate = () => ({ ok: true })) =>
+    writeSettings(null, undefined, [], { revision, value, validate });
   writeSettings.hasPendingConfirmation = () => {
     try { return Boolean(matchingProof(getCoordinationStorage().getItem(key), getMainRecord(), getValue(key, null))); }
     catch { return false; }
@@ -3743,6 +3831,12 @@
     menuLayout,
     isUnrelatedFeedDecorationMutation: function isUnrelatedFeedDecorationMutation(mutation) {
   const target = mutation.target;
+  // The reason bar has no light-DOM content. Native metadata and other
+  // siblings added or removed in the same record still need classification.
+  if (mutation.type === 'childList' && mutation.addedNodes.length + mutation.removedNodes.length === 1) {
+    const node = mutation.addedNodes[0] || mutation.removedNodes[0];
+    if (node?.shadowRoot && node.classList.contains('ytms-filter-reasons') && !node.firstChild) return true;
+  }
   if (mutation.type !== 'childList' || !target?.matches?.('.return-youtube-dislike')) return false;
   if ([...mutation.addedNodes, ...mutation.removedNodes].some(node => node.nodeType !== 3)) return false;
   if (!target.closest('ytd-rich-grid-media,yt-lockup-view-model,ytd-video-renderer,ytd-grid-video-renderer')) return false;
@@ -3796,10 +3890,19 @@
   const effective = () => layouts.fromPreferences(options.getPreferences());
   const isGroup = node => !layouts.actionIds.includes(node.id);
   function label(node) { return isGroup(node) ? node.name : layouts.labels[node.id]; }
-  function path(id, layout) {
+  function rawPath(id, layout) {
     const result = []; let node = layout.nodes.find(item => item.id === id);
     while (node) { result.unshift(node.name); node = layout.nodes.find(item => item.id === node.parent); }
     return result.length ? result.join(' / ') : 'Main menu';
+  }
+  function path(id, layout) {
+    if (id === 'root') return 'Main menu';
+    const text = rawPath(id, layout);
+    const groups = layout.nodes.filter(isGroup);
+    // Keep imported names and IDs intact, including names containing the separator.
+    const paths = groups.map(item => rawPath(item.id, layout));
+    return new Set(['Main menu', ...paths]).size === paths.length + 1
+      ? text : text + ' [' + id + ']';
   }
   function announce(message, error = false) {
     status.textContent = message; status.hidden = !message;
@@ -3861,11 +3964,21 @@
     add.title = `Up to ${layouts.limits.maxGroups} submenus and ${layouts.limits.maxDepth} nested submenu levels.`;
     list.replaceChildren();
     const siblings = layout.nodes.filter(node => node.parent === current);
+    const used = new Set(siblings.filter(node => !isGroup(node)).map(node => label(node).toLowerCase()));
     for (const [index, node] of siblings.entries()) {
       const item = el('li'); item.dataset.menuItem = node.id;
-      const title = el('span', label(node), 'menu-editor-item-label');
+      let display = isGroup(node) && siblings.some(other => other !== node && other.name === node.name)
+        ? path(node.id, layout) : label(node);
       if (isGroup(node)) {
-        const open = button(node.name + ' ›', `Edit ${node.name} submenu`);
+        const base = display;
+        let number = 1;
+        if (used.has(display.toLowerCase())) display = base + ' submenu';
+        while (used.has(display.toLowerCase())) display = base + ' submenu ' + (++number);
+        used.add(display.toLowerCase());
+      }
+      const title = el('span', display, 'menu-editor-item-label');
+      if (isGroup(node)) {
+        const open = button(display + ' ›', `Edit ${display} submenu`);
         open.addEventListener('click', () => { if (invalid) return name.focus(); current = node.id; render(); name.focus(); });
         title.replaceChildren(open);
       } else {
@@ -3880,7 +3993,7 @@
         const visibleLabel = el('label'); visibleLabel.append(visible, el('span', label(node))); title.replaceChildren(visibleLabel);
       }
       item.append(title);
-      const parent = el('select'); parent.setAttribute('aria-label', `Menu for ${label(node)}`);
+      const parent = el('select'); parent.setAttribute('aria-label', `Menu for ${display}`);
       for (const target of targets(layout, node)) { const option = el('option', path(target, layout)); option.value = target; parent.append(option); }
       parent.value = node.parent;
       parent.addEventListener('change', () => {
@@ -3890,7 +4003,7 @@
       });
       item.append(parent);
       for (const [word, symbol, offset] of [['up','↑',-1],['down','↓',1]]) {
-        const move = button(symbol, `Move ${label(node)} ${word}`); move.className = 'menu-order-move'; move.dataset.direction = word;
+        const move = button(symbol, `Move ${display} ${word}`); move.className = 'menu-order-move'; move.dataset.direction = word;
         move.disabled = index + offset < 0 || index + offset >= siblings.length;
         move.addEventListener('click', () => {
           const next = effective(), first = next.nodes.findIndex(entry => entry.id === node.id),
@@ -3937,7 +4050,10 @@
     if (invalid) return name.focus();
     const next = effective(); let index = 1;
     while (next.nodes.some(node => node.id === `submenu-${index}`)) index++;
-    const id = `submenu-${index}`; next.nodes.push({ id, name:'New submenu', parent:current });
+    const id = `submenu-${index}`;
+    let title = 'New submenu', suffix = 2;
+    while (next.nodes.some(node => node.parent === current && node.name === title)) title = 'New submenu ' + suffix++;
+    next.nodes.push({ id, name:title, parent:current });
     if (!layouts.validate(next)) { announce('The submenu or nesting limit has been reached.', true); return; }
     options.setLayout(next); current = id; options.onChange(); render(); name.focus(); name.select();
   });
@@ -4096,7 +4212,18 @@
   const copy = rules => rules.map(rule => ({ ...rule }));
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const hasDraft = () => loaded && !same(draft, saved);
-  function updateSaveState() { save.disabled = saving || embedded && !hasDraft() && !editingRule; updateImportPreview?.(); }
+  const record = rules => JSON.stringify({ version: 1, rules });
+  let retrySave = null;
+  function pendingFor(rules) {
+    const value = record(rules), revision = write.pendingRevision?.(value);
+    return revision ? { value, revision, draft: copy(rules) } : null;
+  }
+  function updateSaveState() {
+    const retry = retrySave && same(draft, retrySave.draft);
+    save.textContent = retry ? 'Retry confirmation' : 'Save filters';
+    save.disabled = saving || embedded && !retry && !hasDraft() && !editingRule;
+    updateImportPreview?.();
+  }
   function markChanged() {
     status.hidden = true; status.classList.remove('ytms-age-error'); updateSaveState();
   }
@@ -4133,16 +4260,26 @@
         importMode.value === 'replace' ? ' Replace my entire saved channel list with this file.' : ' Merge these channels into my saved list.'),
       element('div', { class: 'ytms-channel-transfer-actions' }, applyImport, cancelImport));
     const changed = filters.added || filters.changed || filters.removed || orderChanged;
+    // Bind the retry to the exact saved list used to build this preview.
+    const previewValue = !changed && options.channelBackup.channelPreviewRecord?.(result.preview);
+    const revision = previewValue && write.pendingRevision?.(previewValue);
+    let retry = revision ? { revision, value: previewValue } : null;
     const update = () => {
       const dirty = hasDraft();
-      applyImport.disabled = saving || !acknowledgement.checked || !changed || dirty;
+      applyImport.textContent = retry ? 'Retry confirmation' : 'Import channels';
+      applyImport.disabled = saving || !acknowledgement.checked || (!changed && !retry) || dirty;
       if (dirty) setTransferStatus('Save or discard your channel edits before importing. Your draft has been kept.', true);
+      else if (retry) setTransferStatus('Channels were written but not confirmed. Retry confirmation to finish without rewriting the filters.');
       else if (!changed) setTransferStatus('This import would not change your saved channels.');
       else setTransferStatus('Preview only. Other settings are unchanged; nothing has been imported yet.');
     };
     updateImportPreview = update;
     acknowledgement.addEventListener('change', update);
-    cancelImport.addEventListener('click', () => { clearTransfer(); setTransferStatus('Import cancelled. Nothing has been changed.'); });
+    cancelImport.addEventListener('click', () => {
+      if (saving) return;
+      clearTransfer();
+      setTransferStatus(retry ? 'Preview closed. The saved filters still need confirmation.' : 'Import cancelled. Nothing has been changed.');
+    });
     applyImport.addEventListener('click', async event => {
       if (!event.isTrusted || !isActive() || saving) return;
       if (hasDraft()) { update(); return; }
@@ -4150,16 +4287,34 @@
       const confirmed = importToken, request = importGeneration, session = sessionGeneration;
       saving = true; updateSaveState();
       let restored;
-      try { restored = await write(() => {
+      let applied;
+      const validate = () => {
         if (!isActive() || session !== sessionGeneration || request !== importGeneration || confirmed !== importToken ||
             !loaded || !acknowledgement.checked || hasDraft()) {
           return { ok: false, error: 'The channel import changed while waiting. Review the preview and try again.' };
         }
-        return options.channelBackup.restoreChannels(confirmed);
-      }); }
+        return { ok: true };
+      };
+      try {
+        if (retry) {
+          restored = await write.confirmOnly(retry.revision, retry.value, validate);
+          if (restored.ok) restored = { ok: true, rules: service.read(), summary: result.summary };
+        } else {
+          restored = await write(() => {
+            const check = validate();
+            if (!check.ok) return check;
+            applied = options.channelBackup.restoreChannels(confirmed);
+            return applied;
+          });
+        }
+      }
       catch { restored = { ok: false, error: 'Channels could not be imported. Review the saved list before trying again.' }; }
       finally { saving = false; updateSaveState(); }
       if (session !== sessionGeneration || request !== importGeneration || confirmed !== importToken) return;
+      if (restored?.unconfirmed && (retry || applied?.ok)) {
+        retry ??= { revision: restored.retryRevision, value: record(applied.rules) };
+        refresh(); update(); return;
+      }
       clearTransfer();
       if (!restored?.ok) {
         // A concurrent write or incomplete rollback may have changed the saved
@@ -4349,6 +4504,7 @@
   function loadSaved(clearView = false) {
     sessionGeneration++;
     saved = service.read(); draft = copy(saved); loaded = true; newRules = new WeakSet(); editingRule = null;
+    retrySave = pendingFor(saved);
     if (clearView) { search.value = ''; sort.value = 'saved'; }
     markChanged(); render(null);
   }
@@ -4357,7 +4513,7 @@
     clearTransfer(true);
     origin = null;
     if (!defer) { loadSaved(true); return; }
-    saved = []; draft = []; loaded = false; newRules = new WeakSet(); editingRule = null;
+    retrySave = null; saved = []; draft = []; loaded = false; newRules = new WeakSet(); editingRule = null;
     search.value = ''; sort.value = 'saved'; rendered.clear(); list.replaceChildren();
     columns.hidden = true; count.textContent = ''; empty.hidden = true; markChanged();
   }
@@ -4371,10 +4527,12 @@
   function refresh() {
     const latest = service.read();
     if (hasDraft()) {
+      if (retrySave && record(latest) === retrySave.value) return;
       if (!same(latest, saved)) showStatus('Channel filters changed in another window. Your draft has been kept. Cancel before editing the updated list.', true);
       return;
     }
     if (loaded && same(latest, saved)) return;
+    retrySave = pendingFor(latest);
     saved = latest; draft = copy(saved); loaded = true; newRules = new WeakSet(); render(null);
   }
   function add() { if (!loaded) loadSaved(); if (validateDraft()) appendRule(); }
@@ -4418,17 +4576,33 @@
     const confirmed = copy(draft), baseline = copy(saved), request = sessionGeneration, savedOrigin = origin;
     saving = true; updateSaveState();
     let result;
-    try { result = await write(() => {
+    const retry = retrySave && same(confirmed, retrySave.draft) ? retrySave : null;
+    let applied;
+    const validate = () => {
       if (!isActive() || request !== sessionGeneration || !loaded || !same(draft, confirmed) || !same(saved, baseline)) {
         return { ok: false, error: 'Channel edits changed while waiting to save. Review your draft and try again.' };
       }
-      return service.save(confirmed, baseline);
-    }); }
+      return { ok: true };
+    };
+    try {
+      if (retry) result = await write.confirmOnly(retry.revision, retry.value, validate);
+      else result = await write(() => {
+        const check = validate();
+        if (!check.ok) return check;
+        applied = service.save(confirmed, baseline);
+        return applied;
+      });
+    }
     catch { result = { ok: false, error: 'Could not save channel upload filters. Your previous filters are unchanged.' }; }
     finally { saving = false; updateSaveState(); }
     if (request !== sessionGeneration || !loaded) return;
+    if (result?.unconfirmed && applied?.ok) {
+      retrySave = { revision: result.retryRevision, value: record(applied.rules), draft: confirmed };
+      updateSaveState();
+    }
     if (!result?.ok) { showStatus(result?.error || 'Could not save channel upload filters. Your previous filters are unchanged.', true); return; }
     clearTransfer();
+    retrySave = null;
     const change = { origin: savedOrigin, previousRules: baseline, rules: service.getRules() };
     // A UI acknowledgement failure must not undo a successful storage write.
     try { onSaved?.(change); } catch { /* Filtering still applies if its card disappeared. */ }
@@ -4644,13 +4818,18 @@
     } catch { return null; }
   }
 
-  function sheetBindingMatches(row,item) {
-    const bound=typeof row?.componentProps?.data==='function' ? row.componentProps.data() : controller(row)?.data;
+  function sheetBindingMatches(row,item,items) {
+    const current = row.componentProps?.data?.(), legacy = controller(row)?.data;
     const expected=item?.downloadListItemViewModel || item?.listItemViewModel;
-    if(!bound || typeof bound!=='object' || bound===item || bound===expected)return true;
-    const candidate=bound.downloadListItemViewModel || bound.listItemViewModel || bound;
-    const expectedSignature=menuSignature([expected]);
-    return expectedSignature!==null && expectedSignature===menuSignature([candidate]);
+    if (![current,legacy].some(bound => bound && typeof bound === 'object') &&
+        (ambiguousRows.has(row) || suite.queueMenuBindings?.labelConflict?.(row,item,items))) return false;
+    // An opaque getter cannot overrule an explicit conflicting binding.
+    return [current,legacy].every(bound => {
+      if(!bound || typeof bound!=='object' || bound===item || bound===expected)return true;
+      const candidate=bound.downloadListItemViewModel || bound.listItemViewModel || bound;
+      const expectedSignature=menuSignature([expected]);
+      return expectedSignature!==null && expectedSignature===menuSignature([candidate]);
+    });
   }
 
   function nativeMenuSignature(button, card) {
@@ -4879,14 +5058,31 @@
     else row.style.removeProperty('display');
   }
 
-  function appendInOrder(parent, nodes) {
+  const ambiguousRows = new WeakSet();
+  function nativeRows(popup) {
+    return [...popup.querySelectorAll(rowSelector)].filter(row => {
+      const downloadHost = row.closest('yt-download-list-item-view-model');
+      return !downloadHost || row === downloadHost;
+    });
+  }
+
+  function rowAnchors(rows) {
+    return new Map(rows.map(row => [row, rows.includes(row.nextSibling) ? null : row.nextSibling]));
+  }
+
+  function appendInOrder(parent, nodes, anchors) {
     // Native icon/rendering hosts keep their existing connection when their
     // order is already correct. Insert only new or genuinely misplaced rows.
-    let next = null;
+    let slot = anchors.size - 1;
+    const boundaries = [...anchors.values()];
+    let next = boundaries[slot];
     for (let index = nodes.length - 1; index >= 0; index--) {
       const node = nodes[index];
+      // Only native actions consume native slots. Keep separators, footer
+      // controls and other unrecognised siblings connected and in place.
       if (node.parentNode !== parent || node.nextSibling !== next) parent.insertBefore(node, next);
       next = node;
+      if (anchors.has(node)) next = boundaries[--slot] || node;
     }
   }
 
@@ -4908,8 +5104,7 @@
     const current = active;
     if (!current || !current.popup.isConnected) return;
     cancelLookup(current);
-    current.page = page === false ? 'root' : page === true ? 'channelTools' : page;
-    current.tools = current.page === 'channelTools';
+    current.page = page;
     for (const entry of current.entries) {
       if (entry.enabled && entry.parent === current.page) restoreRow(entry.row,entry.display);
       else hideRow(entry);
@@ -4963,9 +5158,20 @@
     for (const entry of current.entries) {
       if (!entry.custom) restoreRow(entry.row, entry.display);
     }
-    // Only restore a still-owned, fully stamped list. Do not resurrect detached native rows.
-    if (current.original.every(row => row.parentElement === current.parent)) {
-      appendInOrder(current.parent, current.original);
+    // Rebuild slot boundaries from live separators and footers. Never move
+    // replacement rows or resurrect a row removed during native restamping.
+    const rows = nativeRows(current.popup);
+    let redraw = false;
+    if (current.popup.matches('yt-sheet-view-model')) {
+      try { redraw = current.original.some((row,i) => !sheetBindingMatches(row,current.items[i],current.items)); }
+      catch { redraw = true; }
+    }
+    if (!redraw && current.arranged?.length === rows.length && rows.every((row,i) =>
+        row === current.arranged[i] && row.parentElement === current.parent)) {
+      appendInOrder(current.parent, current.original, rowAnchors(rows));
+    } else if (current.arranged?.some((row,i) => row !== current.original[i])) {
+      for (const row of current.original) ambiguousRows.add(row);
+      suite.queueMenuBindings?.invalidate?.(current.popup, current.original);
     }
     if (current.popup.getAttribute('data-ytms-video-menu') === '1') current.popup.removeAttribute('data-ytms-video-menu');
   }
@@ -5082,14 +5288,11 @@
     if (queueIds.some(id => id !== selection.videoId)) return diagnostic('queue-target-mismatch');
     // Native Download is an outer action host containing its own list-item row.
     // Keep that original host and handler intact; do not count or move its child.
-    const rows = [...popup.querySelectorAll(rowSelector)].filter(row => {
-      const downloadHost = row.closest('yt-download-list-item-view-model');
-      return !downloadHost || row === downloadHost;
-    });
+    const rows = nativeRows(popup);
     if (rows.length !== items.length) return retry('row-count');
     if (rows.some(row => row.parentElement !== rows[0].parentElement)) return diagnostic('row-parent');
     const parent = rows[0].parentElement;
-    if (sheet && rows.some((row, index) => !sheetBindingMatches(row,items[index]) || (items[index]?.downloadListItemViewModel
+    if (sheet && rows.some((row, index) => !sheetBindingMatches(row,items[index],items) || (items[index]?.downloadListItemViewModel
       ? !row.matches('yt-download-list-item-view-model')
       : !items[index]?.listItemViewModel || !row.matches('yt-list-item-view-model')))) return retry('row-binding');
     if (rows.some(row => !popup.contains(row)) || rows.some((row, index) => {
@@ -5155,6 +5358,29 @@
         [...groups.values()].some(group => group.parent === id && groupEnabled(group.id,new Set(seen)));
     };
     for (const group of groups.values()) group.enabled = groupEnabled(group.id);
+    // Preserve the visible user name while distinguishing submenu controls
+    // from native actions, Back and other submenus on the same page.
+    const names = new Map();
+    const normaliseName = value => value.trim().replace(/\s+/g,' ').toLowerCase();
+    for (const group of groups.values()) {
+      if (!group.enabled) continue;
+      if (!names.has(group.parent)) {
+        const used = new Set(group.parent === 'root' ? [] : ['back']);
+        for (const entry of entries.filter(item => item.enabled && item.parent === group.parent)) {
+          for (const label of [entry.row.textContent, entry.row.getAttribute('aria-label'),
+            entry.row.querySelector('[aria-label]')?.getAttribute('aria-label'), suite.menuLayout?.labels?.[entry.id]]) {
+            if (label) used.add(normaliseName(label));
+          }
+        }
+        names.set(group.parent,used);
+      }
+      const used = names.get(group.parent);
+      let label = group.name, number = 1;
+      if (used.has(normaliseName(label))) label = group.name + ' submenu';
+      while (used.has(normaliseName(label))) label = group.name + ' submenu ' + (++number);
+      used.add(normaliseName(label));
+      if (label !== group.name) group.row.setAttribute('aria-label',label);
+    }
     const back = customAction('back','Back','M15 5l-7 7 7 7 1.4-1.4-5.6-5.6 5.6-5.6L15 5z');
     ownedRows.add(back);
     // Unknown rows keep their original native slots. Only recognised native
@@ -5166,9 +5392,10 @@
       const before = arranged.findIndex(entry => entry.id && rank(entry.id)>rank(item.id));
       arranged.splice(before<0 ? arranged.length : before,0,item);
     }
+    const anchors = rowAnchors(rows);
     active = { popup,parent,original:rows,entries,age,groups,back,channel,identity,ownedRows,
       creatorRows:[],lookupStatus:null,lookupController:null,card:selection.card,videoId:selection.videoId,
-      model:data,items,trigger:selection.button,page:'root',stack:[],tools:false,
+      model:data,items,trigger:selection.button,page:'root',stack:[],
       keyboard:selection.keyboard,interacted:false,redirectingFocus:false,ownsTabIndex:!popup.hasAttribute('tabindex') };
     popup.addEventListener('pointerdown', pointer, true);
     popup.addEventListener('pointermove', pointer, {capture:true, passive:true});
@@ -5176,9 +5403,10 @@
     // Opaque sheet rows lose their original slot once submenus rearrange them.
     // Share this verified native stamp before the first physical layout move.
     suite.queueMenuBindings?.capture(popup, { data, items, rows, sheet });
-    appendInOrder(parent,[back,...arranged.map(entry => entry.row)]);
+    active.arranged = arranged.filter(entry => anchors.has(entry.row)).map(entry => entry.row);
+    appendInOrder(parent,[back,...arranged.map(entry => entry.row)],anchors);
     popup.setAttribute('data-ytms-video-menu', '1');
-    setPage(false, false);
+    setPage('root', false);
     const focusedElement = document.activeElement;
     if (focusedElement === selection.button || focusedElement === document.body || popup.contains(focusedElement)) {
       focusTarget(active, selection.keyboard ? navigableRows(active)[0]?.target || popup : popup);
@@ -5729,7 +5957,7 @@
     for (const [target, type, handler] of listeners) target.removeEventListener(type, handler, true);
   };
 },
-    settingsAssets: {"css":"\n#ytms-settings-dialog, #ytms-settings-button, #ytms-age-dialog {\n      color-scheme: dark;\n      --page: #0f0f0f; --surface: #212121; --hover: #383838; --text: #f1f1f1;\n      --muted: #aaa; --line: #3f3f3f; --accent: #ff0033; --accent-text: #fff; --button-accent: #c00; --link: #ff6b6b;\n      --error: #ff9a9a; --field: #181818;\n    }\n:root:not([dark]) #ytms-settings-dialog, :root:not([dark]) #ytms-settings-button, :root:not([dark]) #ytms-age-dialog {\n      color-scheme: light;\n      --page: #fff; --surface: #fff; --hover: #eee; --text: #0f0f0f;\n      --muted: #606060; --line: #d5d5d5; --accent: #c00; --accent-text: #fff; --link: #c00;\n      --error: #b3261e; --field: #fafafa;\n    }\n#ytms-settings-dialog * { box-sizing: border-box; }\n#ytms-settings-dialog .miniplayer-size-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }\n#ytms-settings-dialog .miniplayer-size-controls input[type=\"range\"] { width: 120px; min-width: 0; }\n#ytms-settings-dialog .miniplayer-size-controls input[type=\"number\"] { width: 80px; padding: 6px; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 6px; }\n#ytms-settings-dialog .extra-settings { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line); }\n#ytms-settings-dialog .extra-settings h3 { margin: 0; font-size: 16px; }\n#ytms-settings-dialog .extra-settings > .section-note { margin-top: 8px; }\n#ytms-settings-dialog .extra-settings label { display: block; margin: 16px 0 8px; font-size: 13px; }\n#ytms-settings-dialog .extra-settings input[type=\"url\"], #ytms-settings-dialog .extra-settings input[type=\"file\"] { display: block; width: 100%; max-width: 100%; color: var(--text); background: var(--field); padding: 8px; border: 1px solid var(--line); border-radius: 6px; }\n#ytms-settings-dialog .extra-settings-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }\n#ytms-settings-dialog .extra-settings-controls label { margin: 0; }\n#ytms-settings-dialog .extra-settings-controls input[type=\"range\"] { width: 140px; max-width: 100%; }\n#ytms-settings-dialog #ytms-marker-preview { object-fit: contain; }\n#ytms-settings-dialog .extra-settings .extension-link { display: inline-block; text-decoration: none; }\n#ytms-settings-dialog [hidden] { display: none !important; }\n#ytms-settings-dialog button,\n#ytms-settings-dialog input,\n#ytms-settings-dialog select { font: inherit; }\n#ytms-settings-dialog button { border: 0; color: inherit; background: transparent; cursor: pointer; }\n#ytms-settings-dialog button:disabled { opacity: .5; cursor: default; }\n#ytms-settings-dialog button:focus-visible,\n#ytms-settings-dialog input:focus-visible,\n#ytms-settings-dialog select:focus-visible,\n#ytms-settings-dialog summary:focus-visible {\n      outline: 2px solid var(--accent); outline-offset: 3px;\n    }\n#ytms-settings-dialog .icon-button { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; flex: 0 0 auto; }\n#ytms-settings-dialog .icon-button:hover { background: var(--hover); }\n#ytms-settings-dialog .icon-button svg,\n#ytms-settings-dialog .icon-button img { width: 24px; height: 24px; }\n#ytms-settings-dialog .icon-button img { display: block; pointer-events: none; }\n#ytms-settings-dialog .text-button { padding: 8px 14px; border-radius: 20px; font-weight: 600; white-space: nowrap; }\n#ytms-settings-dialog .text-button:hover { background: var(--hover); }\n#ytms-settings-dialog .primary { background: var(--button-accent); color: var(--accent-text); }\n#ytms-settings-dialog .primary:hover:not(:disabled) { filter: brightness(.92); background: var(--button-accent); }\n#ytms-settings-dialog .outlined-button, #ytms-settings-dialog .danger-button { border: 1px solid var(--line); background: var(--field); }\n#ytms-settings-dialog .danger-button { border-color: var(--error); color: var(--error); }\n#ytms-settings-dialog .primary:disabled { background: var(--line); color: var(--muted); opacity: 1; }\n#ytms-settings-dialog {\n      box-sizing: border-box; width: min(960px, calc(100vw - 24px)); height: min(840px, calc(100dvh - 24px)); max-height: calc(100dvh - 24px);\n      padding: 0; border: 1px solid var(--line); border-radius: 12px;\n      color: var(--text); background: var(--surface); box-shadow: 0 12px 48px #0008;\n    }\n#ytms-settings-dialog::backdrop { background: #0008; }\n#ytms-settings-dialog .panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }\n#ytms-settings-dialog .panel-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px 4px 24px; flex-shrink: 0; }\n#ytms-settings-dialog .panel-header h2 { font-size: 20px; font-weight: 600; margin: 0; }\n#ytms-settings-dialog .panel-header .close { font-size: 28px; font-weight: 400; line-height: 1; }\n#ytms-settings-dialog #ytms-preference-status { color: var(--muted); font-size: 12px; margin: 0 24px 4px; }\n#ytms-settings-dialog .preference-badge { display: block; width: fit-content; margin-top: 4px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); font-size: 12px; font-weight: normal; }\n#ytms-settings-dialog .custom-javascript { line-height: 1.6; }\n#ytms-settings-dialog .custom-js-warning { border: 1px solid var(--muted); border-radius: 8px; padding: 16px; margin: 0 0 20px; overflow-wrap: anywhere; }\n#ytms-settings-dialog .custom-js-warning p { margin: 12px 0 0; }\n#ytms-settings-dialog .custom-javascript .section-note { line-height: 1.6; }\n#ytms-settings-dialog .custom-javascript .custom-js-load-note { margin: 0 0 8px; }\n#ytms-settings-dialog .custom-js-load-note p { margin: 0; }\n#ytms-settings-dialog .custom-js-load-note p + p { margin-top: 12px; }\n#ytms-settings-dialog .custom-javascript .row { margin-bottom: 20px; gap: 16px; }\n#ytms-settings-dialog #ytms-custom-js-help { margin: 8px 0 12px; }\n#ytms-settings-dialog #ytms-custom-js-code { box-sizing: border-box; display: block; width: 100%; min-height: 220px; resize: vertical; margin-top: 8px; padding: 12px; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 8px; font: 13px/1.5 Consolas, monospace; tab-size: 2; }\n#ytms-settings-dialog .custom-js-acknowledgement { display: flex; align-items: start; gap: 10px; margin: 20px 0; }\n#ytms-settings-dialog .custom-js-acknowledgement input { flex-shrink: 0; margin-top: 5px; }\n#ytms-settings-dialog .custom-js-acknowledgement[hidden] { display: none; }\n#ytms-settings-dialog .custom-js-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-top: 20px; }\n#ytms-settings-dialog .settings-search { display: flex; align-items: center; gap: 8px; padding: 6px 24px 8px; flex-shrink: 0; }\n#ytms-settings-dialog #ytms-settings-search { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); }\n#ytms-settings-dialog .settings-search-clear { padding: 7px 10px; border-radius: 16px; color: var(--text); white-space: nowrap; }\n#ytms-settings-dialog .settings-search-clear:hover { background: var(--hover); }\n#ytms-settings-dialog #ytms-settings-search-status, #ytms-settings-dialog .settings-search-empty { color: var(--muted); font-size: 12px; margin: 12px 0; }\n#ytms-settings-dialog .settings-search-result { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; width: 100%; padding: 12px 8px; border-bottom: 1px solid var(--line); text-align: left; }\n#ytms-settings-dialog .settings-search-result:hover { background: var(--hover); }\n#ytms-settings-dialog .settings-search-title { font-weight: 600; overflow-wrap: anywhere; }\n#ytms-settings-dialog .settings-search-section, #ytms-settings-dialog .settings-search-description { color: var(--muted); font-size: 12px; }\n#ytms-settings-dialog .settings-search-description { grid-column: 1 / -1; }\n#ytms-settings-dialog .settings-search-match { color: #1f1f1f; background: #ffdf80; border-radius: 2px; padding: 0; font: inherit; }\n#ytms-settings-dialog .settings-search-destination {\n      outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; background: var(--hover);\n      scroll-margin-block: 12px;\n    }\n#ytms-settings-dialog .row.settings-search-destination { padding-inline: 8px; margin-inline: -8px; border-bottom-color: transparent; }\n#ytms-settings-dialog .content > [role=\"tabpanel\"] > .row.settings-search-destination:first-child { padding-top: 8px; margin-top: -8px; }\n#ytms-settings-dialog nav { display: flex; gap: 4px; overflow-x: auto; padding: 0 20px; border-bottom: 1px solid var(--line); flex-shrink: 0; }\n#ytms-settings-dialog nav button { padding: 10px 3px; white-space: nowrap; color: var(--muted); border-bottom: 2px solid transparent; }\n#ytms-settings-dialog nav button[aria-selected=\"true\"] { color: var(--text); border-color: var(--accent); }\n#ytms-settings-dialog .content { padding: 4px 24px 18px; overflow: auto; scrollbar-gutter: stable; min-height: 0; flex: 1; }\n#ytms-settings-dialog .content > [role=\"tabpanel\"] { padding-top: 16px; }\n#ytms-settings-dialog .content > [role=\"tabpanel\"] > .row:first-child { padding-top: 0; }\n#ytms-settings-dialog .row { display: flex; gap: 24px; justify-content: space-between; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }\n#ytms-settings-dialog .row > label { flex: 1; }\n#ytms-settings-dialog .row > .row-label { flex: 1; min-width: 0; }\n#ytms-settings-dialog .description { display: block; color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: 4px; }\n#ytms-settings-dialog .switch {\n      appearance: none; width: 36px; height: 20px; border-radius: 12px; position: relative;\n      margin: 0 2px; background: #717171; cursor: pointer; flex: 0 0 auto;\n    }\n#ytms-settings-dialog .switch::after { content: \"\"; position: absolute; width: 16px; height: 16px; border-radius: 50%; top: 2px; left: 2px; background: white; }\n#ytms-settings-dialog .switch:checked { background: var(--accent); }\n#ytms-settings-dialog .switch:checked::after { left: 18px; }\n#ytms-settings-dialog select,\n#ytms-settings-dialog .hex { background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; max-width: 190px; }\n#ytms-settings-dialog .hex { width: 108px; font-family: ui-monospace, monospace; text-transform: uppercase; }\n#ytms-settings-dialog .hex[aria-invalid=\"true\"] { border-color: var(--error); }\n#ytms-settings-dialog .colour-rows { padding-top: 8px; }\n#ytms-settings-dialog .colour-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }\n#ytms-settings-dialog .colour-row label { flex: 1; min-width: 145px; }\n#ytms-settings-dialog .swatch { width: 36px; height: 32px; border: 1px solid var(--line); border-radius: 6px; background: var(--swatch); }\n#ytms-settings-dialog .swatch:hover { outline: 2px solid var(--accent); outline-offset: 2px; }\n#ytms-settings-dialog .field-error { color: var(--error); font-size: 12px; width: 100%; margin: 0; }\n#ytms-settings-dialog .picker { background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin: 12px 0; }\n#ytms-settings-dialog .picker-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }\n#ytms-settings-dialog .picker h3 { margin: 0; font-size: 14px; font-weight: 500; }\n#ytms-settings-dialog .channel { display: grid; grid-template-columns: 42px 1fr 36px; gap: 12px; align-items: center; margin: 10px 0; }\n#ytms-settings-dialog .channel output { text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }\n#ytms-settings-dialog input[type=\"range\"] { appearance: none; width: 100%; height: 6px; border-radius: 4px; margin: 8px 0; cursor: pointer; }\n#ytms-settings-dialog input[type=\"range\"]::-moz-range-thumb { width: 14px; height: 14px; background: #fff; border: 1px solid #666; border-radius: 50%; }\n#ytms-settings-dialog input[type=\"range\"]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; background: #fff; border: 1px solid #666; border-radius: 50%; }\n#ytms-settings-dialog .preview { background: var(--page); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-top: 16px; }\n#ytms-settings-dialog .preview p { margin: 4px 0 12px; }\n#ytms-settings-dialog .preview p:last-child { margin-bottom: 0; }\n#ytms-settings-dialog .preview .name { font-weight: 700; }\n#ytms-settings-dialog .preview time { color: var(--muted); margin-left: 10px; font-size: 12px; }\n#ytms-settings-dialog .preview .pin { color: var(--owner-colour, var(--muted)); font-size: 12px; margin-bottom: 6px; }\n#ytms-settings-dialog .preview .owner { color: var(--owner-colour, var(--text)); }\n#ytms-settings-dialog .preview .viewer { color: var(--viewer-colour, var(--text)); }\n#ytms-settings-dialog .preview[data-mode=\"off\"] .name { font-weight: 500; }\n#ytms-settings-dialog .warning { color: var(--error); font-size: 12px; margin: 10px 0 0; }\n#ytms-settings-dialog .section-note { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 16px 0 0; }\n#ytms-settings-dialog .content .section-note:empty { margin: 0; }\n#ytms-settings-dialog .support-tools > section { padding: 20px 0; border-bottom: 1px solid var(--line); }\n#ytms-settings-dialog .support-tools > section:first-child { padding-top: 0; }\n#ytms-settings-dialog .support-tools h3 { margin: 0; font-size: 16px; }\n#ytms-settings-dialog .support-tools h4 { margin: 0 0 8px; font-size: 14px; }\n#ytms-settings-dialog .support-tools .section-note { margin-top: 8px; }\n#ytms-settings-dialog .support-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }\n#ytms-settings-dialog .support-file-field { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }\n#ytms-settings-dialog .support-file-field input { min-width: 0; max-width: 100%; }\n#ytms-settings-dialog .support-file-field input::file-selector-button { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 20px; padding: 8px 14px; cursor: pointer; margin-right: 8px; }\n#ytms-settings-dialog .support-preview { padding: 14px; margin-top: 16px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }\n#ytms-settings-dialog .support-preview p { margin: 8px 0; font-size: 12px; }\n#ytms-settings-dialog .support-preview summary { cursor: pointer; }\n#ytms-settings-dialog .support-preview ul { padding-left: 20px; font-size: 12px; }\n#ytms-settings-dialog .support-confirm { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; }\n#ytms-settings-dialog .support-confirm input { accent-color: var(--accent); flex: 0 0 auto; margin-top: 4px; }\n#ytms-settings-dialog #ytms-support-report { display: block; width: 100%; min-height: 120px; margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--field); font: 12px/1.5 ui-monospace, monospace; resize: vertical; }\n#ytms-settings-dialog textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }\n#ytms-settings-dialog .support-tools .support-error { color: var(--error); }\n#ytms-settings-dialog .reload-confirmation { border-top: 1px solid var(--line); padding: 12px 16px; flex-shrink: 0; }\n#ytms-settings-dialog .reload-confirmation p { margin: 0 0 8px; color: var(--text); font-size: 13px; }\n#ytms-settings-dialog .reload-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }\n#ytms-settings-dialog footer { border-top: 1px solid var(--line); padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex-shrink: 0; }\n#ytms-settings-dialog footer .spacer { flex: 1; }\n#ytms-settings-dialog .footer-actions { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin-left: auto; }\n#ytms-settings-dialog .footer-actions > button { flex: 0 0 auto; }\n#ytms-settings-dialog #ytms-settings-status { flex: 0 1 176px; max-width: 176px; min-width: 0; color: var(--muted); font-size: 12px; margin: 0; overflow-wrap: anywhere; }\n@media (max-width: 480px) {\n#ytms-settings-dialog .row { gap: 10px; }\n#ytms-settings-dialog nav,\n#ytms-settings-dialog .content { padding-left: 16px; padding-right: 16px; }\n#ytms-settings-dialog footer .spacer { display: none; }\n#ytms-settings-dialog footer .text-button { padding: 8px 10px; }\n#ytms-settings-dialog select { max-width: 145px; }\n    }\n#ytms-settings-dialog { font: 14px/1.5 Roboto, Arial, sans-serif; margin: auto; }\n#ytms-settings-dialog button { line-height: 1.5; }\n#ytms-settings-button { display: inline-grid; place-items: center; flex: 0 0 40px; width: 40px; height: 40px; padding: 0; margin: 0 8px 0 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }\n#ytms-settings-button:hover { background: var(--hover); }\n#ytms-settings-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }\n#ytms-settings-button img { display: block; width: 32px; height: 32px; pointer-events: none; }\n:root:not([dark]) #ytms-settings-button[data-icon=\"monochrome\"] img { filter: brightness(0); }\n#ytms-settings-dialog .credits { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 0 0 20px; text-align: center; }\n#ytms-settings-dialog .credits img { width: 96px; height: 96px; }\n#ytms-settings-dialog .credits h3 { margin: 0; font-size: 20px; font-weight: 600; }\n#ytms-settings-dialog .credits p { margin: 0; color: var(--muted); }\n#ytms-settings-dialog .credits a { color: var(--link); text-decoration: none; border-radius: 4px; padding: 6px 8px; }\n#ytms-settings-dialog .credits a:hover { text-decoration: underline; }\n#ytms-settings-dialog .credits a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }\n#ytms-section-extensions > h3 { font-size: 16px; font-weight: 600; margin: 0; }\n#ytms-section-extensions > .section-note { margin-top: 8px; }\n#ytms-settings-dialog .extension-card { display: flex; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); }\n#ytms-settings-dialog .extension-card > img { display: block; width: 40px; height: 40px; object-fit: contain; flex: 0 0 40px; }\n#ytms-settings-dialog .extension-details { min-width: 0; flex: 1; }\n#ytms-settings-dialog .extension-details h4 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }\n#ytms-settings-dialog .extension-details p { margin: 0 0 6px; overflow-wrap: anywhere; }\n#ytms-settings-dialog .extension-details .extension-note { font-size: 12px; color: var(--muted); }\n#ytms-settings-dialog .extension-link { display: inline-block; color: var(--link); text-decoration: none; border-radius: 4px; }\n#ytms-settings-dialog .extension-link:hover { text-decoration: underline; }\n#ytms-settings-dialog .extension-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }\n#ytms-player-settings-button.ytp-button { display: inline-flex !important; align-items: center !important; justify-content: center !important; padding: 0 !important; margin: 0 !important; line-height: 0 !important; }\n#ytms-player-settings-button img { box-sizing: border-box !important; display: block !important; width: 36px !important; height: 36px !important; min-width: 36px !important; min-height: 36px !important; max-width: 36px !important; max-height: 36px !important; padding: 4px !important; pointer-events: none !important; }\n#ytms-player-settings-button:focus-visible { outline: 2px solid white; outline-offset: -2px; }\n#ytms-player-settings-tooltip { position: absolute !important; z-index: 1000 !important; display: flex !important; align-items: center !important; box-sizing: border-box !important; max-width: calc(100% - 16px) !important; padding: 5px 9px !important; border-radius: 2px !important; background: rgba(28, 28, 28, 0.9) !important; color: inherit !important; font-family: inherit !important; font-size: 118% !important; font-weight: 500 !important; line-height: 15px !important; text-shadow: none !important; pointer-events: none !important; }\n.ytp-big-mode #ytms-player-settings-tooltip { line-height: 22px !important; }\n/* Follow the current native player surface and its theme overrides. */\n.ytp-delhi-modern #ytms-player-settings-tooltip { border-radius: 8px !important; background: var(--yt-sys-color-baseline--overlay-background-medium-light, rgba(0, 0, 0, 0.3)) !important; -webkit-backdrop-filter: var(--yt-frosted-glass-backdrop-filter-override, blur(16px)) !important; backdrop-filter: var(--yt-frosted-glass-backdrop-filter-override, blur(16px)) !important; text-shadow: 0 0 2px #000 !important; }\n\n#ytms-settings-dialog .menu-order { margin-top: 20px; }\n#ytms-settings-dialog .feature-group { margin: 20px 0; border: 1px solid var(--line); border-radius: 8px; padding: 0 12px; }\n#ytms-settings-dialog .content > [role=\"tabpanel\"] > .feature-group:first-child { margin-top: 0; }\n#ytms-settings-dialog .feature-group[open] { padding-bottom: 12px; }\n#ytms-settings-dialog .feature-group > .section-note { margin-top: 0; }\n#ytms-settings-dialog .feature-group > .row:last-child { border-bottom: 0; }\n#ytms-settings-dialog .feature-group > summary { cursor: pointer; font-weight: 600; padding: 12px 0; }\n#ytms-settings-dialog .feature-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }\n#ytms-settings-dialog .feature-group .row:has(input:disabled, select:disabled) label { opacity: .65; }\n#ytms-settings-dialog #ytms-video-menu-settings { margin: 20px 0 0; border: 1px solid var(--line); border-radius: 8px; padding: 0 12px; }\n#ytms-settings-dialog #ytms-video-menu-settings > summary { cursor: pointer; font-size: 16px; font-weight: 600; padding: 12px 0; }\n#ytms-settings-dialog #ytms-video-menu-settings > .menu-order { margin-bottom: 16px; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-columns,\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, .65fr) 84px; column-gap: 14px; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-columns { padding: 12px 0 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; font-weight: 600; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-columns > span { min-width: 0; overflow-wrap: anywhere; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-columns > span:last-child { text-align: center; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card { padding: 12px 0; row-gap: 8px; align-items: start; border-bottom: 1px solid var(--line); }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card:nth-child(even) { background: var(--field); background: color-mix(in srgb, var(--hover) 32%, var(--surface)); }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card > * { min-width: 0; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card h3 { font-size: 14px; font-weight: 600; margin: 0 0 4px; overflow-wrap: anywhere; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-id { font-family: ui-monospace, monospace; color: var(--muted); }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-field-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-actions { display: flex; flex-direction: column; gap: 4px; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-actions .text-button,\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-actions .ytms-age-button { width: 100%; min-height: 32px; padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; }\n@media (max-width: 520px) {\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-columns { display: none; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card { grid-template-columns: minmax(0, 1fr) 84px; column-gap: 12px; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-identity { grid-column: 1; grid-row: 1; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-age { grid-column: 1; grid-row: 2; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-status { grid-column: 1; grid-row: 3; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-actions { grid-column: 2; grid-row: 1 / 4; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-field-label { display: block; position: static; width: auto; height: auto; margin: 0 0 2px; overflow: visible; clip-path: none; white-space: normal; color: var(--muted); }\n}\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-help { display: inline-block; margin: 8px 0; font-size: 12px; color: var(--link); text-decoration: none; overflow-wrap: anywhere; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-help:hover { text-decoration: underline; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-help:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }\n#ytms-settings-dialog .menu-order h3 { font-size: 16px; margin: 0; }\n#ytms-settings-dialog .menu-order .section-note { margin: 6px 0 12px; }\n#ytms-settings-dialog #ytms-menu-order { padding: 0; margin: 0; list-style: none; }\n#ytms-settings-dialog #ytms-menu-order li { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }\n#ytms-settings-dialog #ytms-menu-order li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n#ytms-settings-dialog .menu-order-move { width: 32px; height: 32px; padding: 0; border-radius: 50%; font-size: 18px; flex: 0 0 auto; }\n#ytms-settings-dialog .menu-order-move:hover:not(:disabled) { background: var(--hover); }\n#ytms-settings-dialog .menu-editor-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0; }\n#ytms-settings-dialog .menu-editor-toolbar > select { flex: 1; min-width: 150px; max-width: 100%; }\n#ytms-settings-dialog .menu-editor-group { display: grid; grid-template-columns: auto minmax(100px, 1fr) auto; gap: 8px; align-items: center; margin-bottom: 12px; }\n#ytms-settings-dialog .menu-editor-group[hidden] { display: none; }\n#ytms-settings-dialog .menu-editor-group > .section-note { grid-column: 1 / -1; margin: 0; }\n#ytms-settings-dialog .menu-editor-group > input { width: 100%; min-width: 0; }\n#ytms-settings-dialog #ytms-menu-order .menu-editor-item-label { flex: 1 1 160px; }\n#ytms-settings-dialog .menu-editor-item-label > label { display: flex; align-items: center; gap: 8px; }\n#ytms-settings-dialog .menu-editor-item-label input[type=\"checkbox\"] { width: 18px; height: 18px; flex-shrink: 0; }\n#ytms-settings-dialog .menu-editor-item-label > button { max-width: 100%; text-align: start; overflow-wrap: anywhere; }\n#ytms-settings-dialog #ytms-menu-order li > select { max-width: 190px; min-width: 100px; }\n#ytms-settings-dialog .menu-editor-preview { margin-top: 16px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }\n#ytms-settings-dialog .menu-editor-preview li { overflow-wrap: anywhere; margin-block: 4px; }\n#ytms-settings-dialog .menu-layout-editor .error { color: var(--error, #f88); }\n@media (max-width: 600px) {\n  #ytms-settings-dialog #ytms-menu-order li { flex-wrap: wrap; }\n  #ytms-settings-dialog #ytms-menu-order li > select { flex: 1; max-width: none; }\n  #ytms-settings-dialog .menu-editor-group { grid-template-columns: minmax(0, 1fr) auto; }\n  #ytms-settings-dialog .menu-editor-group > label { grid-column: 1 / -1; }\n}\n#ytms-age-dialog { box-sizing: border-box; width: min(640px, calc(100vw - 24px)); height: min(720px, calc(100dvh - 24px)); max-height: calc(100dvh - 24px); margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 12px 48px #0008; font: 14px/1.5 Roboto, Arial, sans-serif; }\n#ytms-age-dialog::backdrop { background: #0008; }\n#ytms-age-dialog * { box-sizing: border-box; }\n#ytms-age-dialog [hidden] { display: none !important; }\n#ytms-age-dialog .ytms-age-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }\n#ytms-age-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px 4px 24px; flex-shrink: 0; }\n#ytms-age-dialog h2 { font-size: 20px; font-weight: 600; margin: 0; }\n#ytms-age-dialog button, #ytms-age-dialog input, #ytms-age-dialog select { font: inherit; }\n#ytms-age-dialog button { border: 0; background: transparent; color: inherit; cursor: pointer; }\n#ytms-age-dialog button:disabled { opacity: .5; cursor: default; }\n#ytms-age-dialog button:focus-visible, #ytms-age-dialog input:focus-visible, #ytms-age-dialog select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }\n#ytms-age-dialog .ytms-age-close { flex: 0 0 40px; width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 28px; line-height: 1; }\n#ytms-age-dialog .ytms-age-close:hover, #ytms-age-dialog .ytms-age-button:hover { background: var(--hover); }\n#ytms-age-dialog .ytms-age-content { min-height: 0; overflow: auto; flex: 1; padding: 0 24px 20px; scrollbar-gutter: stable; }\n#ytms-age-dialog .ytms-age-note { color: var(--muted); font-size: 12px; margin: 10px 0 14px; }\n#ytms-age-dialog .ytms-age-channel-id { color: var(--muted); font-family: ui-monospace, monospace; }\n#ytms-age-dialog .ytms-age-fields { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }\n#ytms-age-dialog #ytms-age-add { margin: 0; }\n#ytms-age-dialog .ytms-age-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n#ytms-age-dialog .ytms-age-field > span { color: var(--muted); font-size: 12px; }\n#ytms-age-dialog .ytms-age-field input, #ytms-age-dialog .ytms-age-field select { min-width: 0; width: 100%; background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }\n#ytms-age-dialog .ytms-age-wide input { font-family: ui-monospace, monospace; font-size: 12px; }\n#ytms-age-dialog .ytms-age-limit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }\n#ytms-age-dialog .ytms-age-edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }\n#ytms-age-dialog .ytms-age-edit-actions label { display: flex; gap: 6px; align-items: center; }\n#ytms-age-dialog .ytms-age-blocked { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; }\n#ytms-age-dialog input[type=\"checkbox\"] { accent-color: var(--accent); }\n:is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-button { padding: 8px 14px; border-radius: 20px; font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }\n:is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-outlined, :is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-danger { border: 1px solid var(--line); border-radius: 6px; background: var(--field); }\n:is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-danger { border-color: var(--error); color: var(--error); }\n:is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-primary, :is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-primary:hover { background: var(--button-accent); color: var(--accent-text); }\n#ytms-age-dialog .ytms-age-primary:hover { filter: brightness(.92); }\n#ytms-age-dialog footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding: 12px 16px; flex-shrink: 0; }\n#ytms-age-dialog .ytms-age-status { width: 100%; margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }\n#ytms-age-dialog .ytms-age-status.ytms-age-error { color: var(--error); }\n:is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-spacer { flex: 1; }\n@media (max-width: 480px) {\n  #ytms-age-dialog header { padding-left: 16px; }\n  #ytms-age-dialog .ytms-age-content { padding-left: 16px; padding-right: 16px; }\n  #ytms-age-dialog h2 { font-size: 18px; }\n}\n\n\n#ytms-age-dialog.ytms-age-embedded { width: 100%; height: auto; max-height: none; margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font: inherit; }\n#ytms-age-dialog.ytms-age-embedded .ytms-age-panel { display: block; height: auto; }\n#ytms-age-dialog.ytms-age-embedded .ytms-age-content { overflow: visible; padding: 0; scrollbar-gutter: auto; }\n#ytms-age-dialog.ytms-age-embedded .ytms-age-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0 0; border-top: 1px solid var(--line); }\n#ytms-age-dialog .ytms-age-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin: 12px 0 8px; }\n#ytms-age-dialog .ytms-age-toolbar-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 180px; }\n#ytms-age-dialog .ytms-age-toolbar-field > span { color: var(--muted); font-size: 12px; }\n#ytms-age-dialog .ytms-age-toolbar-field input,\n#ytms-age-dialog .ytms-age-toolbar-field select { box-sizing: border-box; min-width: 0; max-width: none; width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: var(--text); font: inherit; }\n#ytms-age-dialog .ytms-age-sort-field { flex: 0 1 210px; }\n#ytms-age-dialog .ytms-age-results { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }\n#ytms-age-dialog .ytms-age-results .ytms-age-note { margin: 0; }\n#ytms-age-dialog .ytms-age-edit-actions .ytms-age-button { border-radius: 6px; }\n#ytms-age-dialog .ytms-channel-transfer { margin: 10px 0 14px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; }\n#ytms-age-dialog .ytms-channel-transfer > summary { padding: 10px 0; cursor: pointer; font-size: 13px; font-weight: 600; }\n#ytms-age-dialog .ytms-channel-transfer .ytms-age-toolbar-field { margin: 12px 0; }\n#ytms-age-dialog .ytms-channel-transfer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }\n#ytms-age-dialog .ytms-channel-transfer-actions .ytms-age-button { white-space: normal; overflow-wrap: anywhere; }\n#ytms-age-dialog .ytms-channel-import-preview { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }\n#ytms-age-dialog .ytms-channel-import-preview h3 { margin: 0; font-size: 14px; }\n#ytms-age-dialog .ytms-channel-import-preview p { margin: 8px 0; font-size: 12px; overflow-wrap: anywhere; }\n#ytms-age-dialog .ytms-channel-import-confirm { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; overflow-wrap: anywhere; }\n#ytms-age-dialog .ytms-channel-import-preview .ytms-age-primary:disabled { background: var(--line); color: var(--muted); opacity: 1; }\n#ytms-age-dialog .ytms-transfer-error { color: var(--error); }\n#ytms-settings-dialog footer.ytms-channels-active > :not(#ytms-channel-footer) { display: none !important; }\n#ytms-settings-dialog #ytms-channel-footer { flex: 1; min-width: 0; width: 100%; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; border: 0; padding: 0; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-button { min-height: 38px; padding: 8px 14px; border: 0; border-radius: 20px; background: transparent; color: inherit; font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-button:hover:not(:disabled) { background: var(--hover); }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-primary { background: var(--button-accent); color: var(--accent-text); }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-primary:hover:not(:disabled) { background: var(--button-accent); filter: brightness(.92); }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-status { flex: 0 0 100%; min-width: 0; max-width: 100%; margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-status.ytms-age-error { color: var(--error); }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-button:disabled { opacity: .5; cursor: default; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-primary:disabled { background: var(--line); color: var(--muted); opacity: 1; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }\n@media (max-width: 520px) {\n  #ytms-age-dialog .ytms-age-toolbar-field, #ytms-age-dialog .ytms-age-sort-field { flex-basis: 100%; }\n  #ytms-age-dialog .ytms-age-toolbar > #ytms-age-add { align-self: flex-start; }\n}\n","logo":"data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHJvbGU9ImltZyIgYXJpYS1sYWJlbGxlZGJ5PSJsb2dvLXRpdGxlIGxvZ28tZGVzY3JpcHRpb24iPgogIDx0aXRsZSBpZD0ibG9nby10aXRsZSI+WW91VHViZSBNYXN0ZXIgU3VpdGUgbG9nbzwvdGl0bGU+CiAgPGRlc2MgaWQ9ImxvZ28tZGVzY3JpcHRpb24iPkEgcmVkIGNvZyB3aXRoIGFuIG9mZi13aGl0ZSB2aWRlbyBwYW5lbCBhbmQgYSByZWQgcGxheSB0cmlhbmdsZS48L2Rlc2M+CiAgPCEtLSBPcmlnaW5hbCBjb2cgYW5kIHZpZGVvLXBhbmVsIGdlb21ldHJ5IGZyb20gU1ZHIFJlcG8uIC0tPgogIDxwYXRoIGlkPSJjb2ciIGZpbGw9IiNmNjAwMDIiIHRyYW5zZm9ybT0ibWF0cml4KDgzLjg0MjEzOCAwIDAgODMuODQyMTM4IC0xNTguNTI4MjExIC0xNTguNTI4MjExKSIgZD0iTTYuODIzMiwybC0yLjIxNjguOTE0NC41MTUyLDEuMjQ4OGE0Ljc0Mjg2LDQuNzQyODYsMCwwLDAtLjk0OTYuOTQ0OEwyLjkyNDgsNC41ODk2LDIuMDAzMiw2LjgwMjRsMS4yNDcyLjUxOTJhNC44Miw0LjgyLDAsMCwwLS4wMDI0LDEuMzRMMiw5LjE3NmwuOTEzNiwyLjIxNzYsMS4yNDg4LS41MTQ0YTQuODI0NDUsNC44MjQ0NSwwLDAsMCwuOTQ0OC45NDg4bC0uNTE4NCwxLjI0NzIsMi4yMTQ0LjkyMDguNTE4NC0xLjI0NjRhNC42Nzk1Miw0LjY3OTUyLDAsMCwwLC42NzQ0LjA0OCw0LjczOTcyLDQuNzM5NzIsMCwwLDAsLjY2NTYtLjA0NjRMOS4xNzYsMTRsMi4yMTc2LS45MTM2LS41MTQ0LTEuMjQ4OGE0LjgyODIyLDQuODI4MjIsMCwwLDAsLjk0OTYtLjk0NDhsMS4yNDU2LjUxODQuOTIxNi0yLjIxNDQtMS4yNDcyLS41MTg0YTQuNzI5ODQsNC43Mjk4NCwwLDAsMCwuMDAyNC0xLjM0TDE0LDYuODI0bC0uOTE0NC0yLjIxNzYtMS4yNDg4LjUxNDRhNC43Mzg5MSw0LjczODkxLDAsMCwwLS45NDQ4LS45NDg4bC41MTg0LTEuMjQ2NEw5LjE5NzYsMi4wMDQsOC42Nzg0LDMuMjUxMmE0LjcxNCw0LjcxNCwwLDAsMC0uNjc2OC0uMDQ4OCw0LjgwOCw0LjgwOCwwLDAsMC0uNjYyNC4wNDY0WiIvPgogIDxwYXRoIGlkPSJ2aWRlby1wYW5lbCIgZmlsbD0iI2Y2ZjZmNiIgdHJhbnNmb3JtPSJzY2FsZSgxNC4yMjIyMjIyMjIyKSIgZD0iTTU5LjUyLDI2LjMzNDE2MjcgQzU5LjUyLDI2LjMzNDE2MjcgNTkuMDUwNSwyMy4wMDMxOTkgNTcuNjEyLDIxLjUzNjM2NjUgQzU1Ljc4NjUsMTkuNjEwMjk5IDUzLjc0MDUsMTkuNjAxMjM1MiA1Mi44MDMsMTkuNDg5NDQ3NyBDNDYuMDg2LDE5IDM2LjAxMDUsMTkgMzYuMDEwNSwxOSBMMzUuOTg5NSwxOSBDMzUuOTg5NSwxOSAyNS45MTQsMTkgMTkuMTk3LDE5LjQ4OTQ0NzcgQzE4LjI1OCwxOS42MDEyMzUyIDE2LjIxMzUsMTkuNjEwMjk5IDE0LjM4NjUsMjEuNTM2MzY2NSBDMTIuOTQ4LDIzLjAwMzE5OSAxMi40OCwyNi4zMzQxNjI3IDEyLjQ4LDI2LjMzNDE2MjcgQzEyLjQ4LDI2LjMzNDE2MjcgMTIsMzAuMjQ2NzIzMiAxMiwzNC4xNTc3NzMxIEwxMiwzNy44MjU2MDk4IEMxMiw0MS43MzgxNzAzIDEyLjQ4LDQ1LjY0OTIyMDIgMTIuNDgsNDUuNjQ5MjIwMiBDMTIuNDgsNDUuNjQ5MjIwMiAxMi45NDgsNDguOTgwMTgzOSAxNC4zODY1LDUwLjQ0NzAxNjUgQzE2LjIxMzUsNTIuMzczMDgzOSAxOC42MTIsNTIuMzEyNjU4MyAxOS42OCw1Mi41MTM1NzM2IEMyMy41Miw1Mi44ODUxOTEzIDM2LDUzIDM2LDUzIEMzNiw1MyA0Ni4wODYsNTIuOTg0ODkzNiA1Mi44MDMsNTIuNDk1NDQ1OSBDNTMuNzQwNSw1Mi4zODIxNDc4IDU1Ljc4NjUsNTIuMzczMDgzOSA1Ny42MTIsNTAuNDQ3MDE2NSBDNTkuMDUwNSw0OC45ODAxODM5IDU5LjUyLDQ1LjY0OTIyMDIgNTkuNTIsNDUuNjQ5MjIwMiBDNTkuNTIsNDUuNjQ5MjIwMiA2MCw0MS43MzgxNzAzIDYwLDM3LjgyNTYwOTggTDYwLDM0LjE1Nzc3MzEgQzYwLDMwLjI0NjcyMzIgNTkuNTIsMjYuMzM0MTYyNyA1OS41MiwyNi4zMzQxNjI3IEw1OS41MiwyNi4zMzQxNjI3IFoiLz4KICA8cGF0aCBpZD0icGxheS10cmlhbmdsZSIgZmlsbD0iI2Y2MDAwMiIgdHJhbnNmb3JtPSJzY2FsZSgxNC4yMjIyMjIyMjIyKSIgZD0iTTMxLjA0NCw0Mi4yNjk5MTYgTDMxLjA0MjUsMjguNjg3NzQxNiBMNDQuMDExNSwzNS41MDIyNDM3IEwzMS4wNDQsNDIuMjY5OTE2IFoiLz4KPC9zdmc+Cg==","playerLogo":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzNiIgaGVpZ2h0PSIzNiIgdmlld0JveD0iMCAwIDEwMjQgMTAyNCI+CiAgPCEtLSBNb25vY2hyb21lIHZhcmlhbnQgb2YgdGhlIG9yaWdpbmFsIHN1aXRlIGxvZ287IHRyYW5zcGFyZW50IHBhbmVsIHdpdGggd2hpdGUgcGxheSB0cmlhbmdsZS4gLS0+CiAgPGRlZnM+CiAgICA8bWFzayBpZD0ic3VpdGUtbG9nby1tYXNrIiBtYXNrVW5pdHM9InVzZXJTcGFjZU9uVXNlIiB4PSIwIiB5PSIwIiB3aWR0aD0iMTAyNCIgaGVpZ2h0PSIxMDI0IiBzdHlsZT0ibWFzay10eXBlOmx1bWluYW5jZSI+CiAgICAgIDxwYXRoIGlkPSJjb2ciIGZpbGw9IiNmZmYiIHRyYW5zZm9ybT0ibWF0cml4KDgzLjg0MjEzOCAwIDAgODMuODQyMTM4IC0xNTguNTI4MjExIC0xNTguNTI4MjExKSIgZD0iTTYuODIzMiwybC0yLjIxNjguOTE0NC41MTUyLDEuMjQ4OGE0Ljc0Mjg2LDQuNzQyODYsMCwwLDAtLjk0OTYuOTQ0OEwyLjkyNDgsNC41ODk2LDIuMDAzMiw2LjgwMjRsMS4yNDcyLjUxOTJhNC44Miw0LjgyLDAsMCwwLS4wMDI0LDEuMzRMMiw5LjE3NmwuOTEzNiwyLjIxNzYsMS4yNDg4LS41MTQ0YTQuODI0NDUsNC44MjQ0NSwwLDAsMCwuOTQ0OC45NDg4bC0uNTE4NCwxLjI0NzIsMi4yMTQ0LjkyMDguNTE4NC0xLjI0NjRhNC42Nzk1Miw0LjY3OTUyLDAsMCwwLC42NzQ0LjA0OCw0LjczOTcyLDQuNzM5NzIsMCwwLDAsLjY2NTYtLjA0NjRMOS4xNzYsMTRsMi4yMTc2LS45MTM2LS41MTQ0LTEuMjQ4OGE0LjgyODIyLDQuODI4MjIsMCwwLDAsLjk0OTYtLjk0NDhsMS4yNDU2LjUxODQuOTIxNi0yLjIxNDQtMS4yNDcyLS41MTg0YTQuNzI5ODQsNC43Mjk4NCwwLDAsMCwuMDAyNC0xLjM0TDE0LDYuODI0bC0uOTE0NC0yLjIxNzYtMS4yNDg4LjUxNDRhNC43Mzg5MSw0LjczODkxLDAsMCwwLS45NDQ4LS45NDg4bC41MTg0LTEuMjQ2NEw5LjE5NzYsMi4wMDQsOC42Nzg0LDMuMjUxMmE0LjcxNCw0LjcxNCwwLDAsMC0uNjc2OC0uMDQ4OCw0LjgwOCw0LjgwOCwwLDAsMC0uNjYyNC4wNDY0WiIvPgogICAgICA8cGF0aCBpZD0idmlkZW8tcGFuZWwiIGZpbGw9IiMwMDAiIHRyYW5zZm9ybT0ic2NhbGUoMTQuMjIyMjIyMjIyMikiIGQ9Ik01OS41MiwyNi4zMzQxNjI3IEM1OS41MiwyNi4zMzQxNjI3IDU5LjA1MDUsMjMuMDAzMTk5IDU3LjYxMiwyMS41MzYzNjY1IEM1NS43ODY1LDE5LjYxMDI5OSA1My43NDA1LDE5LjYwMTIzNTIgNTIuODAzLDE5LjQ4OTQ0NzcgQzQ2LjA4NiwxOSAzNi4wMTA1LDE5IDM2LjAxMDUsMTkgTDM1Ljk4OTUsMTkgQzM1Ljk4OTUsMTkgMjUuOTE0LDE5IDE5LjE5NywxOS40ODk0NDc3IEMxOC4yNTgsMTkuNjAxMjM1MiAxNi4yMTM1LDE5LjYxMDI5OSAxNC4zODY1LDIxLjUzNjM2NjUgQzEyLjk0OCwyMy4wMDMxOTkgMTIuNDgsMjYuMzM0MTYyNyAxMi40OCwyNi4zMzQxNjI3IEMxMi40OCwyNi4zMzQxNjI3IDEyLDMwLjI0NjcyMzIgMTIsMzQuMTU3NzczMSBMMTIsMzcuODI1NjA5OCBDMTIsNDEuNzM4MTcwMyAxMi40OCw0NS42NDkyMjAyIDEyLjQ4LDQ1LjY0OTIyMDIgQzEyLjQ4LDQ1LjY0OTIyMDIgMTIuOTQ4LDQ4Ljk4MDE4MzkgMTQuMzg2NSw1MC40NDcwMTY1IEMxNi4yMTM1LDUyLjM3MzA4MzkgMTguNjEyLDUyLjMxMjY1ODMgMTkuNjgsNTIuNTEzNTczNiBDMjMuNTIsNTIuODg1MTkxMyAzNiw1MyAzNiw1MyBDMzYsNTMgNDYuMDg2LDUyLjk4NDg5MzYgNTIuODAzLDUyLjQ5NTQ0NTkgQzUzLjc0MDUsNTIuMzgyMTQ3OCA1NS43ODY1LDUyLjM3MzA4MzkgNTcuNjEyLDUwLjQ0NzAxNjUgQzU5LjA1MDUsNDguOTgwMTgzOSA1OS41Miw0NS42NDkyMjAyIDU5LjUyLDQ1LjY0OTIyMDIgQzU5LjUyLDQ1LjY0OTIyMDIgNjAsNDEuNzM4MTcwMyA2MCwzNy44MjU2MDk4IEw2MCwzNC4xNTc3NzMxIEM2MCwzMC4yNDY3MjMyIDU5LjUyLDI2LjMzNDE2MjcgNTkuNTIsMjYuMzM0MTYyNyBMNTkuNTIsMjYuMzM0MTYyNyBaIi8+CiAgICAgIDxwYXRoIGlkPSJwbGF5LXRyaWFuZ2xlIiBmaWxsPSIjZmZmIiB0cmFuc2Zvcm09InNjYWxlKDE0LjIyMjIyMjIyMjIpIiBkPSJNMzEuMDQ0LDQyLjI2OTkxNiBMMzEuMDQyNSwyOC42ODc3NDE2IEw0NC4wMTE1LDM1LjUwMjI0MzcgTDMxLjA0NCw0Mi4yNjk5MTYgWiIvPgogICAgPC9tYXNrPgogIDwvZGVmcz4KICA8cmVjdCB3aWR0aD0iMTAyNCIgaGVpZ2h0PSIxMDI0IiBmaWxsPSIjZmZmIiBtYXNrPSJ1cmwoI3N1aXRlLWxvZ28tbWFzaykiLz4KPC9zdmc+Cg==","recommendedExtensions":[{"id":"ryd","name":"Return YouTube Dislike","description":"Shows estimated dislike counts beside YouTube’s dislike button.","note":"Counts are estimates from community data, not an official live YouTube count.","url":"https://returnyoutubedislike.com/install","logo":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAACg0lEQVRo3u2ZP2gTURzHP5eLSgNV1GqkClksomiHViFKaEENLl0USweHomARpAhxaIfSqWCXLlKHIlTQyWwuThUHSwsFm2qgHjhpQa2iLkWCRn8OOaEeueZy//IO8oUbDu73e9/P77137707aKqx0mo9IHAJyAEngJ0+tv0TMIB7wH0NpErbV4EjNvG/gXwt82MCEsL1QCzFFMg6iHu/lflOgXJIACIwYGn/mpO42BYdcBvQQxzO190ExWyqn8RSkRB0zDcA4AawI2SAmC9BAttNgEioGvUAcCDKAMOOo6enob9fHQCBM8Apx9EdHZDPw+IipNNK9MAtV1nSaVhYqMCkUo0BEDgIXHS/KdEqw2l1FSYnobU19B64CWzznDGRgJERMAwYGgJdDx5AoMXtSmir9naYmYGlJejtDbwHrgBtgbTQ1QUTE5BMBgowHEj2tTUYHISeHlhfD6SJuMBZoNPXrBsbMDVVmcylUqBzIG5OXn9ULsPsLIyPB1bxagDnfMk0Nwe5HBSLoa8DuzxlMAzo64NsNnTz/xYw96eoTEZE1/06kX1ycyKLe6Kfn1dyNxopxYA/UQd4F3WAR4p4EbcAd4DnCgB8sNx/dhDzNq5BSeCCeZC/DBxyaSDl8TvSY8v9U2AU6LZ5/gdw16++bxH45WENeCHhf8b5D+C0B/MvBXY3eh046TJuGchq8L3RAN0uYgqm+W8qvP+KdQ6bZYE9qry8E3VO4IIy5k2ATJ3m96q2mXM6/leA8xp8VWovIvDQQeVX/K58mBO4oKx5E+Bjjcq3obIEntiYf6W8eRPgsMAXi/nXAvsic6gQOLppKL2RCP3h2QxxXOCZwH6aaio6+gvdnzYIGXJx8wAAAABJRU5ErkJggg=="},{"id":"sponsorblock","name":"SponsorBlock","description":"Skips community-marked sponsor segments, intros and other optional categories.","note":"Complements the Suite without replacing its player or queue controls.","url":"https://sponsor.ajay.app/","logo":"data:image/png;base64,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"},{"id":"dearrow","name":"DeArrow","description":"Replaces sensational titles and thumbnails with community alternatives.","note":"Optional: changes titles and thumbnails. Check the project website for activation and pricing.","url":"https://dearrow.ajay.app/","logo":"data:image/png;base64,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"},{"id":"ublock","name":"uBlock Origin","description":"Blocks adverts, trackers and unwanted requests using filter lists.","note":"Works best on Firefox and Firefox-based browsers. Full uBlock Origin is no longer available in Chrome; uBlock Origin Lite is a separate project.","url":"https://github.com/gorhill/uBlock","logo":"data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9Im5vIj8+CjxzdmcKICAgeG1sbnM6ZGM9Imh0dHA6Ly9wdXJsLm9yZy9kYy9lbGVtZW50cy8xLjEvIgogICB4bWxuczpjYz0iaHR0cDovL2NyZWF0aXZlY29tbW9ucy5vcmcvbnMjIgogICB4bWxuczpyZGY9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkvMDIvMjItcmRmLXN5bnRheC1ucyMiCiAgIHhtbG5zOnN2Zz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciCiAgIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIKICAgeG1sbnM6eGxpbms9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGxpbmsiCiAgIHZlcnNpb249IjEuMSIKICAgdmlld0JveD0iMCAwIDEyOCAxMjgiCiAgIGhlaWdodD0iMTI4IgogICB3aWR0aD0iMTI4Ij4KICA8ZwogICAgIHN0eWxlPSJkaXNwbGF5OmlubGluZTtvcGFjaXR5OjEiPgogICAgPGcKICAgICAgIHN0eWxlPSJmaWxsOiM4MDAwMDA7ZmlsbC1vcGFjaXR5OjE7c3Ryb2tlOiNmZmZmZmY7c3Ryb2tlLXdpZHRoOjEuNjIxMDA3NDQ7c3Ryb2tlLWxpbmVjYXA6cm91bmQ7c3Ryb2tlLW1pdGVybGltaXQ6NDtzdHJva2Utb3BhY2l0eToxO3N0cm9rZS1kYXNoYXJyYXk6bm9uZTtkaXNwbGF5OmlubGluZSIKICAgICAgIHRyYW5zZm9ybT0ibWF0cml4KDAuNjc3ODY1NCwwLDAsMC41NjE0MTgyOCwtMjQxLjA3NTM3LC0yNDcuMjc3MTIpIiAvPgogICAgPGcKICAgICAgIHRyYW5zZm9ybT0ibWF0cml4KC0wLjY5NDUyMDMsMCwwLDAuNTYxMDk2ODcsMzc1LjAyOTY0LC0yNDcuNDI5NDcpIgogICAgICAgc3R5bGU9ImZpbGw6IzgwMDAwMDtmaWxsLW9wYWNpdHk6MTtzdHJva2U6I2ZmZmZmZjtzdHJva2Utd2lkdGg6MS42MDE5MTE3ODAwMDAwMDAwMTtzdHJva2UtbGluZWNhcDpyb3VuZDtzdHJva2UtbWl0ZXJsaW1pdDo0O3N0cm9rZS1vcGFjaXR5OjE7c3Ryb2tlLWRhc2hhcnJheTpub25lO2Rpc3BsYXk6aW5saW5lO3N0cm9rZS1saW5lam9pbjpyb3VuZCI+CiAgICAgIDxwYXRoCiAgICAgICAgIGQ9Im0gNDQ3LjgzMzc2LDY2OS4wOTkyMSBjIC04MC42MzExOSwtNTcuMDMxMTUgLTgwLjYzMTE5LC01Ny4wMzExNSAtODAuNjMxMTksLTE5OS42MDkwMyAzNC41NTYyMywwIDQ2LjA3NDk3LDAgODAuNjMxMTksLTI4LjUxNTU4IG0gMCwyMjguMTI0NjEgYyA4MC42MzEyLC01Ny4wMzExNSA4MC42MzEyLC01Ny4wMzExNSA4MC42MzEyLC0xOTkuNjA5MDMgLTM0LjU1NjIzLDAgLTQ2LjA3NDk3LDAgLTgwLjYzMTIsLTI4LjUxNTU4IgogICAgICAgICBzdHlsZT0iZmlsbDojODAwMDAwO2ZpbGwtb3BhY2l0eToxO2ZpbGwtcnVsZTpub256ZXJvO3N0cm9rZTojZmZmZmZmO3N0cm9rZS13aWR0aDoxLjYwMTkxMTc4O3N0cm9rZS1saW5lY2FwOnJvdW5kO3N0cm9rZS1saW5lam9pbjpyb3VuZDtzdHJva2UtbWl0ZXJsaW1pdDo0O3N0cm9rZS1vcGFjaXR5OjE7c3Ryb2tlLWRhc2hhcnJheTpub25lIiAvPgogICAgPC9nPgogIDwvZz4KICA8ZwogICAgIHRyYW5zZm9ybT0idHJhbnNsYXRlKC0xNy44NzI1NDgsLTE3LjMyNTM1KSIKICAgICBzdHlsZT0iZGlzcGxheTppbmxpbmUiPgogICAgPGVsbGlwc2UKICAgICAgIHRyYW5zZm9ybT0ibWF0cml4KDEuMzMzMzMzNSwwLDAsMS4zMzMzMzM0LC00Mi4yOTA4NjIsLTMxLjEwODQ2MSkiCiAgICAgICByeT0iMTIiCiAgICAgICByeD0iMTEuOTk5OTk5IgogICAgICAgY3k9IjgxLjMyNTM1NiIKICAgICAgIGN4PSIxMDIuMTIyNTQiCiAgICAgICBzdHlsZT0iZmlsbDpub25lO3N0cm9rZTojZmZmZmZmO3N0cm9rZS13aWR0aDo1Ljk5OTk5OTUyO3N0cm9rZS1taXRlcmxpbWl0OjQ7c3Ryb2tlLW9wYWNpdHk6MTtzdHJva2UtZGFzaGFycmF5Om5vbmU7ZGlzcGxheTppbmxpbmU7IiAvPgogICAgPGcKICAgICAgIHN0eWxlPSJmaWxsOiNmZmZmZmY7ZmlsbC1vcGFjaXR5OjE7c3Ryb2tlOiNmZmZmZmY7c3Ryb2tlLXdpZHRoOjEuOTk5OTk5OTY5OTk5OTk5OTY7c3Ryb2tlLW1pdGVybGltaXQ6NDtzdHJva2Utb3BhY2l0eToxO3N0cm9rZS1kYXNoYXJyYXk6bm9uZSIKICAgICAgIHRyYW5zZm9ybT0ic2NhbGUoMS4wMDE4MDI2LDAuOTk4MjAwNjcpIj4KICAgICAgPHBhdGgKICAgICAgICAgZD0ibSA4MS43MjUyMyw4MS40NzE5NDUgYyAwLDExLjAxOTgyOCAtNC45OTEwMDMsMTYuMDI4ODQxIC0xNS45NzEyMSwxNi4wMjg4NDEgLTEwLjk4MDIwNywwIC0xNS45NzEyMSwtNS4wMDkwMTMgLTE1Ljk3MTIxLC0xNi4wMjg4NDEgbCAwLC0yNC4wNDMyNjIgNy45ODU2MDUsMCAwLDI0LjA0MzI2MiBjIDAsNy4wMTI2MTggMC45OTgyLDguMDE0NDIxIDcuOTg1NjA1LDguMDE0NDIxIDYuOTg3NDA0LDAgNy45ODU2MDUsLTEuMDAxODAzIDcuOTg1NjA1LC04LjAxNDQyMSBsIDAsLTI0LjA0MzI2MiA3Ljk4NTYwNSwwIHoiCiAgICAgICAgIHN0eWxlPSJmaWxsOiNmZmZmZmY7c3Ryb2tlOiNmZmZmZmY7c3Ryb2tlLXdpZHRoOjA7c3Ryb2tlLWxpbmVjYXA6c3F1YXJlO3N0cm9rZS1saW5lam9pbjptaXRlcjtzdHJva2UtbWl0ZXJsaW1pdDo0O3N0cm9rZS1kYXNoYXJyYXk6bm9uZTsiIC8+CiAgICA8L2c+CiAgPC9nPgo8L3N2Zz4K"}]},
+    settingsAssets: {"css":"\n#ytms-settings-dialog, #ytms-settings-button, #ytms-age-dialog {\n      color-scheme: dark;\n      --page: #0f0f0f; --surface: #212121; --hover: #383838; --text: #f1f1f1;\n      --muted: #aaa; --line: #3f3f3f; --accent: #ff0033; --accent-text: #fff; --button-accent: #c00; --link: #ff6b6b;\n      --error: #ff9a9a; --field: #181818;\n    }\n:root:not([dark]) #ytms-settings-dialog, :root:not([dark]) #ytms-settings-button, :root:not([dark]) #ytms-age-dialog {\n      color-scheme: light;\n      --page: #fff; --surface: #fff; --hover: #eee; --text: #0f0f0f;\n      --muted: #606060; --line: #d5d5d5; --accent: #c00; --accent-text: #fff; --link: #c00;\n      --error: #b3261e; --field: #fafafa;\n    }\n#ytms-settings-dialog * { box-sizing: border-box; }\n#ytms-settings-dialog .miniplayer-size-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }\n#ytms-settings-dialog .miniplayer-size-controls input[type=\"range\"] { width: 120px; min-width: 0; }\n#ytms-settings-dialog .miniplayer-size-controls input[type=\"number\"] { width: 80px; padding: 6px; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 6px; }\n#ytms-settings-dialog .extra-settings { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line); }\n#ytms-settings-dialog .extra-settings h3 { margin: 0; font-size: 16px; }\n#ytms-settings-dialog .extra-settings > .section-note { margin-top: 8px; }\n#ytms-settings-dialog .extra-settings label { display: block; margin: 16px 0 8px; font-size: 13px; }\n#ytms-settings-dialog .extra-settings input[type=\"url\"], #ytms-settings-dialog .extra-settings input[type=\"file\"] { display: block; width: 100%; max-width: 100%; color: var(--text); background: var(--field); padding: 8px; border: 1px solid var(--line); border-radius: 6px; }\n#ytms-settings-dialog .extra-settings-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }\n#ytms-settings-dialog .extra-settings-controls label { margin: 0; }\n#ytms-settings-dialog .extra-settings-controls input[type=\"range\"] { width: 140px; max-width: 100%; }\n#ytms-settings-dialog #ytms-marker-preview { object-fit: contain; }\n#ytms-settings-dialog .extra-settings .extension-link { display: inline-block; text-decoration: none; }\n#ytms-settings-dialog [hidden] { display: none !important; }\n#ytms-settings-dialog button,\n#ytms-settings-dialog input,\n#ytms-settings-dialog select { font: inherit; }\n#ytms-settings-dialog button { border: 0; color: inherit; background: transparent; cursor: pointer; }\n#ytms-settings-dialog button:disabled { opacity: .5; cursor: default; }\n#ytms-settings-dialog button:focus-visible,\n#ytms-settings-dialog input:focus-visible,\n#ytms-settings-dialog select:focus-visible,\n#ytms-settings-dialog summary:focus-visible {\n      outline: 2px solid var(--accent); outline-offset: 3px;\n    }\n#ytms-settings-dialog .icon-button { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; flex: 0 0 auto; }\n#ytms-settings-dialog .icon-button:hover { background: var(--hover); }\n#ytms-settings-dialog .icon-button svg,\n#ytms-settings-dialog .icon-button img { width: 24px; height: 24px; }\n#ytms-settings-dialog .icon-button img { display: block; pointer-events: none; }\n#ytms-settings-dialog .text-button { padding: 8px 14px; border-radius: 20px; font-weight: 600; white-space: nowrap; }\n#ytms-settings-dialog .text-button:hover { background: var(--hover); }\n#ytms-settings-dialog .primary { background: var(--button-accent); color: var(--accent-text); }\n#ytms-settings-dialog .primary:hover:not(:disabled) { filter: brightness(.92); background: var(--button-accent); }\n#ytms-settings-dialog .outlined-button, #ytms-settings-dialog .danger-button { border: 1px solid var(--line); background: var(--field); }\n#ytms-settings-dialog .danger-button { border-color: var(--error); color: var(--error); }\n#ytms-settings-dialog .primary:disabled { background: var(--line); color: var(--muted); opacity: 1; }\n#ytms-settings-dialog {\n      box-sizing: border-box; width: min(960px, calc(100vw - 24px)); height: min(840px, calc(100dvh - 24px)); max-height: calc(100dvh - 24px);\n      padding: 0; border: 1px solid var(--line); border-radius: 12px;\n      color: var(--text); background: var(--surface); box-shadow: 0 12px 48px #0008;\n    }\n#ytms-settings-dialog::backdrop { background: #0008; }\n#ytms-settings-dialog .panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }\n#ytms-settings-dialog .panel-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px 4px 24px; flex-shrink: 0; }\n#ytms-settings-dialog .panel-header h2 { font-size: 20px; font-weight: 600; margin: 0; }\n#ytms-settings-dialog .panel-header .close { font-size: 28px; font-weight: 400; line-height: 1; }\n#ytms-settings-dialog #ytms-preference-status { color: var(--muted); font-size: 12px; margin: 0 24px 4px; }\n#ytms-settings-dialog .preference-badge { display: block; width: fit-content; margin-top: 4px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); font-size: 12px; font-weight: normal; }\n#ytms-settings-dialog .custom-javascript { line-height: 1.6; }\n#ytms-settings-dialog .custom-js-warning { border: 1px solid var(--muted); border-radius: 8px; padding: 16px; margin: 0 0 20px; overflow-wrap: anywhere; }\n#ytms-settings-dialog .custom-js-warning p { margin: 12px 0 0; }\n#ytms-settings-dialog .custom-javascript .section-note { line-height: 1.6; }\n#ytms-settings-dialog .custom-javascript .custom-js-load-note { margin: 0 0 8px; }\n#ytms-settings-dialog .custom-js-load-note p { margin: 0; }\n#ytms-settings-dialog .custom-js-load-note p + p { margin-top: 12px; }\n#ytms-settings-dialog .custom-javascript .row { margin-bottom: 20px; gap: 16px; }\n#ytms-settings-dialog #ytms-custom-js-help { margin: 8px 0 12px; }\n#ytms-settings-dialog #ytms-custom-js-code { box-sizing: border-box; display: block; width: 100%; min-height: 220px; resize: vertical; margin-top: 8px; padding: 12px; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 8px; font: 13px/1.5 Consolas, monospace; tab-size: 2; }\n#ytms-settings-dialog .custom-js-acknowledgement { display: flex; align-items: start; gap: 10px; margin: 20px 0; }\n#ytms-settings-dialog .custom-js-acknowledgement input { flex-shrink: 0; margin-top: 5px; }\n#ytms-settings-dialog .custom-js-acknowledgement[hidden] { display: none; }\n#ytms-settings-dialog .custom-js-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-top: 20px; }\n#ytms-settings-dialog .settings-search { display: flex; align-items: center; gap: 8px; padding: 6px 24px 8px; flex-shrink: 0; }\n#ytms-settings-dialog #ytms-settings-search { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text); }\n#ytms-settings-dialog .settings-search-clear { padding: 7px 10px; border-radius: 16px; color: var(--text); white-space: nowrap; }\n#ytms-settings-dialog .settings-search-clear:hover { background: var(--hover); }\n#ytms-settings-dialog #ytms-settings-search-status, #ytms-settings-dialog .settings-search-empty { color: var(--muted); font-size: 12px; margin: 12px 0; }\n#ytms-settings-dialog .settings-search-result { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 12px; width: 100%; padding: 12px 8px; border-bottom: 1px solid var(--line); text-align: left; }\n#ytms-settings-dialog .settings-search-result:hover { background: var(--hover); }\n#ytms-settings-dialog .settings-search-title { font-weight: 600; overflow-wrap: anywhere; }\n#ytms-settings-dialog .settings-search-section, #ytms-settings-dialog .settings-search-description { color: var(--muted); font-size: 12px; }\n#ytms-settings-dialog .settings-search-description { grid-column: 1 / -1; }\n#ytms-settings-dialog .settings-search-match { color: #1f1f1f; background: #ffdf80; border-radius: 2px; padding: 0; font: inherit; }\n#ytms-settings-dialog .settings-search-destination {\n      outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; background: var(--hover);\n      scroll-margin-block: 12px;\n    }\n#ytms-settings-dialog .row.settings-search-destination { padding-inline: 8px; margin-inline: -8px; border-bottom-color: transparent; }\n#ytms-settings-dialog .content > [role=\"tabpanel\"] > .row.settings-search-destination:first-child { padding-top: 8px; margin-top: -8px; }\n#ytms-settings-dialog nav { display: flex; gap: 4px; overflow-x: auto; padding: 0 20px; border-bottom: 1px solid var(--line); flex-shrink: 0; }\n#ytms-settings-dialog nav button { padding: 10px 3px; white-space: nowrap; color: var(--muted); border-bottom: 2px solid transparent; }\n#ytms-settings-dialog nav button[aria-selected=\"true\"] { color: var(--text); border-color: var(--accent); }\n#ytms-settings-dialog .content { padding: 4px 24px 18px; overflow: auto; scrollbar-gutter: stable; min-height: 0; flex: 1; }\n#ytms-settings-dialog .content > [role=\"tabpanel\"] { padding-top: 16px; }\n#ytms-settings-dialog .content > [role=\"tabpanel\"] > .row:first-child { padding-top: 0; }\n#ytms-settings-dialog .row { display: flex; gap: 24px; justify-content: space-between; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }\n#ytms-settings-dialog .row > label { flex: 1; }\n#ytms-settings-dialog .row > .row-label { flex: 1; min-width: 0; }\n#ytms-settings-dialog .description { display: block; color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: 4px; }\n#ytms-settings-dialog .switch {\n      appearance: none; width: 36px; height: 20px; border-radius: 12px; position: relative;\n      margin: 0 2px; background: #717171; cursor: pointer; flex: 0 0 auto;\n    }\n#ytms-settings-dialog .switch::after { content: \"\"; position: absolute; width: 16px; height: 16px; border-radius: 50%; top: 2px; left: 2px; background: white; }\n#ytms-settings-dialog .switch:checked { background: var(--accent); }\n#ytms-settings-dialog .switch:checked::after { left: 18px; }\n#ytms-settings-dialog select,\n#ytms-settings-dialog .hex { background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; max-width: 190px; }\n#ytms-settings-dialog .hex { width: 108px; font-family: ui-monospace, monospace; text-transform: uppercase; }\n#ytms-settings-dialog .hex[aria-invalid=\"true\"] { border-color: var(--error); }\n#ytms-settings-dialog .colour-rows { padding-top: 8px; }\n#ytms-settings-dialog .colour-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }\n#ytms-settings-dialog .colour-row label { flex: 1; min-width: 145px; }\n#ytms-settings-dialog .swatch { width: 36px; height: 32px; border: 1px solid var(--line); border-radius: 6px; background: var(--swatch); }\n#ytms-settings-dialog .swatch:hover { outline: 2px solid var(--accent); outline-offset: 2px; }\n#ytms-settings-dialog .field-error { color: var(--error); font-size: 12px; width: 100%; margin: 0; }\n#ytms-settings-dialog .picker { background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin: 12px 0; }\n#ytms-settings-dialog .picker-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }\n#ytms-settings-dialog .picker h3 { margin: 0; font-size: 14px; font-weight: 500; }\n#ytms-settings-dialog .channel { display: grid; grid-template-columns: 42px 1fr 36px; gap: 12px; align-items: center; margin: 10px 0; }\n#ytms-settings-dialog .channel output { text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }\n#ytms-settings-dialog input[type=\"range\"] { appearance: none; width: 100%; height: 6px; border-radius: 4px; margin: 8px 0; cursor: pointer; }\n#ytms-settings-dialog input[type=\"range\"]::-moz-range-thumb { width: 14px; height: 14px; background: #fff; border: 1px solid #666; border-radius: 50%; }\n#ytms-settings-dialog input[type=\"range\"]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; background: #fff; border: 1px solid #666; border-radius: 50%; }\n#ytms-settings-dialog .preview { background: var(--page); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-top: 16px; }\n#ytms-settings-dialog .preview p { margin: 4px 0 12px; }\n#ytms-settings-dialog .preview p:last-child { margin-bottom: 0; }\n#ytms-settings-dialog .preview .name { font-weight: 700; }\n#ytms-settings-dialog .preview time { color: var(--muted); margin-left: 10px; font-size: 12px; }\n#ytms-settings-dialog .preview .pin { color: var(--owner-colour, var(--muted)); font-size: 12px; margin-bottom: 6px; }\n#ytms-settings-dialog .preview .owner { color: var(--owner-colour, var(--text)); }\n#ytms-settings-dialog .preview .viewer { color: var(--viewer-colour, var(--text)); }\n#ytms-settings-dialog .preview[data-mode=\"off\"] .name { font-weight: 500; }\n#ytms-settings-dialog .warning { color: var(--error); font-size: 12px; margin: 10px 0 0; }\n#ytms-settings-dialog .section-note { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 16px 0 0; }\n#ytms-settings-dialog .content .section-note:empty { margin: 0; }\n#ytms-settings-dialog .support-tools > section { padding: 20px 0; border-bottom: 1px solid var(--line); }\n#ytms-settings-dialog .support-tools > section:first-child { padding-top: 0; }\n#ytms-settings-dialog .support-tools h3 { margin: 0; font-size: 16px; }\n#ytms-settings-dialog .support-tools h4 { margin: 0 0 8px; font-size: 14px; }\n#ytms-settings-dialog .support-tools .section-note { margin-top: 8px; }\n#ytms-settings-dialog .support-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }\n#ytms-settings-dialog .support-file-field { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }\n#ytms-settings-dialog .support-file-field input { min-width: 0; max-width: 100%; }\n#ytms-settings-dialog .support-file-field input::file-selector-button { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 20px; padding: 8px 14px; cursor: pointer; margin-right: 8px; }\n#ytms-settings-dialog .support-preview { padding: 14px; margin-top: 16px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }\n#ytms-settings-dialog .support-preview p { margin: 8px 0; font-size: 12px; }\n#ytms-settings-dialog .support-preview summary { cursor: pointer; }\n#ytms-settings-dialog .support-preview ul { padding-left: 20px; font-size: 12px; }\n#ytms-settings-dialog .support-confirm { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; }\n#ytms-settings-dialog .support-confirm input { accent-color: var(--accent); flex: 0 0 auto; margin-top: 4px; }\n#ytms-settings-dialog #ytms-support-report { display: block; width: 100%; min-height: 120px; margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--field); font: 12px/1.5 ui-monospace, monospace; resize: vertical; }\n#ytms-settings-dialog textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }\n#ytms-settings-dialog .support-tools .support-error { color: var(--error); }\n#ytms-settings-dialog .reload-confirmation { border-top: 1px solid var(--line); padding: 12px 16px; flex-shrink: 0; }\n#ytms-settings-dialog .reload-confirmation p { margin: 0 0 8px; color: var(--text); font-size: 13px; }\n#ytms-settings-dialog .reload-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }\n#ytms-settings-dialog footer { border-top: 1px solid var(--line); padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex-shrink: 0; }\n#ytms-settings-dialog footer .spacer { flex: 1; }\n#ytms-settings-dialog .footer-actions { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin-left: auto; }\n#ytms-settings-dialog .footer-actions > button { flex: 0 0 auto; }\n#ytms-settings-dialog #ytms-settings-status { flex: 0 1 176px; max-width: 176px; min-width: 0; color: var(--muted); font-size: 12px; margin: 0; overflow-wrap: anywhere; }\n@media (max-width: 480px) {\n#ytms-settings-dialog .row { gap: 10px; }\n#ytms-settings-dialog nav,\n#ytms-settings-dialog .content { padding-left: 16px; padding-right: 16px; }\n#ytms-settings-dialog footer .spacer { display: none; }\n#ytms-settings-dialog footer .text-button { padding: 8px 10px; }\n#ytms-settings-dialog select { max-width: 145px; }\n    }\n#ytms-settings-dialog { font: 14px/1.5 Roboto, Arial, sans-serif; margin: auto; }\n#ytms-settings-dialog button { line-height: 1.5; }\n#ytms-settings-button { display: inline-grid; place-items: center; flex: 0 0 40px; width: 40px; height: 40px; padding: 0; margin: 0 8px 0 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }\n#ytms-settings-button:hover { background: var(--hover); }\n#ytms-settings-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }\n#ytms-settings-button img { display: block; width: 32px; height: 32px; pointer-events: none; }\n:root:not([dark]) #ytms-settings-button[data-icon=\"monochrome\"] img { filter: brightness(0); }\n#ytms-settings-dialog .credits { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 0 0 20px; text-align: center; }\n#ytms-settings-dialog .credits img { width: 96px; height: 96px; }\n#ytms-settings-dialog .credits h3 { margin: 0; font-size: 20px; font-weight: 600; }\n#ytms-settings-dialog .credits p { margin: 0; color: var(--muted); }\n#ytms-settings-dialog .credits a { color: var(--link); text-decoration: none; border-radius: 4px; padding: 6px 8px; }\n#ytms-settings-dialog .credits a:hover { text-decoration: underline; }\n#ytms-settings-dialog .credits a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }\n#ytms-section-extensions > h3 { font-size: 16px; font-weight: 600; margin: 0; }\n#ytms-section-extensions > .section-note { margin-top: 8px; }\n#ytms-settings-dialog .extension-card { display: flex; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); }\n#ytms-settings-dialog .extension-card > img { display: block; width: 40px; height: 40px; object-fit: contain; flex: 0 0 40px; }\n#ytms-settings-dialog .extension-details { min-width: 0; flex: 1; }\n#ytms-settings-dialog .extension-details h4 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }\n#ytms-settings-dialog .extension-details p { margin: 0 0 6px; overflow-wrap: anywhere; }\n#ytms-settings-dialog .extension-details .extension-note { font-size: 12px; color: var(--muted); }\n#ytms-settings-dialog .extension-link { display: inline-block; color: var(--link); text-decoration: none; border-radius: 4px; }\n#ytms-settings-dialog .extension-link:hover { text-decoration: underline; }\n#ytms-settings-dialog .extension-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }\n#ytms-player-settings-button.ytp-button { display: inline-flex !important; align-items: center !important; justify-content: center !important; padding: 0 !important; margin: 0 !important; line-height: 0 !important; }\n#ytms-player-settings-button img { box-sizing: border-box !important; display: block !important; width: 36px !important; height: 36px !important; min-width: 36px !important; min-height: 36px !important; max-width: 36px !important; max-height: 36px !important; padding: 4px !important; pointer-events: none !important; }\n#ytms-player-settings-button:focus-visible { outline: 2px solid white; outline-offset: -2px; }\n#ytms-player-settings-tooltip { position: absolute !important; z-index: 1000 !important; display: flex !important; align-items: center !important; box-sizing: border-box !important; max-width: calc(100% - 16px) !important; padding: 5px 9px !important; border-radius: 2px !important; background: rgba(28, 28, 28, 0.9) !important; color: inherit !important; font-family: inherit !important; font-size: 118% !important; font-weight: 500 !important; line-height: 15px !important; text-shadow: none !important; pointer-events: none !important; }\n.ytp-big-mode #ytms-player-settings-tooltip { line-height: 22px !important; }\n/* Follow the current native player surface and its theme overrides. */\n.ytp-delhi-modern #ytms-player-settings-tooltip { border-radius: 8px !important; background: var(--yt-sys-color-baseline--overlay-background-medium-light, rgba(0, 0, 0, 0.3)) !important; -webkit-backdrop-filter: var(--yt-frosted-glass-backdrop-filter-override, blur(16px)) !important; backdrop-filter: var(--yt-frosted-glass-backdrop-filter-override, blur(16px)) !important; text-shadow: 0 0 2px #000 !important; }\n\n#ytms-settings-dialog .menu-order { margin-top: 20px; }\n#ytms-settings-dialog .feature-group { margin: 20px 0; border: 1px solid var(--line); border-radius: 8px; padding: 0 12px; }\n#ytms-settings-dialog .content > [role=\"tabpanel\"] > .feature-group:first-child { margin-top: 0; }\n#ytms-settings-dialog .feature-group[open] { padding-bottom: 12px; }\n#ytms-settings-dialog .feature-group > .section-note { margin-top: 0; }\n#ytms-settings-dialog .feature-group > .row:last-child { border-bottom: 0; }\n#ytms-settings-dialog .feature-group > summary { cursor: pointer; font-weight: 600; padding: 12px 0; }\n#ytms-settings-dialog .feature-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }\n#ytms-settings-dialog .feature-group .row:has(input:disabled, select:disabled) label { opacity: .65; }\n#ytms-settings-dialog #ytms-video-menu-settings { margin: 20px 0 0; border: 1px solid var(--line); border-radius: 8px; padding: 0 12px; }\n#ytms-settings-dialog #ytms-video-menu-settings > summary { cursor: pointer; font-size: 16px; font-weight: 600; padding: 12px 0; }\n#ytms-settings-dialog #ytms-video-menu-settings > .menu-order { margin-bottom: 16px; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-columns,\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, .65fr) 84px; column-gap: 14px; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-columns { padding: 12px 0 8px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; font-weight: 600; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-columns > span { min-width: 0; overflow-wrap: anywhere; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-columns > span:last-child { text-align: center; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card { padding: 12px 0; row-gap: 8px; align-items: start; border-bottom: 1px solid var(--line); }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card:nth-child(even) { background: var(--field); background: color-mix(in srgb, var(--hover) 32%, var(--surface)); }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card > * { min-width: 0; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card h3 { font-size: 14px; font-weight: 600; margin: 0 0 4px; overflow-wrap: anywhere; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-id { font-family: ui-monospace, monospace; color: var(--muted); }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-field-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-actions { display: flex; flex-direction: column; gap: 4px; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-actions .text-button,\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-actions .ytms-age-button { width: 100%; min-height: 32px; padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; }\n@media (max-width: 520px) {\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-columns { display: none; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-card { grid-template-columns: minmax(0, 1fr) 84px; column-gap: 12px; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-identity { grid-column: 1; grid-row: 1; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-age { grid-column: 1; grid-row: 2; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-status { grid-column: 1; grid-row: 3; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-actions { grid-column: 2; grid-row: 1 / 4; }\n  :is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-field-label { display: block; position: static; width: auto; height: auto; margin: 0 0 2px; overflow: visible; clip-path: none; white-space: normal; color: var(--muted); }\n}\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-help { display: inline-block; margin: 8px 0; font-size: 12px; color: var(--link); text-decoration: none; overflow-wrap: anywhere; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-help:hover { text-decoration: underline; }\n:is(#ytms-settings-dialog, #ytms-age-dialog) .channel-filter-help:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }\n#ytms-settings-dialog .menu-order h3 { font-size: 16px; margin: 0; }\n#ytms-settings-dialog .menu-order .section-note { margin: 6px 0 12px; }\n#ytms-settings-dialog #ytms-menu-order { padding: 0; margin: 0; list-style: none; }\n#ytms-settings-dialog #ytms-menu-order li { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }\n#ytms-settings-dialog #ytms-menu-order li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }\n#ytms-settings-dialog .menu-order-move { width: 32px; height: 32px; padding: 0; border-radius: 50%; font-size: 18px; flex: 0 0 auto; }\n#ytms-settings-dialog .menu-order-move:hover:not(:disabled) { background: var(--hover); }\n#ytms-settings-dialog .menu-editor-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0; }\n#ytms-settings-dialog .menu-editor-toolbar > select { flex: 1; min-width: 150px; max-width: 100%; }\n#ytms-settings-dialog .menu-editor-group { display: grid; grid-template-columns: auto minmax(100px, 1fr) auto; gap: 8px; align-items: center; margin-bottom: 12px; }\n#ytms-settings-dialog .menu-editor-group[hidden] { display: none; }\n#ytms-settings-dialog .menu-editor-group > .section-note { grid-column: 1 / -1; margin: 0; }\n#ytms-settings-dialog .menu-editor-group > input { width: 100%; min-width: 0; }\n#ytms-settings-dialog #ytms-menu-order .menu-editor-item-label { flex: 1 1 160px; }\n#ytms-settings-dialog .menu-editor-item-label > label { display: flex; align-items: center; gap: 8px; }\n#ytms-settings-dialog .menu-editor-item-label input[type=\"checkbox\"] { width: 18px; height: 18px; flex-shrink: 0; }\n#ytms-settings-dialog .menu-editor-item-label > button { max-width: 100%; text-align: start; overflow-wrap: anywhere; }\n#ytms-settings-dialog #ytms-menu-order li > select { max-width: 190px; min-width: 100px; }\n#ytms-settings-dialog .menu-editor-preview { margin-top: 16px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }\n#ytms-settings-dialog .menu-editor-preview li { overflow-wrap: anywhere; margin-block: 4px; }\n#ytms-settings-dialog .menu-layout-editor .error { color: var(--error, #f88); }\n@media (max-width: 600px) {\n  #ytms-settings-dialog #ytms-menu-order li { flex-wrap: wrap; }\n  #ytms-settings-dialog #ytms-menu-order li > select { flex: 1; max-width: none; }\n  #ytms-settings-dialog .menu-editor-group { grid-template-columns: minmax(0, 1fr) auto; }\n  #ytms-settings-dialog .menu-editor-group > label { grid-column: 1 / -1; }\n}\n#ytms-age-dialog { box-sizing: border-box; width: min(640px, calc(100vw - 24px)); height: min(720px, calc(100dvh - 24px)); max-height: calc(100dvh - 24px); margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 12px 48px #0008; font: 14px/1.5 Roboto, Arial, sans-serif; }\n#ytms-age-dialog::backdrop { background: #0008; }\n#ytms-age-dialog * { box-sizing: border-box; }\n#ytms-age-dialog [hidden] { display: none !important; }\n#ytms-age-dialog .ytms-age-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }\n#ytms-age-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px 4px 24px; flex-shrink: 0; }\n#ytms-age-dialog h2 { font-size: 20px; font-weight: 600; margin: 0; }\n#ytms-age-dialog button, #ytms-age-dialog input, #ytms-age-dialog select { font: inherit; }\n#ytms-age-dialog button { border: 0; background: transparent; color: inherit; cursor: pointer; }\n#ytms-age-dialog button:disabled { opacity: .5; cursor: default; }\n#ytms-age-dialog button:focus-visible, #ytms-age-dialog input:focus-visible, #ytms-age-dialog select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }\n#ytms-age-dialog .ytms-age-close { flex: 0 0 40px; width: 40px; height: 40px; padding: 0; border-radius: 50%; font-size: 28px; line-height: 1; }\n#ytms-age-dialog .ytms-age-close:hover, #ytms-age-dialog .ytms-age-button:hover { background: var(--hover); }\n#ytms-age-dialog .ytms-age-content { min-height: 0; overflow: auto; flex: 1; padding: 0 24px 20px; scrollbar-gutter: stable; }\n#ytms-age-dialog .ytms-age-note { color: var(--muted); font-size: 12px; margin: 10px 0 14px; }\n#ytms-age-dialog .ytms-age-channel-id { color: var(--muted); font-family: ui-monospace, monospace; }\n#ytms-age-dialog .ytms-age-fields { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }\n#ytms-age-dialog #ytms-age-add { margin: 0; }\n#ytms-age-dialog .ytms-age-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }\n#ytms-age-dialog .ytms-age-field > span { color: var(--muted); font-size: 12px; }\n#ytms-age-dialog .ytms-age-field input, #ytms-age-dialog .ytms-age-field select { min-width: 0; width: 100%; background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }\n#ytms-age-dialog .ytms-age-wide input { font-family: ui-monospace, monospace; font-size: 12px; }\n#ytms-age-dialog .ytms-age-limit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }\n#ytms-age-dialog .ytms-age-edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }\n#ytms-age-dialog .ytms-age-edit-actions label { display: flex; gap: 6px; align-items: center; }\n#ytms-age-dialog .ytms-age-blocked { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; }\n#ytms-age-dialog input[type=\"checkbox\"] { accent-color: var(--accent); }\n:is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-button { padding: 8px 14px; border-radius: 20px; font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }\n:is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-outlined, :is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-danger { border: 1px solid var(--line); border-radius: 6px; background: var(--field); }\n:is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-danger { border-color: var(--error); color: var(--error); }\n:is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-primary, :is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-primary:hover { background: var(--button-accent); color: var(--accent-text); }\n#ytms-age-dialog .ytms-age-primary:hover { filter: brightness(.92); }\n#ytms-age-dialog footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding: 12px 16px; flex-shrink: 0; }\n#ytms-age-dialog .ytms-age-status { width: 100%; margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }\n#ytms-age-dialog .ytms-age-status.ytms-age-error { color: var(--error); }\n:is(#ytms-age-dialog, #ytms-channel-footer) .ytms-age-spacer { flex: 1; }\n@media (max-width: 480px) {\n  #ytms-age-dialog header { padding-left: 16px; }\n  #ytms-age-dialog .ytms-age-content { padding-left: 16px; padding-right: 16px; }\n  #ytms-age-dialog h2 { font-size: 18px; }\n}\n\n\n#ytms-age-dialog.ytms-age-embedded { width: 100%; height: auto; max-height: none; margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font: inherit; }\n#ytms-age-dialog.ytms-age-embedded .ytms-age-panel { display: block; height: auto; }\n#ytms-age-dialog.ytms-age-embedded .ytms-age-content { overflow: visible; padding: 0; scrollbar-gutter: auto; }\n#ytms-age-dialog.ytms-age-embedded .ytms-age-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0 0; border-top: 1px solid var(--line); }\n#ytms-age-dialog .ytms-age-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin: 12px 0 8px; }\n#ytms-age-dialog .ytms-age-toolbar-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 180px; }\n#ytms-age-dialog .ytms-age-toolbar-field > span { color: var(--muted); font-size: 12px; }\n#ytms-age-dialog .ytms-age-toolbar-field input,\n#ytms-age-dialog .ytms-age-toolbar-field select { box-sizing: border-box; min-width: 0; max-width: none; width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); color: var(--text); font: inherit; }\n#ytms-age-dialog .ytms-age-sort-field { flex: 0 1 210px; }\n#ytms-age-dialog .ytms-age-results { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }\n#ytms-age-dialog .ytms-age-results .ytms-age-note { margin: 0; }\n#ytms-age-dialog .ytms-age-edit-actions .ytms-age-button { border-radius: 6px; }\n#ytms-age-dialog .ytms-channel-transfer { margin: 10px 0 14px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; }\n#ytms-age-dialog .ytms-channel-transfer > summary { padding: 10px 0; cursor: pointer; font-size: 13px; font-weight: 600; }\n#ytms-age-dialog .ytms-channel-transfer .ytms-age-toolbar-field { margin: 12px 0; }\n#ytms-age-dialog .ytms-channel-transfer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }\n#ytms-age-dialog .ytms-channel-transfer-actions .ytms-age-button { white-space: normal; overflow-wrap: anywhere; }\n#ytms-age-dialog .ytms-channel-import-preview { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }\n#ytms-age-dialog .ytms-channel-import-preview h3 { margin: 0; font-size: 14px; }\n#ytms-age-dialog .ytms-channel-import-preview p { margin: 8px 0; font-size: 12px; overflow-wrap: anywhere; }\n#ytms-age-dialog .ytms-channel-import-confirm { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; overflow-wrap: anywhere; }\n#ytms-age-dialog .ytms-channel-import-preview .ytms-age-primary:disabled { background: var(--line); color: var(--muted); opacity: 1; }\n#ytms-age-dialog .ytms-transfer-error { color: var(--error); }\n#ytms-settings-dialog footer.ytms-channels-active > :not(#ytms-channel-footer) { display: none !important; }\n#ytms-settings-dialog #ytms-channel-footer { flex: 1; min-width: 0; width: 100%; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; border: 0; padding: 0; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-button { min-height: 38px; padding: 8px 14px; border: 0; border-radius: 20px; background: transparent; color: inherit; font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-button:hover:not(:disabled) { background: var(--hover); }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-primary { background: var(--button-accent); color: var(--accent-text); }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-primary:hover:not(:disabled) { background: var(--button-accent); filter: brightness(.92); }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-status { flex: 0 0 100%; min-width: 0; max-width: 100%; margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-status.ytms-age-error { color: var(--error); }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-button:disabled { opacity: .5; cursor: default; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-primary:disabled { background: var(--line); color: var(--muted); opacity: 1; }\n#ytms-settings-dialog #ytms-channel-footer .ytms-age-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }\n@media (max-width: 520px) {\n  #ytms-age-dialog .ytms-age-toolbar-field, #ytms-age-dialog .ytms-age-sort-field { flex-basis: 100%; }\n  #ytms-age-dialog .ytms-age-toolbar > #ytms-age-add { align-self: flex-start; }\n}\n\n#ytms-settings-dialog #ytms-performance-results { overflow-x: auto; }\n#ytms-settings-dialog #ytms-performance-results table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }\n#ytms-settings-dialog #ytms-performance-results :is(th,td) { text-align: end; padding: 9px 6px; border-bottom: 1px solid var(--line); }\n#ytms-settings-dialog #ytms-performance-results th:first-child { text-align: start; }\n#ytms-settings-dialog #ytms-performance-results thead { color: var(--muted); }\n\n#ytms-settings-dialog .preference-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 0 24px 4px; }\n#ytms-settings-dialog .preference-summary #ytms-preference-status { margin: 0; }\n#ytms-settings-dialog #ytms-review-changes { color: var(--link); padding: 5px 9px; font-size: 13px; }\n#ytms-settings-dialog #ytms-review-changes[aria-expanded=\"true\"] { background: var(--hover); }\n#ytms-settings-dialog #ytms-pending-changes { background: var(--field); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 12px 0; }\n#ytms-settings-dialog #ytms-pending-changes h3 { font-size: 17px; margin: 0; }\n#ytms-settings-dialog #ytms-pending-changes h4 { font-size: 14px; margin: 18px 0 4px; }\n#ytms-settings-dialog #ytms-pending-changes p, #ytms-settings-dialog .pending-change span { display: block; margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }\n#ytms-settings-dialog .pending-change { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }\n#ytms-settings-dialog .pending-change strong { font-weight: 500; }\n#ytms-settings-dialog .pending-change button { flex-shrink: 0; }\n","logo":"data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiIHJvbGU9ImltZyIgYXJpYS1sYWJlbGxlZGJ5PSJsb2dvLXRpdGxlIGxvZ28tZGVzY3JpcHRpb24iPgogIDx0aXRsZSBpZD0ibG9nby10aXRsZSI+WW91VHViZSBNYXN0ZXIgU3VpdGUgbG9nbzwvdGl0bGU+CiAgPGRlc2MgaWQ9ImxvZ28tZGVzY3JpcHRpb24iPkEgcmVkIGNvZyB3aXRoIGFuIG9mZi13aGl0ZSB2aWRlbyBwYW5lbCBhbmQgYSByZWQgcGxheSB0cmlhbmdsZS48L2Rlc2M+CiAgPCEtLSBPcmlnaW5hbCBjb2cgYW5kIHZpZGVvLXBhbmVsIGdlb21ldHJ5IGZyb20gU1ZHIFJlcG8uIC0tPgogIDxwYXRoIGlkPSJjb2ciIGZpbGw9IiNmNjAwMDIiIHRyYW5zZm9ybT0ibWF0cml4KDgzLjg0MjEzOCAwIDAgODMuODQyMTM4IC0xNTguNTI4MjExIC0xNTguNTI4MjExKSIgZD0iTTYuODIzMiwybC0yLjIxNjguOTE0NC41MTUyLDEuMjQ4OGE0Ljc0Mjg2LDQuNzQyODYsMCwwLDAtLjk0OTYuOTQ0OEwyLjkyNDgsNC41ODk2LDIuMDAzMiw2LjgwMjRsMS4yNDcyLjUxOTJhNC44Miw0LjgyLDAsMCwwLS4wMDI0LDEuMzRMMiw5LjE3NmwuOTEzNiwyLjIxNzYsMS4yNDg4LS41MTQ0YTQuODI0NDUsNC44MjQ0NSwwLDAsMCwuOTQ0OC45NDg4bC0uNTE4NCwxLjI0NzIsMi4yMTQ0LjkyMDguNTE4NC0xLjI0NjRhNC42Nzk1Miw0LjY3OTUyLDAsMCwwLC42NzQ0LjA0OCw0LjczOTcyLDQuNzM5NzIsMCwwLDAsLjY2NTYtLjA0NjRMOS4xNzYsMTRsMi4yMTc2LS45MTM2LS41MTQ0LTEuMjQ4OGE0LjgyODIyLDQuODI4MjIsMCwwLDAsLjk0OTYtLjk0NDhsMS4yNDU2LjUxODQuOTIxNi0yLjIxNDQtMS4yNDcyLS41MTg0YTQuNzI5ODQsNC43Mjk4NCwwLDAsMCwuMDAyNC0xLjM0TDE0LDYuODI0bC0uOTE0NC0yLjIxNzYtMS4yNDg4LjUxNDRhNC43Mzg5MSw0LjczODkxLDAsMCwwLS45NDQ4LS45NDg4bC41MTg0LTEuMjQ2NEw5LjE5NzYsMi4wMDQsOC42Nzg0LDMuMjUxMmE0LjcxNCw0LjcxNCwwLDAsMC0uNjc2OC0uMDQ4OCw0LjgwOCw0LjgwOCwwLDAsMC0uNjYyNC4wNDY0WiIvPgogIDxwYXRoIGlkPSJ2aWRlby1wYW5lbCIgZmlsbD0iI2Y2ZjZmNiIgdHJhbnNmb3JtPSJzY2FsZSgxNC4yMjIyMjIyMjIyKSIgZD0iTTU5LjUyLDI2LjMzNDE2MjcgQzU5LjUyLDI2LjMzNDE2MjcgNTkuMDUwNSwyMy4wMDMxOTkgNTcuNjEyLDIxLjUzNjM2NjUgQzU1Ljc4NjUsMTkuNjEwMjk5IDUzLjc0MDUsMTkuNjAxMjM1MiA1Mi44MDMsMTkuNDg5NDQ3NyBDNDYuMDg2LDE5IDM2LjAxMDUsMTkgMzYuMDEwNSwxOSBMMzUuOTg5NSwxOSBDMzUuOTg5NSwxOSAyNS45MTQsMTkgMTkuMTk3LDE5LjQ4OTQ0NzcgQzE4LjI1OCwxOS42MDEyMzUyIDE2LjIxMzUsMTkuNjEwMjk5IDE0LjM4NjUsMjEuNTM2MzY2NSBDMTIuOTQ4LDIzLjAwMzE5OSAxMi40OCwyNi4zMzQxNjI3IDEyLjQ4LDI2LjMzNDE2MjcgQzEyLjQ4LDI2LjMzNDE2MjcgMTIsMzAuMjQ2NzIzMiAxMiwzNC4xNTc3NzMxIEwxMiwzNy44MjU2MDk4IEMxMiw0MS43MzgxNzAzIDEyLjQ4LDQ1LjY0OTIyMDIgMTIuNDgsNDUuNjQ5MjIwMiBDMTIuNDgsNDUuNjQ5MjIwMiAxMi45NDgsNDguOTgwMTgzOSAxNC4zODY1LDUwLjQ0NzAxNjUgQzE2LjIxMzUsNTIuMzczMDgzOSAxOC42MTIsNTIuMzEyNjU4MyAxOS42OCw1Mi41MTM1NzM2IEMyMy41Miw1Mi44ODUxOTEzIDM2LDUzIDM2LDUzIEMzNiw1MyA0Ni4wODYsNTIuOTg0ODkzNiA1Mi44MDMsNTIuNDk1NDQ1OSBDNTMuNzQwNSw1Mi4zODIxNDc4IDU1Ljc4NjUsNTIuMzczMDgzOSA1Ny42MTIsNTAuNDQ3MDE2NSBDNTkuMDUwNSw0OC45ODAxODM5IDU5LjUyLDQ1LjY0OTIyMDIgNTkuNTIsNDUuNjQ5MjIwMiBDNTkuNTIsNDUuNjQ5MjIwMiA2MCw0MS43MzgxNzAzIDYwLDM3LjgyNTYwOTggTDYwLDM0LjE1Nzc3MzEgQzYwLDMwLjI0NjcyMzIgNTkuNTIsMjYuMzM0MTYyNyA1OS41MiwyNi4zMzQxNjI3IEw1OS41MiwyNi4zMzQxNjI3IFoiLz4KICA8cGF0aCBpZD0icGxheS10cmlhbmdsZSIgZmlsbD0iI2Y2MDAwMiIgdHJhbnNmb3JtPSJzY2FsZSgxNC4yMjIyMjIyMjIyKSIgZD0iTTMxLjA0NCw0Mi4yNjk5MTYgTDMxLjA0MjUsMjguNjg3NzQxNiBMNDQuMDExNSwzNS41MDIyNDM3IEwzMS4wNDQsNDIuMjY5OTE2IFoiLz4KPC9zdmc+Cg==","playerLogo":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzNiIgaGVpZ2h0PSIzNiIgdmlld0JveD0iMCAwIDEwMjQgMTAyNCI+CiAgPCEtLSBNb25vY2hyb21lIHZhcmlhbnQgb2YgdGhlIG9yaWdpbmFsIHN1aXRlIGxvZ287IHRyYW5zcGFyZW50IHBhbmVsIHdpdGggd2hpdGUgcGxheSB0cmlhbmdsZS4gLS0+CiAgPGRlZnM+CiAgICA8bWFzayBpZD0ic3VpdGUtbG9nby1tYXNrIiBtYXNrVW5pdHM9InVzZXJTcGFjZU9uVXNlIiB4PSIwIiB5PSIwIiB3aWR0aD0iMTAyNCIgaGVpZ2h0PSIxMDI0IiBzdHlsZT0ibWFzay10eXBlOmx1bWluYW5jZSI+CiAgICAgIDxwYXRoIGlkPSJjb2ciIGZpbGw9IiNmZmYiIHRyYW5zZm9ybT0ibWF0cml4KDgzLjg0MjEzOCAwIDAgODMuODQyMTM4IC0xNTguNTI4MjExIC0xNTguNTI4MjExKSIgZD0iTTYuODIzMiwybC0yLjIxNjguOTE0NC41MTUyLDEuMjQ4OGE0Ljc0Mjg2LDQuNzQyODYsMCwwLDAtLjk0OTYuOTQ0OEwyLjkyNDgsNC41ODk2LDIuMDAzMiw2LjgwMjRsMS4yNDcyLjUxOTJhNC44Miw0LjgyLDAsMCwwLS4wMDI0LDEuMzRMMiw5LjE3NmwuOTEzNiwyLjIxNzYsMS4yNDg4LS41MTQ0YTQuODI0NDUsNC44MjQ0NSwwLDAsMCwuOTQ0OC45NDg4bC0uNTE4NCwxLjI0NzIsMi4yMTQ0LjkyMDguNTE4NC0xLjI0NjRhNC42Nzk1Miw0LjY3OTUyLDAsMCwwLC42NzQ0LjA0OCw0LjczOTcyLDQuNzM5NzIsMCwwLDAsLjY2NTYtLjA0NjRMOS4xNzYsMTRsMi4yMTc2LS45MTM2LS41MTQ0LTEuMjQ4OGE0LjgyODIyLDQuODI4MjIsMCwwLDAsLjk0OTYtLjk0NDhsMS4yNDU2LjUxODQuOTIxNi0yLjIxNDQtMS4yNDcyLS41MTg0YTQuNzI5ODQsNC43Mjk4NCwwLDAsMCwuMDAyNC0xLjM0TDE0LDYuODI0bC0uOTE0NC0yLjIxNzYtMS4yNDg4LjUxNDRhNC43Mzg5MSw0LjczODkxLDAsMCwwLS45NDQ4LS45NDg4bC41MTg0LTEuMjQ2NEw5LjE5NzYsMi4wMDQsOC42Nzg0LDMuMjUxMmE0LjcxNCw0LjcxNCwwLDAsMC0uNjc2OC0uMDQ4OCw0LjgwOCw0LjgwOCwwLDAsMC0uNjYyNC4wNDY0WiIvPgogICAgICA8cGF0aCBpZD0idmlkZW8tcGFuZWwiIGZpbGw9IiMwMDAiIHRyYW5zZm9ybT0ic2NhbGUoMTQuMjIyMjIyMjIyMikiIGQ9Ik01OS41MiwyNi4zMzQxNjI3IEM1OS41MiwyNi4zMzQxNjI3IDU5LjA1MDUsMjMuMDAzMTk5IDU3LjYxMiwyMS41MzYzNjY1IEM1NS43ODY1LDE5LjYxMDI5OSA1My43NDA1LDE5LjYwMTIzNTIgNTIuODAzLDE5LjQ4OTQ0NzcgQzQ2LjA4NiwxOSAzNi4wMTA1LDE5IDM2LjAxMDUsMTkgTDM1Ljk4OTUsMTkgQzM1Ljk4OTUsMTkgMjUuOTE0LDE5IDE5LjE5NywxOS40ODk0NDc3IEMxOC4yNTgsMTkuNjAxMjM1MiAxNi4yMTM1LDE5LjYxMDI5OSAxNC4zODY1LDIxLjUzNjM2NjUgQzEyLjk0OCwyMy4wMDMxOTkgMTIuNDgsMjYuMzM0MTYyNyAxMi40OCwyNi4zMzQxNjI3IEMxMi40OCwyNi4zMzQxNjI3IDEyLDMwLjI0NjcyMzIgMTIsMzQuMTU3NzczMSBMMTIsMzcuODI1NjA5OCBDMTIsNDEuNzM4MTcwMyAxMi40OCw0NS42NDkyMjAyIDEyLjQ4LDQ1LjY0OTIyMDIgQzEyLjQ4LDQ1LjY0OTIyMDIgMTIuOTQ4LDQ4Ljk4MDE4MzkgMTQuMzg2NSw1MC40NDcwMTY1IEMxNi4yMTM1LDUyLjM3MzA4MzkgMTguNjEyLDUyLjMxMjY1ODMgMTkuNjgsNTIuNTEzNTczNiBDMjMuNTIsNTIuODg1MTkxMyAzNiw1MyAzNiw1MyBDMzYsNTMgNDYuMDg2LDUyLjk4NDg5MzYgNTIuODAzLDUyLjQ5NTQ0NTkgQzUzLjc0MDUsNTIuMzgyMTQ3OCA1NS43ODY1LDUyLjM3MzA4MzkgNTcuNjEyLDUwLjQ0NzAxNjUgQzU5LjA1MDUsNDguOTgwMTgzOSA1OS41Miw0NS42NDkyMjAyIDU5LjUyLDQ1LjY0OTIyMDIgQzU5LjUyLDQ1LjY0OTIyMDIgNjAsNDEuNzM4MTcwMyA2MCwzNy44MjU2MDk4IEw2MCwzNC4xNTc3NzMxIEM2MCwzMC4yNDY3MjMyIDU5LjUyLDI2LjMzNDE2MjcgNTkuNTIsMjYuMzM0MTYyNyBMNTkuNTIsMjYuMzM0MTYyNyBaIi8+CiAgICAgIDxwYXRoIGlkPSJwbGF5LXRyaWFuZ2xlIiBmaWxsPSIjZmZmIiB0cmFuc2Zvcm09InNjYWxlKDE0LjIyMjIyMjIyMjIpIiBkPSJNMzEuMDQ0LDQyLjI2OTkxNiBMMzEuMDQyNSwyOC42ODc3NDE2IEw0NC4wMTE1LDM1LjUwMjI0MzcgTDMxLjA0NCw0Mi4yNjk5MTYgWiIvPgogICAgPC9tYXNrPgogIDwvZGVmcz4KICA8cmVjdCB3aWR0aD0iMTAyNCIgaGVpZ2h0PSIxMDI0IiBmaWxsPSIjZmZmIiBtYXNrPSJ1cmwoI3N1aXRlLWxvZ28tbWFzaykiLz4KPC9zdmc+Cg==","recommendedExtensions":[{"id":"ryd","name":"Return YouTube Dislike","description":"Shows estimated dislike counts beside YouTube’s dislike button.","note":"Counts are estimates from community data, not an official live YouTube count.","url":"https://returnyoutubedislike.com/install","logo":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAACg0lEQVRo3u2ZP2gTURzHP5eLSgNV1GqkClksomiHViFKaEENLl0USweHomARpAhxaIfSqWCXLlKHIlTQyWwuThUHSwsFm2qgHjhpQa2iLkWCRn8OOaEeueZy//IO8oUbDu73e9/P77137707aKqx0mo9IHAJyAEngJ0+tv0TMIB7wH0NpErbV4EjNvG/gXwt82MCEsL1QCzFFMg6iHu/lflOgXJIACIwYGn/mpO42BYdcBvQQxzO190ExWyqn8RSkRB0zDcA4AawI2SAmC9BAttNgEioGvUAcCDKAMOOo6enob9fHQCBM8Apx9EdHZDPw+IipNNK9MAtV1nSaVhYqMCkUo0BEDgIXHS/KdEqw2l1FSYnobU19B64CWzznDGRgJERMAwYGgJdDx5AoMXtSmir9naYmYGlJejtDbwHrgBtgbTQ1QUTE5BMBgowHEj2tTUYHISeHlhfD6SJuMBZoNPXrBsbMDVVmcylUqBzIG5OXn9ULsPsLIyPB1bxagDnfMk0Nwe5HBSLoa8DuzxlMAzo64NsNnTz/xYw96eoTEZE1/06kX1ycyKLe6Kfn1dyNxopxYA/UQd4F3WAR4p4EbcAd4DnCgB8sNx/dhDzNq5BSeCCeZC/DBxyaSDl8TvSY8v9U2AU6LZ5/gdw16++bxH45WENeCHhf8b5D+C0B/MvBXY3eh046TJuGchq8L3RAN0uYgqm+W8qvP+KdQ6bZYE9qry8E3VO4IIy5k2ATJ3m96q2mXM6/leA8xp8VWovIvDQQeVX/K58mBO4oKx5E+Bjjcq3obIEntiYf6W8eRPgsMAXi/nXAvsic6gQOLppKL2RCP3h2QxxXOCZwH6aaio6+gvdnzYIGXJx8wAAAABJRU5ErkJggg=="},{"id":"sponsorblock","name":"SponsorBlock","description":"Skips community-marked sponsor segments, intros and other optional categories.","note":"Complements the Suite without replacing its player or queue controls.","url":"https://sponsor.ajay.app/","logo":"data:image/png;base64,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"},{"id":"dearrow","name":"DeArrow","description":"Replaces sensational titles and thumbnails with community alternatives.","note":"Optional: changes titles and thumbnails. Check the project website for activation and pricing.","url":"https://dearrow.ajay.app/","logo":"data:image/png;base64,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"},{"id":"ublock","name":"uBlock Origin","description":"Blocks adverts, trackers and unwanted requests using filter lists.","note":"Works best on Firefox and Firefox-based browsers. Full uBlock Origin is no longer available in Chrome; uBlock Origin Lite is a separate project.","url":"https://github.com/gorhill/uBlock","logo":"data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9Im5vIj8+CjxzdmcKICAgeG1sbnM6ZGM9Imh0dHA6Ly9wdXJsLm9yZy9kYy9lbGVtZW50cy8xLjEvIgogICB4bWxuczpjYz0iaHR0cDovL2NyZWF0aXZlY29tbW9ucy5vcmcvbnMjIgogICB4bWxuczpyZGY9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkvMDIvMjItcmRmLXN5bnRheC1ucyMiCiAgIHhtbG5zOnN2Zz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciCiAgIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIKICAgeG1sbnM6eGxpbms9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGxpbmsiCiAgIHZlcnNpb249IjEuMSIKICAgdmlld0JveD0iMCAwIDEyOCAxMjgiCiAgIGhlaWdodD0iMTI4IgogICB3aWR0aD0iMTI4Ij4KICA8ZwogICAgIHN0eWxlPSJkaXNwbGF5OmlubGluZTtvcGFjaXR5OjEiPgogICAgPGcKICAgICAgIHN0eWxlPSJmaWxsOiM4MDAwMDA7ZmlsbC1vcGFjaXR5OjE7c3Ryb2tlOiNmZmZmZmY7c3Ryb2tlLXdpZHRoOjEuNjIxMDA3NDQ7c3Ryb2tlLWxpbmVjYXA6cm91bmQ7c3Ryb2tlLW1pdGVybGltaXQ6NDtzdHJva2Utb3BhY2l0eToxO3N0cm9rZS1kYXNoYXJyYXk6bm9uZTtkaXNwbGF5OmlubGluZSIKICAgICAgIHRyYW5zZm9ybT0ibWF0cml4KDAuNjc3ODY1NCwwLDAsMC41NjE0MTgyOCwtMjQxLjA3NTM3LC0yNDcuMjc3MTIpIiAvPgogICAgPGcKICAgICAgIHRyYW5zZm9ybT0ibWF0cml4KC0wLjY5NDUyMDMsMCwwLDAuNTYxMDk2ODcsMzc1LjAyOTY0LC0yNDcuNDI5NDcpIgogICAgICAgc3R5bGU9ImZpbGw6IzgwMDAwMDtmaWxsLW9wYWNpdHk6MTtzdHJva2U6I2ZmZmZmZjtzdHJva2Utd2lkdGg6MS42MDE5MTE3ODAwMDAwMDAwMTtzdHJva2UtbGluZWNhcDpyb3VuZDtzdHJva2UtbWl0ZXJsaW1pdDo0O3N0cm9rZS1vcGFjaXR5OjE7c3Ryb2tlLWRhc2hhcnJheTpub25lO2Rpc3BsYXk6aW5saW5lO3N0cm9rZS1saW5lam9pbjpyb3VuZCI+CiAgICAgIDxwYXRoCiAgICAgICAgIGQ9Im0gNDQ3LjgzMzc2LDY2OS4wOTkyMSBjIC04MC42MzExOSwtNTcuMDMxMTUgLTgwLjYzMTE5LC01Ny4wMzExNSAtODAuNjMxMTksLTE5OS42MDkwMyAzNC41NTYyMywwIDQ2LjA3NDk3LDAgODAuNjMxMTksLTI4LjUxNTU4IG0gMCwyMjguMTI0NjEgYyA4MC42MzEyLC01Ny4wMzExNSA4MC42MzEyLC01Ny4wMzExNSA4MC42MzEyLC0xOTkuNjA5MDMgLTM0LjU1NjIzLDAgLTQ2LjA3NDk3LDAgLTgwLjYzMTIsLTI4LjUxNTU4IgogICAgICAgICBzdHlsZT0iZmlsbDojODAwMDAwO2ZpbGwtb3BhY2l0eToxO2ZpbGwtcnVsZTpub256ZXJvO3N0cm9rZTojZmZmZmZmO3N0cm9rZS13aWR0aDoxLjYwMTkxMTc4O3N0cm9rZS1saW5lY2FwOnJvdW5kO3N0cm9rZS1saW5lam9pbjpyb3VuZDtzdHJva2UtbWl0ZXJsaW1pdDo0O3N0cm9rZS1vcGFjaXR5OjE7c3Ryb2tlLWRhc2hhcnJheTpub25lIiAvPgogICAgPC9nPgogIDwvZz4KICA8ZwogICAgIHRyYW5zZm9ybT0idHJhbnNsYXRlKC0xNy44NzI1NDgsLTE3LjMyNTM1KSIKICAgICBzdHlsZT0iZGlzcGxheTppbmxpbmUiPgogICAgPGVsbGlwc2UKICAgICAgIHRyYW5zZm9ybT0ibWF0cml4KDEuMzMzMzMzNSwwLDAsMS4zMzMzMzM0LC00Mi4yOTA4NjIsLTMxLjEwODQ2MSkiCiAgICAgICByeT0iMTIiCiAgICAgICByeD0iMTEuOTk5OTk5IgogICAgICAgY3k9IjgxLjMyNTM1NiIKICAgICAgIGN4PSIxMDIuMTIyNTQiCiAgICAgICBzdHlsZT0iZmlsbDpub25lO3N0cm9rZTojZmZmZmZmO3N0cm9rZS13aWR0aDo1Ljk5OTk5OTUyO3N0cm9rZS1taXRlcmxpbWl0OjQ7c3Ryb2tlLW9wYWNpdHk6MTtzdHJva2UtZGFzaGFycmF5Om5vbmU7ZGlzcGxheTppbmxpbmU7IiAvPgogICAgPGcKICAgICAgIHN0eWxlPSJmaWxsOiNmZmZmZmY7ZmlsbC1vcGFjaXR5OjE7c3Ryb2tlOiNmZmZmZmY7c3Ryb2tlLXdpZHRoOjEuOTk5OTk5OTY5OTk5OTk5OTY7c3Ryb2tlLW1pdGVybGltaXQ6NDtzdHJva2Utb3BhY2l0eToxO3N0cm9rZS1kYXNoYXJyYXk6bm9uZSIKICAgICAgIHRyYW5zZm9ybT0ic2NhbGUoMS4wMDE4MDI2LDAuOTk4MjAwNjcpIj4KICAgICAgPHBhdGgKICAgICAgICAgZD0ibSA4MS43MjUyMyw4MS40NzE5NDUgYyAwLDExLjAxOTgyOCAtNC45OTEwMDMsMTYuMDI4ODQxIC0xNS45NzEyMSwxNi4wMjg4NDEgLTEwLjk4MDIwNywwIC0xNS45NzEyMSwtNS4wMDkwMTMgLTE1Ljk3MTIxLC0xNi4wMjg4NDEgbCAwLC0yNC4wNDMyNjIgNy45ODU2MDUsMCAwLDI0LjA0MzI2MiBjIDAsNy4wMTI2MTggMC45OTgyLDguMDE0NDIxIDcuOTg1NjA1LDguMDE0NDIxIDYuOTg3NDA0LDAgNy45ODU2MDUsLTEuMDAxODAzIDcuOTg1NjA1LC04LjAxNDQyMSBsIDAsLTI0LjA0MzI2MiA3Ljk4NTYwNSwwIHoiCiAgICAgICAgIHN0eWxlPSJmaWxsOiNmZmZmZmY7c3Ryb2tlOiNmZmZmZmY7c3Ryb2tlLXdpZHRoOjA7c3Ryb2tlLWxpbmVjYXA6c3F1YXJlO3N0cm9rZS1saW5lam9pbjptaXRlcjtzdHJva2UtbWl0ZXJsaW1pdDo0O3N0cm9rZS1kYXNoYXJyYXk6bm9uZTsiIC8+CiAgICA8L2c+CiAgPC9nPgo8L3N2Zz4K"}]},
     createSettingsDialog: function createSettingsDialog(document) {
   function element(tag, attributes = {}, ...children) {
     const node = document.createElement(tag);
@@ -5818,6 +6046,7 @@
         element("p", { id: id("settings-status"), role: "status", hidden: true }),
         button("save-preview", "Save", "text-button primary")))));
 },
+    performanceMonitor,
     createSettingsSupportPanel: function createSettingsSupportPanel(document, suite, hooks) {
   const node = (tag, text = '', attributes = {}) => {
     const element = document.createElement(tag);
@@ -5843,7 +6072,7 @@
 
   const troubleshooting = node('section', '', { 'aria-labelledby': 'ytms-support-heading' });
   const supportHeading = node('h3', 'Troubleshooting', { id: 'ytms-support-heading' });
-  const supportNote = node('p', 'A local snapshot of module health and the last video-menu check. Reports exclude account data, video titles, URLs, channel IDs and raw error messages. Nothing is sent automatically. Timing diagnostics remain off.', { class: 'section-note' });
+  const supportNote = node('p', 'A local snapshot of module health and the last video-menu check. Reports exclude account data, video titles, URLs, channel IDs and raw error messages. Nothing is sent automatically. Performance samples stay separate from this report.', { class: 'section-note' });
   const refreshButton = button('refresh-support', 'Refresh report');
   const copyButton = button('copy-support', 'Copy report');
   const supportActions = node('div', '', { class: 'support-actions' }); supportActions.append(refreshButton, copyButton);
@@ -5854,6 +6083,58 @@
   const supportStatus = node('p', '', { id: 'ytms-support-status', class: 'section-note', role: 'status' });
   troubleshooting.append(supportHeading, supportNote, summary, supportActions, report, supportStatus);
   root.append(backup, troubleshooting);
+  const monitor = suite.performanceMonitor;
+  const performanceSection = node('section', '', {'aria-labelledby':'ytms-performance-heading'});
+  const performanceHeading = node('h3', 'Local performance monitor', {id:'ytms-performance-heading'});
+  const instructions = node('p', 'Start a 60-second sample, close settings and use YouTube normally. Return here to see which Suite components spent the most time responding to page changes. Results stay in this tab until cleared or the page unloads.', {class:'section-note'});
+  const capture = button('performance-capture', 'Start sample');
+  const update = button('performance-refresh', 'Refresh results');
+  const clear = button('performance-clear', 'Clear results');
+  const controls = node('div', '', {class:'support-actions'});
+  controls.append(capture, update, clear);
+  const status = node('p', '', {class:'section-note',role:'status',id:'ytms-performance-status'});
+  const results = node('div', '', {id:'ytms-performance-results'});
+  performanceSection.append(performanceHeading, instructions, controls, status, results);
+  if (monitor) root.append(performanceSection);
+  function renderPerformance() {
+    if (!monitor) return;
+    const sample = monitor.snapshot();
+    capture.textContent = sample?.active ? 'Stop sample' : sample ? 'Start new sample' : 'Start sample';
+    clear.disabled = !sample;
+    update.disabled = !sample?.active;
+    results.replaceChildren();
+    if (!sample) {
+      status.textContent = 'Off by default. No URLs, titles or account details are collected.';
+      return;
+    }
+    status.textContent = [sample.active ? 'Recording' : 'Stopped', sample.seconds + ' s',
+      sample.batches + ' batches', sample.records + ' page changes'].join(' · ');
+    if (!sample.rows.length) return;
+    const table = node('table');
+    const header = node('tr');
+    for (const label of ['Component','Calls','Changes','Total (ms)','Peak (ms)']) header.append(node('th', label, {scope:'col'}));
+    const head = node('thead'), body = node('tbody');
+    head.append(header);
+    table.append(head, body);
+    for (const row of sample.rows) {
+      const tr = node('tr');
+      tr.append(node('th', row.label, {scope:'row'}));
+      for (const value of [row.calls,row.records,row.total.toFixed(2),row.peak.toFixed(2)]) tr.append(node('td', String(value)));
+      body.append(tr);
+    }
+    results.append(table, node('p', 'Times cover synchronous callbacks routed through the Suite’s shared observer. Separate observers and deferred work are excluded. Peak is the longest call. Several components can respond to one change. Browser timer precision can round short calls to zero.', {class:'section-note'}));
+  }
+  capture.addEventListener('click', event => {
+    if (!event.isTrusted || !isActive()) return;
+    if (monitor.snapshot()?.active) monitor.stop();
+    else monitor.start(() => { if (isActive()) renderPerformance(); });
+    renderPerformance();
+  });
+  update.addEventListener('click', event => { if (event.isTrusted && isActive()) renderPerformance(); });
+  clear.addEventListener('click', event => {
+    if (!event.isTrusted || !isActive()) return;
+    monitor.clear(); renderPerformance(); capture.focus();
+  });
 
   let token = null;
   let updatePreview = null;
@@ -5875,6 +6156,7 @@
     backupStatus.textContent = text; backupStatus.classList.toggle('support-error', error);
   }
   function refresh() {
+    renderPerformance();
     const snapshot = suite.support.snapshot();
     report.value = JSON.stringify(snapshot, null, 2);
     // Descriptions are provided by the sanitising service, not page content.
@@ -6036,7 +6318,7 @@
       disposed = false; clearPreview(); setBackupStatus('');
       report.value = ''; summary.textContent = ''; supportStatus.textContent = '';
     },
-    close() { disposed = true; clearPreview(); clearDownload(); },
+    close() { disposed = true; results.replaceChildren(); status.textContent = ''; clearPreview(); clearDownload(); },
   });
 },
     createSettingsExtraControls: function createSettingsExtraControls(document, window, suite, dialog) {
@@ -6122,6 +6404,12 @@
     markerPreparing = false;
     markerStatus.textContent = result.ok ? 'Preview ready. Save image to apply it.' : result.error;
     if (result.ok) { markerDraft = result.value; markerChanged = true; }
+    else {
+      file.value = '';
+      if (markerDraft) markerStatus.textContent += markerChanged
+        ? ' The previous preview is still selected. Save image will use that preview.'
+        : ' Your saved image is still shown.';
+    }
     renderMarker();
   });
   markerSize.addEventListener('input', () => {
@@ -6171,18 +6459,23 @@
   const check = button('updates-check', 'Check for updates');
   const saveSource = button('updates-save-source', 'Save release source');
   const resetSource = button('updates-reset-source', 'Remove damaged URL and restore default');
+  const reloadSource = button('updates-reload-source', 'Use saved source');
+  const reviewSource = button('updates-review-source', 'Review my draft');
+  let sourceConflict = false;
   resetSource.hidden = true;
   saveSource.disabled = true;
   let trustedSourceDraft = null, sourceGeneration = 0, damagedSource = null;
   function renderSource() {
+    reloadSource.hidden = reviewSource.hidden = !sourceConflict;
+    reviewSource.disabled = trustedSourceDraft === null || source.value !== trustedSourceDraft;
     resetSource.hidden = !damagedSource;
     resetSource.disabled = sourceSaving;
     source.disabled = Boolean(damagedSource);
-    saveSource.disabled = sourceSaving || Boolean(damagedSource) || trustedSourceDraft === null || trustedSourceDraft === sourceBaseline;
+    saveSource.disabled = sourceConflict || sourceSaving || Boolean(damagedSource) || trustedSourceDraft === null || trustedSourceDraft === sourceBaseline;
   }
   const install = make('a', 'updates-install', 'Install update'); install.className = 'text-button extension-link';
   install.target = '_blank'; install.rel = 'noopener noreferrer'; install.hidden = true;
-  updateActions.append(saveSource, check, install, resetSource);
+  updateActions.append(saveSource, check, install, resetSource, reloadSource, reviewSource);
   const updateStatus = make('p', 'updates-status'); updateStatus.className = 'section-note'; updateStatus.setAttribute('role', 'status');
   updates.append(updatesHeading, updatesNote, sourceLabel, source, latest, updateActions, updateStatus); find('section-credits').append(updates);
   function cancelUpdate() {
@@ -6192,10 +6485,26 @@
     ++sourceGeneration;
     cancelUpdate(); latest.textContent = 'Latest version: Not checked'; updateStatus.textContent = '';
     trustedSourceDraft = event.isTrusted ? source.value : null;
+    if (source.value === sourceBaseline) sourceConflict = false;
+    if (sourceConflict) explainConflict();
     renderSource();
+  });
+  function explainConflict() {
+    updateStatus.textContent = 'The release source changed in another window. Choose Use saved source to discard your draft or Review my draft before saving.';
+  }
+  reloadSource.addEventListener('click', event => {
+    if (!event.isTrusted || !opened || !sourceConflict || sourceSaving) return;
+    source.value = sourceBaseline; trustedSourceDraft = null; sourceConflict = false;
+    renderSource(); source.focus(); updateStatus.textContent = 'Saved release source loaded.';
+  });
+  reviewSource.addEventListener('click', event => {
+    if (!event.isTrusted || !opened || !sourceConflict || sourceSaving || trustedSourceDraft === null || source.value !== trustedSourceDraft) return;
+    sourceConflict = false; renderSource(); source.focus();
+    updateStatus.textContent = 'Review your draft. Save release source will replace the source saved in the other window.';
   });
   async function persistSource(event) {
     if (!event.isTrusted || !opened || sourceSaving) return;
+    if (sourceConflict) return explainConflict();
     const reset = event.currentTarget === resetSource;
     if (reset ? !damagedSource : damagedSource || trustedSourceDraft === null || trustedSourceDraft !== source.value) return;
     const token = sourceGeneration, confirmed = trustedSourceDraft, baseline = sourceBaseline;
@@ -6213,6 +6522,10 @@
     if (!opened || token !== sourceGeneration) return;
     if (saved.unconfirmed) { updateStatus.textContent = 'Release source written but unconfirmed. Reopen settings to review it before making further changes.'; return; }
     if (!saved.ok) { updateStatus.textContent = saved.conflict ? 'The release source is still synchronising or changed in another window. Keep your draft and try again.' : saved.error; return; }
+    if (reset && source.value !== baseline && source.value !== saved.url) {
+      sourceBaseline = saved.url; damagedSource = null; sourceConflict = true;
+      renderSource(); explainConflict(); return;
+    }
     source.value = sourceBaseline = saved.url;
     damagedSource = null; trustedSourceDraft = null; renderSource();
     updateStatus.textContent = saved.url ? `Release source saved. Checks use ${new URL(saved.url).host}.` : 'Release source cleared.';
@@ -6223,6 +6536,7 @@
     if (!event.isTrusted || !opened || sourceSaving) return;
     cancelUpdate();
     latest.textContent = 'Latest version: Not checked';
+    if (sourceConflict) return explainConflict();
     if (source.value !== sourceBaseline) { updateStatus.textContent = 'Save the edited release source before checking.'; return; }
     const token = updateGeneration; check.disabled = true; updateStatus.textContent = 'Checking for updates…';
     const result = await suite.updates.check();
@@ -6249,10 +6563,13 @@
     const hasDraft = source.value !== sourceBaseline;
     cancelUpdate(); latest.textContent = 'Latest version: Not checked';
     const result = suite.updates.readSource();
-    if (!hasDraft && result.ok) source.value = result.url;
-    sourceBaseline = result.ok ? result.url : '';
+    if (!hasDraft) source.value = result.ok ? result.url : '';
+    if (result.ok || !hasDraft) sourceBaseline = result.ok ? result.url : '';
     damagedSource = result.canReset ? result : null;
-    trustedSourceDraft = null; renderSource();
+    sourceConflict = result.ok && source.value !== sourceBaseline;
+    if (!hasDraft || source.value !== trustedSourceDraft) trustedSourceDraft = null;
+    renderSource();
+    if (sourceConflict) return explainConflict();
     updateStatus.textContent = result.ok ? 'The release source changed in another window. Check again before installing.' : result.error;
   }
   for (const section of [marker, updates]) {
@@ -6270,7 +6587,7 @@
       ++sourceGeneration;
       const result = suite.updates.readSource(); source.value = sourceBaseline = result.ok ? result.url : '';
       damagedSource = result.canReset ? result : null;
-      trustedSourceDraft = null; renderSource();
+      sourceConflict = false; trustedSourceDraft = null; renderSource();
       unsubscribeStorage?.();
       if (suite.storage?.subscribe) unsubscribeStorage = suite.storage.subscribe(sourceChanged);
       else {
@@ -6340,8 +6657,15 @@
     enabled.checked = visible && draft.enabled;
     ack.checked = visible && acknowledged;
   }
+  function pendingRevision() {
+    return available && !isDirty() ? baseline.pendingRevision : null;
+  }
+  function savedStatus() {
+    return pendingRevision() ? 'This JavaScript was written but not confirmed. Review the saved code and retry confirmation. Enabled code can run only on a later full page load.' : statuses[service.status];
+  }
   function render() {
-    const canRepair = available && draft.enabled && service.status === 'coordination-missing';
+    save.textContent = pendingRevision() ? 'Retry confirmation' : 'Save JavaScript';
+    const canRepair = pendingRevision() || available && draft.enabled && service.status === 'coordination-missing';
     save.disabled = !visible || saving || (!isDirty() && !canRepair) || draft.enabled && (!acknowledged || !draft.code.trim());
     ackLabel.hidden = !visible || !draft.enabled;
     discard.disabled = !visible || saving;
@@ -6354,7 +6678,7 @@
     draft = available ? { ...baseline.value } : { enabled: false, code: '' };
     acknowledged = false; loaded = true;
     syncEditor();
-    message.textContent = available ? statuses[service.status] : baseline.error;
+    message.textContent = available ? savedStatus() : baseline.error;
     render();
   }
   function close() {
@@ -6372,10 +6696,10 @@
     if (!loaded) loadSaved();
     else {
       syncEditor(); render();
-      if (available && !saving && !isDirty()) message.textContent = statuses[service.status];
+      if (available && !saving && !isDirty()) message.textContent = savedStatus();
     }
     unsubscribe = service.subscribe(() => {
-      if (!saving && !isDirty() && available) message.textContent = statuses[service.status];
+      if (!saving && !isDirty() && available) message.textContent = savedStatus();
       render();
     });
   }
@@ -6399,7 +6723,7 @@
     const request = generation;
     saving = true; render();
     let result;
-    try { result = await service.save({ ...draft }, baseline.raw, acknowledged); }
+    try { result = await service.save({ ...draft }, baseline.raw, acknowledged, pendingRevision()); }
     catch { result = { ok: false, error: 'JavaScript could not be saved. Keep your draft and try again.' }; }
     finally { saving = false; render(); }
     if (request !== generation) {
@@ -6423,6 +6747,13 @@
   const popupSelector = 'ytd-menu-popup-renderer, yt-sheet-view-model';
   const rowSelector = 'ytd-menu-service-item-renderer, ytd-menu-navigation-item-renderer, ytd-menu-service-item-download-renderer, yt-list-item-view-model, yt-download-list-item-view-model';
   const popups = new WeakMap(), bindings = new WeakMap(), conflict = Symbol('conflicting native model');
+  // If a layout could not be undone, an opaque surviving node no longer
+  // proves its native slot. A fresh stamp must replace it or expose its model.
+  const ambiguous = new WeakSet();
+  function invalidate(popup, rows) {
+    forget(popup);
+    for (const row of rows) ambiguous.add(row);
+  }
   const controller = node => node?.polymerController || node?.getPolymerController?.() || node;
   function signature(value) {
     try {
@@ -6459,7 +6790,15 @@
       typeof ids[0] === 'string' && /^[\w-]{11}$/.test(ids[0]) &&
       (command.videoId === undefined || command.videoId === ids[0]);
   }
-  function rowMatches(row, item, sheet) {
+  function labelConflict(row, item, items) {
+    // A retained opaque node may have been redrawn in its new slot. An
+    // exact sibling title can veto ownership, never establish it.
+    const expected = item?.listItemViewModel?.title?.content;
+    if (typeof expected !== 'string' || !expected) return false;
+    const label = row.textContent?.trim();
+    return Boolean(label && label !== expected && items.some(other => other?.listItemViewModel?.title?.content === label));
+  }
+  function rowMatches(row, item, sheet, items) {
     const fields = sheet ? ['downloadListItemViewModel', 'listItemViewModel'] :
       ['menuServiceItemRenderer', 'menuNavigationItemRenderer', 'menuServiceItemDownloadRenderer'];
     if (fields.filter(key => item?.[key] !== undefined).length !== 1) return false;
@@ -6475,7 +6814,7 @@
     if (bound === conflict) return false;
     // Native sheet rows can have an opaque model. Only the original, complete
     // native stamp can establish their slot; get() never infers a new slot.
-    if (sheet && (!bound || typeof bound !== 'object')) return true;
+    if (sheet && (!bound || typeof bound !== 'object')) return !ambiguous.has(row) && !labelConflict(row, item, items);
     if (!sheet) return bound === expected;
     const stamp = signature(expected);
     return stamp !== null && stamp === signature(normalise(bound));
@@ -6496,8 +6835,8 @@
           new Set(items).size !== items.length || !Array.isArray(rows) || rows.length !== items.length) return false;
       const actual = nativeRows(popup), parent = rows[0]?.parentElement, stamp = signature(items);
       if (!parent || stamp === null || actual.length !== rows.length || actual.some((row, i) => row !== rows[i]) ||
-          rows.some((row, i) => row.parentElement !== parent || !rowMatches(row, items[i], sheet))) return false;
-      const record = { popup, data, items, sourceItems: [...items], rows: [...rows], parent, sheet, stamp };
+          rows.some((row, i) => row.parentElement !== parent || !rowMatches(row, items[i], sheet, items))) return false;
+      const record = { popup, data, items, sourceItems: [...items], rows: [...rows], parent, sheet };
       const entries = rows.map((row, i) => ({ record, row, item: items[i], stamp: signature(items[i]),
         target: row.getAttribute('data-target-id'), queue: queueItem(items[i]) }));
       if (entries.some(entry => entry.stamp === null)) return false;
@@ -6513,17 +6852,18 @@
         row.getAttribute('data-target-id') !== entry.target || model(popup) !== record.data ||
         (record.sheet ? record.data.content?.listViewModel?.listItems : record.data.items) !== record.items ||
         record.items.length !== record.sourceItems.length || record.items.some((item, i) => item !== record.sourceItems[i]) ||
-        !record.items.includes(entry.item) || !rowMatches(row, entry.item, record.sheet)) return false;
+        !record.items.includes(entry.item) || !rowMatches(row, entry.item, record.sheet, record.items)) return false;
     const actual = nativeRows(popup);
     return actual.length === record.rows.length && actual.every(node => record.rows.includes(node) && node.parentElement === record.parent) &&
-      record.rows.every((node, i) => rowMatches(node, record.items[i], record.sheet));
+      record.rows.every((node, i) => rowMatches(node, record.items[i], record.sheet, record.items));
   }
   function get(row, popup = row?.closest?.(popupSelector)) {
     try {
-      const entry = bindings.get(row), record = entry?.record;
-      // The popup can refresh its own metadata without restamping its actions.
-      // owns() still requires the same popup model, list, items and row hosts.
-      if (!owns(entry, popup) || signature(record.items) !== record.stamp || signature(entry.item) !== entry.stamp) return null;
+      const entry = bindings.get(row);
+      // Sibling labels can update in place. Keep the entire list's identity
+      // and binding checks, but compare content only for the selected action.
+      if (!owns(entry, popup) || signature(entry.item) !== entry.stamp) return null;
+      const { record } = entry;
       return { item: entry.item, data: record.data, items: record.items, sheet: record.sheet };
     } catch { return null; }
   }
@@ -6536,7 +6876,7 @@
       return Boolean(entry?.queue && owns(entry, popup) && queueItem(entry.item) && !get(row, popup));
     } catch { return false; }
   }
-  return Object.freeze({ capture, get, forget, isStaleQueueAction });
+  return Object.freeze({ capture, get, forget, invalidate, isStaleQueueAction, labelConflict });
 })({ document, window });
   }
   const coordinationKey = storage.namespaceKey;
@@ -6569,7 +6909,7 @@
       const value = JSON.parse(raw);
       if (!value || Array.isArray(value) || Object.keys(value).length !== 3 || value.version !== 1 ||
           typeof value.enabled !== 'boolean' || typeof value.code !== 'string' || value.code.length > maxLength) throw new Error();
-      return { ok: true, raw, value: { enabled: value.enabled, code: value.code } };
+      return { ok: true, raw, value: { enabled: value.enabled, code: value.code }, pendingRevision: write.pendingRevision?.(raw, true) };
     } catch { return { ok: false, error: 'Saved JavaScript is unavailable or incompatible. It has been left unchanged.' }; }
   }
   const initial = read();
@@ -6579,7 +6919,8 @@
     // still has page access and must be treated as fully trusted code.
     return new CompileFunction('"use strict";\n' + code);
   }
-  async function save(value, expectedRaw, acknowledged) {
+  let pendingRetry = null;
+  async function save(value, expectedRaw, acknowledged, pendingRevision = null) {
     if (!value || typeof value.enabled !== 'boolean' || typeof value.code !== 'string' || value.code.length > maxLength) {
       return { ok: false, error: 'Enter JavaScript no longer than 65,536 characters.' };
     }
@@ -6590,7 +6931,18 @@
       try { compile(checked.code); }
       catch { return { ok: false, error: 'JavaScript could not be compiled. Check its syntax and whether this page allows dynamic scripts.' }; }
     }
-    const result = await write(() => {
+    const requested = JSON.stringify({ version: 1, ...checked });
+    const sameRetry = pendingRetry && pendingRetry.baseline === expectedRaw && pendingRetry.value === requested;
+    if (pendingRevision || sameRetry) {
+      if (pendingRevision && requested !== expectedRaw) return { ok: false, conflict: true, error: 'Review the saved JavaScript again before confirming.' };
+      const confirmed = await write.confirmReviewed(pendingRevision || pendingRetry.revision, requested);
+      if (!confirmed.ok) return confirmed;
+      pendingRetry = null;
+      stop();
+      setStatus(checked.enabled ? 'ready-next-load' : 'disabled');
+      return { ok: true, raw: requested, value: checked };
+    }
+    const persist = () => {
       let desired;
       try {
         const current = read();
@@ -6599,7 +6951,7 @@
         if (status === 'coordination-missing' && checked.enabled === current.value.enabled && checked.code === current.value.code) {
           return { ok: true, raw: current.raw, value: checked };
         }
-        desired = JSON.stringify({ version: 1, ...checked });
+        desired = requested;
         setValue(key, desired);
         if (getValue(key, null) !== desired) throw new Error();
         if (status === 'scheduled' && desired !== initial.raw) stop();
@@ -6609,7 +6961,10 @@
         catch { /* Retain the explicit save failure if protected storage is unavailable. */ }
         return { ok: false, error: 'JavaScript could not be saved. Keep your draft and try again.' };
       }
-    });
+    };
+    const result = await (write.writeReviewed ? write.writeReviewed(persist, expectedRaw) : write(persist));
+    if (result.unconfirmed && result.retryRevision) pendingRetry = { baseline: expectedRaw, revision: result.retryRevision, value: requested };
+    else if (result.ok) pendingRetry = null;
     if (result.ok && status === 'coordination-missing') setStatus(checked.enabled ? 'ready-next-load' : 'disabled');
     return result;
   }
@@ -6619,7 +6974,7 @@
     if (skipped || recoveryRequested()) { setStatus('skipped'); return; }
     const current = read();
     if (!current.ok) { setStatus('unavailable'); return; }
-    if (current.raw !== initial.raw) { setStatus('skipped'); return; }
+    if (current.pendingRevision || current.raw !== initial.raw) { setStatus('skipped'); return; }
     if (coordination) {
       try {
         const { key, getRevision } = coordination;
@@ -6652,7 +7007,7 @@
     if (started) return;
     started = true;
     if (!initial.ok) { setStatus('unavailable'); return; }
-    if (skipped) { setStatus('skipped'); return; }
+    if (skipped || initial.pendingRevision) { setStatus('skipped'); return; }
     if (!initial.value.enabled || !initial.value.code.trim()) return;
     setStatus('scheduled');
     window.addEventListener('pagehide', stop, { once: true });
@@ -6806,15 +7161,37 @@
   }
 
   function initialData(html) {
-    const pattern = /(?:\bvar\s+)?\bytInitialData\s*=\s*|window\s*\[\s*["']ytInitialData["']\s*\]\s*=\s*/g;
+    // Only accept a leading native assignment in an inline script. Skip
+    // comments, inert containers and other raw text without executing HTML.
+    const tags = /<!--|<([a-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>/ig;
+    const assignment = /^\s*(?:(?:var\s+)?ytInitialData|window\s*\[\s*["']ytInitialData["']\s*\])\s*=\s*/;
     const values = [];
     let match, attempts = 0;
-    while ((match = pattern.exec(html)) && attempts++ < 8) {
-      let start = pattern.lastIndex;
-      while (/\s/.test(html[start] || '') && start < html.length) start++;
+    while ((match = tags.exec(html)) && attempts < 8) {
+      if (match[0] === '<!--') {
+        const end = html.indexOf('-->', tags.lastIndex);
+        if (end < 0) break;
+        tags.lastIndex = end + 3;
+        continue;
+      }
+      const type = match[1].toLowerCase();
+      if (!['script','style','textarea','title','template','noscript','iframe'].includes(type)) continue;
+      const close = new RegExp('</' + type + '\\s*>', 'ig');
+      close.lastIndex = tags.lastIndex;
+      const end = close.exec(html);
+      if (!end) break;
+      const bodyStart = tags.lastIndex;
+      tags.lastIndex = close.lastIndex;
+      if (type !== 'script') continue;
+      const attrs = attributes(match[0]);
+      if (!attrs || attrs.has('src') || (attrs.get('type') && !/^(?:application|text)\/javascript$/i.test(attrs.get('type')))) continue;
+      const prefix = assignment.exec(html.slice(bodyStart,end.index));
+      if (!prefix) continue;
+      attempts++;
+      const start = bodyStart + prefix[0].length;
       if (html[start] !== '{') continue;
       let depth = 0, quoted = false, escaped = false;
-      for (let index = start; index < html.length; index++) {
+      for (let index = start; index < end.index; index++) {
         const character = html[index];
         if (quoted) {
           if (escaped) escaped = false;
@@ -6825,7 +7202,7 @@
         else if (character === '}' || character === ']') {
           if (--depth === 0) {
             try { const value = JSON.parse(html.slice(start,index + 1)); if (value && typeof value === 'object') values.push(value); } catch { /* Unsupported native data stays unavailable. */ }
-            pattern.lastIndex = index + 1; break;
+            break;
           }
         }
       }
@@ -6975,7 +7352,8 @@
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const clone = value => JSON.parse(JSON.stringify(value));
 
-  function fail(message) { throw new Error(message); }
+  class ValidationError extends Error {}
+  function fail(message) { throw new ValidationError(message); }
 
   function checkObject(value, allowed, required = allowed) {
     if (!value || typeof value !== "object" || Array.isArray(value) ||
@@ -7092,7 +7470,7 @@
       const text = JSON.stringify({ format, version: 1, language: "en-GB", settings: data.values, channelFilters: data.rules }, null, 2);
       return { ok: true, text, summary: summarise(data, data) };
     } catch (error) {
-      return { ok: false, error: error?.message || "The backup could not be created. Browser storage is unavailable." };
+      return { ok: false, error: error instanceof ValidationError ? error.message : "The backup could not be created. Browser storage is unavailable." };
     }
   }
 
@@ -7118,7 +7496,7 @@
       if (same(previous, next)) confirmations.set(token, staged);
       return { ok: true, preview: token, summary };
     } catch (error) {
-      return { ok: false, error: error?.message || "The backup could not be read. No settings were changed." };
+      return { ok: false, error: error instanceof ValidationError ? error.message : "The backup could not be read. No settings were changed." };
     }
   }
 
@@ -7194,7 +7572,7 @@
       const text = JSON.stringify({ format: channelFormat, version: 1, language: "en-GB", channelFilters: rules }, null, 2);
       return { ok: true, text, count: rules.length };
     } catch (error) {
-      return { ok: false, error: error?.message || "Channel filters could not be exported. Browser storage is unavailable." };
+      return { ok: false, error: error instanceof ValidationError ? error.message : "Channel filters could not be exported. Browser storage is unavailable." };
     }
   }
 
@@ -7235,8 +7613,13 @@
       channelPreviews.set(token, { rules: frozen(clone(next)), raw, summary });
       return { ok: true, preview: token, summary };
     } catch (error) {
-      return { ok: false, error: error?.message || "The channel export could not be read. No saved data was changed." };
+      return { ok: false, error: error instanceof ValidationError ? error.message : "The channel export could not be read. No saved data was changed." };
     }
+  }
+
+  function channelPreviewRecord(token) {
+    const staged = channelPreviews.get(token);
+    return staged ? JSON.stringify({ version: 1, rules: staged.rules }) : null;
   }
 
   function restoreChannels(token) {
@@ -7290,7 +7673,7 @@
     return { ok: true, rules: clone(staged.rules), summary: staged.summary };
   }
 
-  return Object.freeze({ exportData, preview, restore, confirmRestore, exportChannels, previewChannels, restoreChannels });
+  return Object.freeze({ exportData, preview, restore, confirmRestore, exportChannels, previewChannels, channelPreviewRecord, restoreChannels });
 })(() => storage, suite.settings, suite.channelAge);
   suite.support = (function createSuiteSupport(document, version, moduleIds) {
   const knownModules = ['commentCleaner', 'feedUiCleaner', 'miniplayerButtonRestorer', 'pageCoherence',
@@ -7371,7 +7754,7 @@
       health, runtimeErrors, videoMenu, coherence };
   }
   return Object.freeze({ snapshot, report: () => JSON.stringify(snapshot(), null, 2) });
-})(document, MASTER_VERSION, STYLE_ORDER);
+})(document, MASTER_VERSION, Object.keys(ENABLED_MODULES));
   suite.playheadMarker = (function createPlayheadMarker({ document, window, getStorage, subscribeStorage }) {
   const key = 'yt-master-suite.playhead-image.v1';
   const defaultSize = 24, maxFileBytes = 2 * 1024 * 1024, maxDataLength = 40000;
@@ -7914,7 +8297,7 @@
     if (!record || typeof record !== 'object' || Array.isArray(record) ||
         Object.keys(record).length !== fields.length || fields.some(field => !Object.hasOwn(record, field)) ||
         record.schemaVersion !== 1 || record.name !== 'YouTube Master Suite' || !versionParts(record.version) ||
-        record.source !== scriptName || !/^[0-9a-f]{64}$/.test(record.sha256) || !scriptSize(record.bytes) ||
+        record.source !== scriptName || typeof record.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(record.sha256) || !scriptSize(record.bytes) ||
         !Number.isSafeInteger(record.characters) || record.characters <= 0 || record.characters > record.bytes ||
         !Number.isInteger(record.registeredModules) || record.registeredModules < 1 || record.registeredModules > 64) {
       fail('The update source returned an incompatible release manifest.');
@@ -8886,6 +9269,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   const attr = 'data-ytms-discovery-hidden', uiAttr = 'data-ytms-discovery-ui-hidden', reasonAttr = 'data-ytms-discovery-reason';
   const owned = new Set(), filteredCards = new Set(), pendingCards = new Set(), badgeNodes = new Set(), viewNodes = new Set(), headings = new Set(), restoredNavigation = new Set(), cardHeadings = new WeakMap(), cardDecorations = new WeakMap(), decorationOwners = new WeakMap(), rootOwned = new Map(), logoRecords = new Map(), attemptedRoutes = new Set();
   const trailerStates = new WeakMap();
+  let removalsPending = false;
   let filmResults = new WeakMap();
   const outerCardSelector = 'ytd-rich-item-renderer,ytd-video-renderer,ytd-grid-video-renderer,ytd-playlist-renderer,ytd-movie-renderer';
   const cardSelector = outerCardSelector+',yt-lockup-view-model';
@@ -8987,6 +9371,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
 
   let viewLocale = null, viewSeparators = null;
   function parseViews(value) {
+    if (/^No views$/i.test(value)) return 0;
     const match = value.normalize('NFKC').match(/^([\d\s.,]+)\s*([KMB])?\s+(?:views?|vues?|Aufrufe|visualizaciones|visualizzazioni|visualizaç(?:ão|ões))$/i);
     if (!match) return null;
     let language = document.documentElement.lang || window.navigator.language || 'en';
@@ -8999,14 +9384,13 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       }
       if (!viewSeparators) return null;
       const { group, decimal } = viewSeparators;
-      let number = match[1].trim().replace(/\s/g,'');
-      if (!/\s/.test(group) && number.includes(group)) {
-        const groups = number.split(decimal)[0].split(group);
-        if (groups.some((part,index) => !/^\d+$/.test(part) || (index > 0 && part.length !== 3))) return null;
-        number = number.split(group).join('');
-      }
-      if (decimal !== '.') number = number.replace(decimal,'.');
-      if (!/^\d+(?:\.\d+)?$/.test(number)) return null;
+      const fields = match[1].trim().split(decimal);
+      if (fields.length > 2 || (fields.length === 2 && !/^\d+$/.test(fields[1]))) return null;
+      const groups = fields[0].split(group);
+      if (!/^\d+$/.test(groups[0]) || (groups.length > 1 &&
+          (groups[0].length > 3 || groups.slice(1).some(part => !/^\d{3}$/.test(part))))) return null;
+      fields[0] = groups.join('');
+      const number = fields.join('.');
       const result = Number(number) * ({K:1000,M:1000000,B:1000000000}[match[2]?.toUpperCase()] || 1);
       return Number.isFinite(result) && result >= 0 && (match[2] || Number.isInteger(result)) ? result : null;
     } catch { return null; }
@@ -9033,11 +9417,12 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   const metadataSelector = '#metadata-line span,.yt-content-metadata-view-model__metadata-text,.ytContentMetadataViewModelMetadataText';
   function filterReason(card) {
     if (!eligibleFeed() || card.closest(excluded) || !card.closest(feedSurface)) return '';
+    const reasons = [];
     if (p.hideFeedAiContent) {
       const badges = card.querySelectorAll('ytd-badge-supported-renderer,yt-badge-view-model,.ytBadgeShapeBadgeText,.yt-badge-shape__text');
       for (const badge of badges) {
         if (canonicalCard(badge) !== card || badge.closest('[hidden],a#video-title,.yt-lockup-metadata-view-model__title,.ytms-discovery-channel-heading')) continue;
-        if (/^(?:AI|Made with AI|AI-generated|Altered or synthetic content)$/i.test(badgeText(badge))) return 'AI-labelled video';
+        if (/^(?:AI|Made with AI|AI-generated|Altered or synthetic content)$/i.test(badgeText(badge))) { reasons.push('AI-labelled video'); break; }
       }
     }
     const badges = p.hideFeedDubbed ? [...card.querySelectorAll('ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost')].filter(node => !node.closest('[hidden]')).map(badgeText) : [];
@@ -9046,21 +9431,21 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const metadata = p.hideFeedVods || p.hideFeedLowViews ? [...card.querySelectorAll(metadataSelector)]
       .filter(node => canonicalCard(node) === card && !node.parentElement.closest(metadataSelector)).map(badgeText) : [];
     const nativeLinks = p.hideFeedPlaylists ? [...card.querySelectorAll('a#thumbnail,a#video-title,a.yt-lockup-view-model__content-image,a.yt-lockup-metadata-view-model__title')] : [];
-    if (p.hideFeedPlaylists && (card.matches('ytd-playlist-renderer') || nativeLinks.some(a => { try { const u = new window.URL(a.href); return u.origin === window.location.origin && u.pathname === '/playlist' && u.searchParams.has('list'); } catch { return false; } }))) return 'Playlist';
-    if (p.hideFeedVods && metadata.some(x => /^Streamed\s.+\sago$/i.test(x))) return 'Stream archive';
-    if (p.hideFeedDubbed && badges.some(x => /^auto[- ]dubbed$/i.test(x))) return 'Auto-dubbed';
+    if (p.hideFeedPlaylists && (card.matches('ytd-playlist-renderer') || nativeLinks.some(a => { try { const u = new window.URL(a.href); return u.origin === window.location.origin && u.pathname === '/playlist' && u.searchParams.has('list'); } catch { return false; } }))) reasons.push('Playlist');
+    if (p.hideFeedVods && metadata.some(x => /^Streamed\s.+\sago$/i.test(x))) reasons.push('Stream archive');
+    if (p.hideFeedDubbed && badges.some(x => /^auto[- ]dubbed$/i.test(x))) reasons.push('Auto-dubbed');
     if (['free','paid','none'].includes(p.filmVisibility)) {
       if (!filmResults.has(card)) filmResults.set(card,classifyFilm(card));
       const film = filmResults.get(card);
-      if (film && (p.filmVisibility === 'none' || film !== 'unknown' && film !== p.filmVisibility)) return 'Film or television';
+      if (film && (p.filmVisibility === 'none' || film !== 'unknown' && film !== p.filmVisibility)) reasons.push('Film or television');
     }
-    if (p.hideFeedCollaborations && (card.hasAttribute('is-collaboration') || [...card.querySelectorAll('.ytContentMetadataViewModelAvatarStack yt-avatar-stack-view-model')].some(stack => stack.querySelectorAll('img').length >= 2))) return 'Collaboration';
+    if (p.hideFeedCollaborations && (card.hasAttribute('is-collaboration') || [...card.querySelectorAll('.ytContentMetadataViewModelAvatarStack yt-avatar-stack-view-model')].some(stack => stack.querySelectorAll('img').length >= 2))) reasons.push('Collaboration');
     if (p.hideFeedLowViews) {
       const values = metadata.map(parseViews).filter(x => x !== null);
       const minimum = Number(p.lowViewThreshold);
-      if (values.length === 1 && [100,1000,10000].includes(minimum) && values[0] < minimum) return 'Low view count';
+      if (values.length === 1 && [100,1000,10000].includes(minimum) && values[0] < minimum) reasons.push('Low view count');
     }
-    return '';
+    return reasons.join(', ');
   }
   const badgeAttribute = 'data-ytms-discovery-badge-hidden', viewAttribute = 'data-ytms-discovery-view-line';
   function releaseDecoration(node, attribute, card) {
@@ -9222,10 +9607,13 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
         if (reason) { filteredCards.add(card); if (card.getAttribute(attr) !== '1') card.setAttribute(attr,'1'); if (card.getAttribute(reasonAttr) !== reason) card.setAttribute(reasonAttr,reason); }
         else { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
       }
-      for (const card of filteredCards) if (!card.isConnected) { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
-      for (const node of badgeNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-badge-hidden'); badgeNodes.delete(node); }
-      for (const node of viewNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-view-line'); viewNodes.delete(node); }
-      for (const node of headings) if (!node.isConnected) { node.remove(); headings.delete(node); }
+      if (scanAllCards || removalsPending) {
+        removalsPending = false;
+        for (const card of filteredCards) if (!card.isConnected) { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
+        for (const node of badgeNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-badge-hidden'); badgeNodes.delete(node); }
+        for (const node of viewNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-view-line'); viewNodes.delete(node); }
+        for (const node of headings) if (!node.isConnected) { node.remove(); headings.delete(node); }
+      }
       scanAllCards = false; pendingCards.clear();
       if (p.hideSearchAI && kind === 'search') for (const el of document.querySelectorAll('ytd-search yt-ai-search-input-view-model,ytd-search yt-ai-search-result-section-renderer,ytd-search yt-ai-search-ghost-card-view-model')) hide(el,'AI search',found);
       if (p.hideSearchAI && kind === 'search') for (const shelf of document.querySelectorAll('ytd-search ytd-shelf-renderer')) if (/^(?:AI-powered overview|AI overview|AI-generated summary)$/i.test(text(shelf.querySelector('#title')))) hide(shelf,'AI search',found);
@@ -9345,7 +9733,10 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       // Native virtualisation can remove cards without adding a replacement.
       // Release detached owned markers in the next batch, without a feed scan.
       for (const node of m.removedNodes) if (feedIsEligible && node.nodeType === 1 &&
-        (node.matches(cardSelector) || node.querySelector(cardSelector))) changed = true;
+        (node.matches(cardSelector) || node.querySelector(cardSelector))) {
+        removalsPending = true;
+        changed = true;
+      }
       if (!changed && m.removedNodes.length && [...owned].some(node => !node.isConnected)) changed = true;
       if (watchTheme && [...m.removedNodes].some(node => node.nodeType === 1 &&
         (node.matches('style.darkreader,link.darkreader') || node.querySelector('style.darkreader,link.darkreader')))) changed = true;
@@ -11677,7 +12068,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         if(stamp===null||stamp!==signature(right))return ambiguousModel;
       }
     }
-    return current;
+    return current && typeof current==='object' ? current : legacy;
   }
   function sheetBindingMatches(row,item) {
     const bound=model(row), expected=item?.downloadListItemViewModel || item?.listItemViewModel;
@@ -12681,7 +13072,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     "Comment Cleaner v1.37",
     "document-idle",
     () => {
-      const MutationObserver = suite.SharedMutationObserver;
+      const MutationObserver = class extends suite.SharedMutationObserver {
+        constructor(callback) {
+          super(callback);
+          this.ownerId = "commentCleaner";
+        }
+      };
       const GM_addStyle = (css) => suite.setStyle("commentCleaner", css);
 
 
@@ -14050,10 +14446,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.48",
+    "Feed UI Cleaner v2.49",
     "document-idle",
     () => {
-      const MutationObserver = suite.SharedMutationObserver;
+      const MutationObserver = class extends suite.SharedMutationObserver {
+        constructor(callback) {
+          super(callback);
+          this.ownerId = "feedUiCleaner";
+        }
+      };
       const GM_addStyle = (css) => suite.setStyle("feedUiCleaner", css);
 
 
@@ -14355,6 +14756,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           `[${PERMANENT_HIDDEN_FLAG}]`,
         ].join(',');
         const AGE_MUTATION_TRIGGER_SELECTOR = [
+          '[overlay-style]', '[data-ytppl-upcoming-hidden="1"]',
+          'ytd-badge-supported-renderer', 'ytd-thumbnail-overlay-time-status-renderer',
+          '.yt-badge-shape__text', '.ytBadgeShapeBadgeText',
           '#metadata-line',
           '#metadata',
           '.yt-content-metadata-view-model__metadata-text',
@@ -14749,6 +15153,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         function getFilteredContainers() {
           const containers = new Set();
           document.querySelectorAll(FEED_SURFACE_SELECTOR).forEach((surface) => {
+            if (surface.closest('ytd-browse[hidden], ytd-search[hidden]')) return;
             surface.querySelectorAll(FILTERED_CARD_SELECTOR).forEach((container) => {
               if (
                 !container.closest(`[${PERMANENT_HIDDEN_FLAG}="1"]`) &&
@@ -14761,27 +15166,112 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return containers;
         }
 
-        function getFilteredReasonSummary(containers) {
-          const counts = new Map();
-          const markerReasons = [
-            ['data-ytppl-live-hidden', 'Live'],
-            ['data-ytppl-upcoming-hidden', 'Upcoming'],
-            ['data-ytppl-pay-to-watch-hidden', 'Pay to watch'],
-            ['data-ytppl-watched-hidden', 'Watched'],
-          ];
+        // Only fixed labels can reach the summary or settings navigation. Never
+        // echo page-provided metadata, channel names or arbitrary marker values.
+        const reasonSettings = new Map([
+          ['Channel age','channelAge'], ['Channel hidden','channelAge'], ['Mix','hideMixes'],
+          ['Members only','hideMembersOnly'], ['Podcast','hidePodcasts'], ['Live','hideLiveVideos'],
+          ['Upcoming','hideUpcomingStreams'], ['Pay to watch','hidePayToWatchCards'], ['Watched','hideWatchedVideos'],
+          ['AI-labelled video','hideFeedAiContent'], ['Playlist','hideFeedPlaylists'], ['Stream archive','hideFeedVods'],
+          ['Auto-dubbed','hideFeedDubbed'], ['Film or television','filmVisibility'],
+          ['Collaboration','hideFeedCollaborations'], ['Low view count','hideFeedLowViews'],
+        ]);
+        const markerReasons = [
+          ['data-ytppl-live-hidden', 'Live'], ['data-ytppl-upcoming-hidden', 'Upcoming'],
+          ['data-ytppl-pay-to-watch-hidden', 'Pay to watch'], ['data-ytppl-watched-hidden', 'Watched'],
+        ];
+        const explanationCss = `
+          :host { display:block; width:100%; min-width:0; grid-column:1 / -1; align-self:stretch; }
+          div { display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; padding:6px 2px;
+            font:500 12px/18px Roboto,Arial,sans-serif; color:var(--yt-spec-text-secondary,#777); }
+          button,span { font:inherit; color:var(--yt-spec-text-primary,#fff);
+            background:var(--yt-spec-badge-chip-background,#333); border:0; border-radius:14px;
+            padding:4px 10px; min-height:26px; box-sizing:border-box; }
+          button { cursor:pointer; }
+          button:hover { text-decoration:underline; }
+          button:focus-visible { outline:2px solid var(--yt-spec-call-to-action,#3ea6ff); outline-offset:2px; }
+        `;
 
-          containers.forEach((container) => {
-            const reasons = new Set(
-              String(container.getAttribute(HIDDEN_REASON_ATTRIBUTE) || '')
-                .split(',')
-                .map((reason) => reason.trim())
-                .filter(Boolean),
-            );
-            markerReasons.forEach(([attribute, reason]) => {
-              if (container.getAttribute(attribute) === '1') reasons.add(reason);
-            });
-            if (container.getAttribute('data-ytms-discovery-hidden') === '1') reasons.add(container.getAttribute('data-ytms-discovery-reason') || 'Additional filter');
-            reasons.forEach((reason) => counts.set(reason, (counts.get(reason) || 0) + 1));
+        let explanationSheet;
+        const explanationBars = new Map();
+
+        function cardReasons(card) {
+          const reasons = new Set();
+          function include(attribute) {
+            for (const token of (card.getAttribute(attribute) || '').split(',')) {
+              const reason = token.trim();
+              if (reasonSettings.has(reason)) reasons.add(reason);
+            }
+          }
+          if (card.getAttribute(HIDDEN_FLAG) === '1') include(HIDDEN_REASON_ATTRIBUTE);
+          for (const [attribute, reason] of markerReasons) {
+            if (card.getAttribute(attribute) === '1') reasons.add(reason);
+          }
+          if (card.getAttribute('data-ytms-discovery-hidden') === '1') include('data-ytms-discovery-reason');
+          if (!reasons.size) reasons.add('Additional filter');
+          return reasons;
+        }
+
+        function clearExplanations(keep) {
+          for (const [card, record] of explanationBars) {
+            if (keep?.has(card)) continue;
+            explanationBars.delete(card);
+            record.host.remove();
+          }
+        }
+
+        function explainCard(card, reasons) {
+          const signature = [...reasons].join(',');
+          const previous = explanationBars.get(card);
+          if (previous?.signature === signature && previous.host.parentElement === card) return;
+          // Keep labels out of native card text, search indexes and filter evidence.
+          const host = document.createElement('div');
+          host.className = 'ytms-filter-reasons';
+          const shadow = host.attachShadow({ mode: 'open' });
+          if (!explanationSheet && 'adoptedStyleSheets' in shadow && typeof CSSStyleSheet.prototype.replaceSync === 'function') {
+            explanationSheet = new CSSStyleSheet();
+            explanationSheet.replaceSync(explanationCss);
+          }
+          if (explanationSheet) shadow.adoptedStyleSheets = [explanationSheet];
+          const group = document.createElement('div');
+          group.setAttribute('role','group');
+          group.setAttribute('aria-label','Why this card was filtered');
+          group.textContent = 'Filtered by';
+          const canOpen = typeof suite !== 'undefined' && typeof suite.openFilterSetting === 'function';
+          for (const reason of reasons) {
+            const key = reasonSettings.get(reason);
+            const item = document.createElement(canOpen && key ? 'button' : 'span');
+            item.textContent = reason;
+            if (canOpen && key) {
+              item.type = 'button';
+              item.title = 'Open filter settings for ' + reason;
+              item.setAttribute('aria-label', reason + ', open filter settings');
+              item.addEventListener('click', event => {
+                event.stopPropagation();
+                if (!event.isTrusted || !host.isConnected || host.parentElement !== card ||
+                    explanationBars.get(card)?.host !== host || !cardReasons(card).has(reason) ||
+                    card.closest(AD_SLOT_SELECTOR) || card.closest('[' + PERMANENT_HIDDEN_FLAG + ']') ||
+                    document.documentElement.getAttribute(FILTER_REVEAL_ATTRIBUTE) !== '1') return;
+                suite.openFilterSetting(key);
+              });
+            }
+            group.append(item);
+          }
+          shadow.append(group);
+          explanationBars.set(card,{host, signature});
+          previous?.host.remove();
+          // Cloned renderers copy the empty host without its shadow or handlers.
+          for (const copy of card.querySelectorAll(':scope > .ytms-filter-reasons')) copy.remove();
+          card.append(host);
+        }
+
+        function getFilteredReasonSummary(containers, revealed) {
+          const counts = new Map();
+          clearExplanations(revealed ? containers : null);
+          containers.forEach(container => {
+            const reasons = cardReasons(container);
+            if (revealed) explainCard(container, reasons);
+            reasons.forEach(reason => counts.set(reason, (counts.get(reason) || 0) + 1));
           });
 
           return [...counts.entries()]
@@ -14809,6 +15299,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           filterToggleUpdateFrame = 0;
           const existing = document.getElementById(FILTER_TOGGLE_ID);
           if (onChannel || !CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
+            clearExplanations();
             existing?.remove();
             setFilteredItemsRevealed(false);
             return;
@@ -14816,6 +15307,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
           const containers = getFilteredContainers();
           if (!containers.size) {
+            clearExplanations();
             existing?.remove();
             setFilteredItemsRevealed(false);
             return;
@@ -14829,7 +15321,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const label = `Filtered: ${containers.size} · ${revealed ? 'Hide' : 'Show'}`;
           if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
           if (button.textContent !== label) button.textContent = label;
-          const reasons = getFilteredReasonSummary(containers);
+          const reasons = getFilteredReasonSummary(containers, revealed);
           const title = reasons || `${containers.size} filtered items`;
           if (button.title !== title) button.title = title;
           if (!existing) {
@@ -14849,6 +15341,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function resetTemporaryReveal() {
+          clearExplanations();
           document.documentElement?.removeAttribute(FILTER_REVEAL_ATTRIBUTE);
           document.getElementById(FILTER_TOGGLE_ID)?.remove();
         }
@@ -14958,6 +15451,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 element.closest(OUTER_CONTAINER_SELECTORS + ',' + INNER_CONTAINER_SELECTORS));
             }
             if (scope.affectsVisibility) return true;
+            // Publication labels share metadata rows with view counters. Ignore
+            // cosmetic changes to a counter while still following date wrappers.
+            if (channelAge?.hasEnabledRules() && (element.closest(AGE_MUTATION_TRIGGER_SELECTOR) ||
+                (element.firstElementChild && element.querySelector(AGE_MUTATION_TRIGGER_SELECTOR))) &&
+                element.closest(OUTER_CONTAINER_SELECTORS + ',' + INNER_CONTAINER_SELECTORS) &&
+                (element.firstElementChild || !/\bviews?$/i.test(element.textContent.trim()))) return true;
           }
           if (mutation.attributeName === 'style') return false;
           if (mutation.attributeName === 'hidden') {
@@ -14969,6 +15468,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (scope.inBadge) return true;
             // A recycled renderer may lose its badge class before delivery.
             return mutation.attributeName === 'class' && (
+              channelAge?.hasEnabledRules() && /(?:^|\s)(?:ytBadgeShapeBadgeText|yt-badge-shape__text)(?:\s|$)/.test(mutation.oldValue || '') ||
               membersOnly && /(?:^|\s)(?:badge-style-type-members-only|ytBadgeShapeBadgeText|yt-badge-shape__text|ytContentMetadataViewModelMetadataRow|ytContentMetadataViewModelMetadataRowMetadataRowWrap|yt-content-metadata-view-model__metadata-row)(?:\s|$)/.test(mutation.oldValue || '') ||
               mixes && /(?:^|\s)(?:ytThumbnailOverlayBadgeViewModelHost|badge-shape-wiz)(?:\s|$)/.test(mutation.oldValue || '')
             );
@@ -14997,6 +15497,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const badgeSelector = [profile.membersOnly && MEMBERS_ONLY_SELECTOR, profile.mixes && MIX_BADGE_SELECTOR].filter(Boolean).join(',');
           let toggleDirty = false;
           for (const mutation of mutations) {
+            if (mutation.attributeName === 'hidden' && mutation.target.matches?.('ytd-browse, ytd-search')) toggleDirty = true;
+            if (explanationBars.size && mutation.removedNodes.length) {
+              const bar = explanationBars.get(mutation.target);
+              if (bar && bar.host.parentElement !== mutation.target) toggleDirty = true;
+            }
             if (typeof suite !== 'undefined' && suite.isUnrelatedFeedDecorationMutation?.(mutation)) continue;
             if (mutation.type === 'attributes' && mutation.attributeName?.startsWith('data-ytms-discovery-')) {
               toggleDirty = true;
@@ -15147,6 +15652,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (isRuntimeFeedRoute()) scheduleCleanUp(document);
         });
         suite.addWindowListener('pagehide', () => {
+          clearExplanations();
           clearConfirmations();
           stopMutationObservation();
           resetScheduledWork();
@@ -15164,7 +15670,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     "Miniplayer Button Restorer v1.21",
     "document-idle",
     () => {
-      const MutationObserver = suite.SharedMutationObserver;
+      const MutationObserver = class extends suite.SharedMutationObserver {
+        constructor(callback) {
+          super(callback);
+          this.ownerId = "miniplayerButtonRestorer";
+        }
+      };
 
 
       "use strict";
@@ -15940,10 +16451,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "pageCoherence",
-    "Page Coherence Guard v1.18",
+    "Page Coherence Guard v1.19",
     "document-idle",
     () => {
-      const MutationObserver = suite.SharedMutationObserver;
+      const MutationObserver = class extends suite.SharedMutationObserver {
+        constructor(callback) {
+          super(callback);
+          this.ownerId = "pageCoherence";
+        }
+      };
 
 
       "use strict";
@@ -16662,9 +17178,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         };
 
         const handlePageShow = () => {
-          pageSuspended = false;
-          beginNavigationGeneration(getVideoIdFromUrl(location.href));
-          navigationInProgress = false;
+          // Initial pageshow can follow an SPA start. Only a real restoration
+          // supersedes that navigation and replenishes the recovery budget.
+          if (pageSuspended) {
+            pageSuspended = false;
+            beginNavigationGeneration(getVideoIdFromUrl(location.href));
+            navigationInProgress = false;
+          } else {
+            alignNavigationGenerationToCurrentUrl();
+          }
           scheduleChecks(recordNavigationEvent("pageshow"));
         };
 
@@ -16741,10 +17263,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.154",
+    "Player Preferences Lite v1.156",
     "document-idle",
     () => {
-      const MutationObserver = suite.SharedMutationObserver;
+      const MutationObserver = class extends suite.SharedMutationObserver {
+        constructor(callback) {
+          super(callback);
+          this.ownerId = "playerPreferencesLite";
+        }
+      };
 
 
       "use strict";
@@ -16767,6 +17294,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           hideInlineSaveButton: false,
           hideJoinButton: true,
           hideMerchShelf: true,
+          hideDonationShelf: true,
           hideBrandVideoShelf: true,
           hideStatementBanners: true,
           hideMetadataTeaserCarousel: true,
@@ -17193,6 +17721,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         let legacyActionHiddenCleared = false;
         let theaterModeUserDisabled = false;
         let preferredQualityVideoId = "";
+        let preferredQualityAwaitingMetadata = false;
+        let preferredQualityPausedAttempts = 0;
         let preferredQualityNavigationPending = false;
         const preferredQualityRetryTimers = new Set();
         let theaterModeAttemptKey = "";
@@ -17320,9 +17850,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
         }
 
-        function getWatchUrlForShort(shortId) {
-          const url = new URL("/watch", location.origin);
-          url.searchParams.set("v", shortId);
+        function getWatchUrlForShort(shortId, source, alternate = false) {
+          const url = new URL(alternate ? `/watch/${shortId}` : "/watch", location.origin);
+          if (!alternate) url.searchParams.set("v", shortId);
+          const params = new URL(source, location.origin).searchParams;
+          const comment = params.get("lc");
+          const time = params.get("t");
+          if (comment && /^[\w-]{1,128}(?:\.[\w-]{1,128})?$/.test(comment)) url.searchParams.set("lc", comment);
+          if (time && /^(?:\d{1,9}|(?:\d{1,6}h)?(?:\d{1,6}m)?(?:\d{1,9}s)?)$/.test(time)) url.searchParams.set("t", time);
           return url.toString();
         }
 
@@ -17497,7 +18032,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             const returning = Boolean(previous?.id === shortId && !freshVisit);
             if (returning && previous.alternate) return;
 
-            const target = returning ? new URL(`/watch/${shortId}`, location.origin).href : getWatchUrlForShort(shortId);
+            const target = getWatchUrlForShort(shortId, location.href, returning);
             const attempt = JSON.stringify({ id: shortId, at: now, alternate: returning, entry });
             storage.setItem(SHORTS_NAVIGATION_KEY, attempt);
             if (storage.getItem(SHORTS_NAVIGATION_KEY) === attempt) location.replace(target);
@@ -17538,7 +18073,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             }
 
             link.setAttribute(SHORTS_CONVERTED_ATTRIBUTE, shortId);
-            link.href = getWatchUrlForShort(shortId);
+            link.href = getWatchUrlForShort(shortId, link.href || link.getAttribute("href"));
           });
         }
 
@@ -17557,7 +18092,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             return;
           }
 
-          const watchUrl = getWatchUrlForShort(shortId);
+          const watchUrl = getWatchUrlForShort(shortId, link.href || link.getAttribute("href"));
           link.setAttribute(SHORTS_CONVERTED_ATTRIBUTE, shortId);
           link.href = watchUrl;
 
@@ -17676,10 +18211,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return getStreamCardState(card) === "live";
         }
 
-        function setCardHidden(card, datasetKey, hidden) {
-          const container =
-            closestElement(card, FEED_CARD_CONTAINER_SELECTOR) || card;
-
+        function setCardHidden(container, datasetKey, hidden) {
           if (hidden) {
             if (container.dataset[datasetKey] !== "1") {
               container.dataset[datasetKey] = "1";
@@ -17719,9 +18251,18 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             return;
           }
 
-          candidates.forEach((card) => {
-            setCardHidden(card, datasetKey, predicate(card));
-          });
+          // A recycled lockup may also carry a marker from when it stood alone.
+          // Inspect the whole renderer once, including its nested model and siblings.
+          const containers = new Set();
+          for (const card of candidates) {
+            const container = closestElement(card, FEED_CARD_CONTAINER_SELECTOR) ||
+              closestElement(card, UPCOMING_STREAM_SCAN_SELECTOR) || card;
+            if (container !== card) setCardHidden(card, datasetKey, false);
+            containers.add(container);
+          }
+          for (const container of containers) {
+            setCardHidden(container, datasetKey, predicate(container));
+          }
         }
 
         function hideUpcomingStreams(root = document) {
@@ -19232,6 +19773,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               }
             `);
 
+          if (CONFIG.hideDonationShelf) {
+            rules.push(`
+              ytd-watch-flexy #donation-shelf,
+              ytd-watch-flexy ytd-donation-shelf-renderer {
+                display: none !important;
+              }
+            `);
+          }
+
           if (CONFIG.hideMerchShelf) {
             rules.push(`
               ytd-watch-flexy ytd-merch-shelf-renderer {
@@ -19775,6 +20325,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
         function getVideoMirrorTarget(videoId = getVideoMirrorRouteId()) {
           if (!videoId) return null;
+          let target = null;
           const placeholderOwner = document
             .querySelector("#ytsmp-player-placeholder")
             ?.closest("ytd-watch-flexy");
@@ -19801,9 +20352,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (playerVideoId !== videoId) continue;
             const video = Array.from(player.querySelectorAll("video.html5-main-video"))
               .find(isVisibleVideoMirrorSurface);
-            if (video) return { player, video, owner };
+            if (!video) continue;
+            // Retained and incoming players can expose the same video ID.
+            if (target) return null;
+            target = { player, video, owner };
           }
-          return null;
+          return target;
         }
 
         function clearVideoMirrorElements() {
@@ -21104,7 +21658,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return QUALITY_LEVELS_HIGH_TO_LOW.slice(limit).find((quality) => levels.includes(quality)) || "";
         }
 
-        function clearPreferredQualityAttempts() {
+        function clearPreferredQualityAttempts(suspend = false) {
+          // Never resume a same-video override after the setter was tried.
+          if (suspend && preferredQualityAwaitingMetadata) {
+            preferredQualityPausedAttempts ||= preferredQualityRetryTimers.size;
+          } else {
+            preferredQualityPausedAttempts = 0;
+            preferredQualityAwaitingMetadata = false;
+          }
           preferredQualityRetryTimers.forEach((timerId) => clearTimeout(timerId));
           preferredQualityRetryTimers.clear();
         }
@@ -21123,8 +21684,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (player.classList.contains("ad-showing") || player.classList.contains("ad-interrupting")) {
             // A preroll can outlast startup retries. Defer to the content's next
             // metadata/page event rather than consuming attempts on the advert.
+            if (preferredQualityAwaitingMetadata) preferredQualityVideoId = "";
             clearPreferredQualityAttempts();
-            preferredQualityVideoId = "";
             return false;
           }
           if (isRenderedWatchFlexy(player.querySelector(".ytp-settings-menu"))) {
@@ -21149,6 +21710,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             }
             const quality = getPreferredQualityLevel(levels);
             if (!quality) return false;
+            preferredQualityAwaitingMetadata = false;
             if (player.getPlaybackQuality() !== quality) player.setPlaybackQualityRange(quality, quality);
             // A setter returning normally does not establish that it took effect.
             // Cancel the remaining bounded attempts only after the player confirms.
@@ -21160,7 +21722,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return false;
         }
 
-        function schedulePreferredQualityAttempts() {
+        function schedulePreferredQualityAttempts(fromMetadata = false) {
           if (!CONFIG.preferredVideoQuality || CONFIG.preferredVideoQuality === "off" || !isWatchPath()) {
             preferredQualityVideoId = "";
             clearPreferredQualityAttempts();
@@ -21168,12 +21730,21 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           if (preferredQualityNavigationPending || videoMirrorPageSuspended) return;
           const videoId = getVideoMirrorRouteId();
-          if (!videoId || videoId === preferredQualityVideoId) return;
+          if (!videoId) return;
+          // If startup never reached a usable stream, allow one more bounded
+          // batch on matching content metadata. Never repeat a setter budget.
+          const sameVideo = videoId === preferredQualityVideoId;
+          const remaining = sameVideo && preferredQualityPausedAttempts;
+          if (sameVideo && !remaining && (!fromMetadata || !preferredQualityAwaitingMetadata || preferredQualityRetryTimers.size)) return;
           const player = getVideoMirrorTarget(videoId)?.player;
           if (player?.classList.contains("ad-showing") || player?.classList.contains("ad-interrupting")) return;
+          const awaitingMetadata = !sameVideo || (remaining > 0 && preferredQualityAwaitingMetadata);
           preferredQualityVideoId = videoId;
           clearPreferredQualityAttempts();
-          for (const delay of PREFERRED_QUALITY_RETRY_DELAYS_MS) {
+          preferredQualityAwaitingMetadata = awaitingMetadata;
+          // Resume immediately, without replenishing attempts already spent before pagehide.
+          const delays = PREFERRED_QUALITY_RETRY_DELAYS_MS;
+          for (const delay of remaining ? delays.slice(0, remaining) : delays) {
             const timerId = setTimeout(() => {
               preferredQualityRetryTimers.delete(timerId);
               applyPreferredPlaybackQuality(videoId);
@@ -21183,7 +21754,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function handleManualQualitySelection(event) {
-          if (!preferredQualityRetryTimers.size || !event.isTrusted ||
+          if ((!preferredQualityRetryTimers.size && !preferredQualityPausedAttempts && !preferredQualityAwaitingMetadata) || !event.isTrusted ||
             (event.type === "keydown" && !["Enter", " "].includes(event.key))) return;
           const control = closestElement(event.target, ".ytp-settings-button, .ytp-settings-menu");
           if (!control || control.closest("#movie_player") !== getVideoMirrorTarget()?.player) return;
@@ -21193,7 +21764,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function handlePreferredQualityMetadata(event) {
-          if (event.target === getVideoMirrorTarget()?.video) schedulePreferredQualityAttempts();
+          if (event.target === getVideoMirrorTarget()?.video) schedulePreferredQualityAttempts(true);
         }
 
         function getPlayerFromTarget(target) {
@@ -21607,7 +22178,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           resetLiveChat();
           preferredQualityNavigationPending = true;
           clearTheaterModeAttempts();
-          clearPreferredQualityAttempts();
+          clearPreferredQualityAttempts(true);
           resetVideoMirror();
           document.documentElement?.removeAttribute(FULLSCREEN_COMMENTS_ATTRIBUTE);
           clearLiveChatCollapseAttempts();
@@ -21879,17 +22450,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         let dynamicMutationObserverMode = "";
         let watchDynamicMutationRoots = new Set();
 
-        function replaceObserverRegistrations(targetObserver, registrations) {
-          if (typeof targetObserver.replaceRegistrations === "function") {
-            targetObserver.replaceRegistrations(registrations);
-            return;
-          }
 
-          targetObserver.disconnect();
-          registrations.forEach(([target, options]) =>
-            targetObserver.observe(target, options),
-          );
-        }
 
         function configureDynamicMutationObserver() {
           const watchMode = isWatchPath();
@@ -21936,7 +22497,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const previewMotionEndEvents = ['animationend', 'animationcancel', 'transitionend', 'transitioncancel'];
           let player = null, track = null, frame = 0, owned = null, resizeObserver = null, textRoot = null;
           let resumeCandidate = null, sponsorMotion = null;
-          let suspended = false;
+          let suspended = false, pageSuspended = false;
           // YouTube may update an existing text node without a child-list mutation.
           // Observe only the active preview, never the whole player's text churn.
           const textObserver = new MutationObserver(() => schedule());
@@ -22489,9 +23050,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           suite.addWindowListener('blur', suspendHover);
           suite.addWindowListener('focus', resumeHover);
           suite.addWindowListener('yt-navigate-start', () => { suspended = true; resumeCandidate = null; stop(); }, true);
-          suite.addWindowListener('yt-navigate-finish', () => { suspended = false; }, true);
-          suite.addWindowListener('pagehide', () => { suspended = true; resumeCandidate = null; stop(); }, true);
-          suite.addWindowListener('pageshow', () => { suspended = false; }, true);
+          suite.addWindowListener('yt-navigate-finish', () => { if (!pageSuspended) suspended = false; }, true);
+          suite.addWindowListener('pagehide', () => { pageSuspended = suspended = true; resumeCandidate = null; stop(); }, true);
+          suite.addWindowListener('pageshow', () => { if (pageSuspended) pageSuspended = suspended = false; }, true);
         }
 
         installTimelinePreviewSizing();
@@ -22620,7 +23181,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             videoMirrorPageSuspended = true;
             clearTheaterModeAttempts();
             resetLiveChat();
-            clearPreferredQualityAttempts();
+            clearPreferredQualityAttempts(true);
             resetVideoMirror();
             document.documentElement?.removeAttribute(FULLSCREEN_COMMENTS_ATTRIBUTE);
             cancelScheduledAnimationWork();
@@ -22664,7 +23225,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     "Scroll Miniplayer v5.48",
     "document-idle",
     () => {
-      const MutationObserver = suite.SharedMutationObserver;
+      const MutationObserver = class extends suite.SharedMutationObserver {
+        constructor(callback) {
+          super(callback);
+          this.ownerId = "scrollMiniplayer";
+        }
+      };
 
 
       "use strict";
@@ -24640,17 +25206,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (targets.length) scheduleScrollSync();
         }
 
-        function replaceObserverRegistrations(targetObserver, registrations) {
-          if (typeof targetObserver.replaceRegistrations === "function") {
-            targetObserver.replaceRegistrations(registrations);
-            return;
-          }
 
-          targetObserver.disconnect();
-          registrations.forEach(([target, options]) =>
-            targetObserver.observe(target, options),
-          );
-        }
 
         function syncQueuePanelObservation(force = false) {
           if (force) stopQueuePanelObservation();
@@ -24883,10 +25439,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "watchLayoutCleaner",
-    "Watch Layout Cleaner v1.128",
+    "Watch Layout Cleaner v1.129",
     "document-start",
     () => {
-      const MutationObserver = suite.SharedMutationObserver;
+      const MutationObserver = class extends suite.SharedMutationObserver {
+        constructor(callback) {
+          super(callback);
+          this.ownerId = "watchLayoutCleaner";
+        }
+      };
 
 
       "use strict";
@@ -25651,17 +26212,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           observedRailMutationTargets = nextTargets;
         }
 
-        function replaceObserverRegistrations(targetObserver, registrations) {
-          if (typeof targetObserver.replaceRegistrations === "function") {
-            targetObserver.replaceRegistrations(registrations);
-            return;
-          }
 
-          targetObserver.disconnect();
-          registrations.forEach(([target, options]) =>
-            targetObserver.observe(target, options),
-          );
-        }
 
         const railMutationObserver = new MutationObserver((mutations) => {
           if (!isWatchPath()) return;
@@ -27146,15 +27697,16 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
           function ownedRowMatches(row, record) {
             try {
-              const model = typeof row?.componentProps?.data === 'function'
-                ? row.componentProps.data() : controller(row)?.data;
-              // Native sheet rows can expose an opaque/write-only model. An explicit
-              // object binding is stronger evidence than a retained data-target-id.
-              if (!model || typeof model !== 'object') return true;
-              const bound = model.listItemViewModel || model.menuServiceItemRenderer || model;
-              if (bound === record) return true;
-              const expected = boundedMenuSignature(record);
-              return expected !== null && boundedMenuSignature(bound) === expected;
+              const current = typeof row?.componentProps?.data === 'function' ? row.componentProps.data() : null;
+              // Neither an opaque getter nor a matching one overrides an explicit
+              // conflicting binding on the other native interface.
+              return [current, controller(row)?.data].every(model => {
+                if (!model || typeof model !== 'object') return true;
+                const bound = model.listItemViewModel || model.menuServiceItemRenderer || model;
+                if (bound === record) return true;
+                const expected = boundedMenuSignature(record);
+                return expected !== null && boundedMenuSignature(bound) === expected;
+              });
             } catch { return false; } // Disposal must not cancel another accepted request.
           }
 
@@ -28767,10 +29319,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.91",
+    "Suite Settings v1.92",
     "document-start",
     () => {
-      const MutationObserver = suite.SharedMutationObserver;
+      const MutationObserver = class extends suite.SharedMutationObserver {
+        constructor(callback) {
+          super(callback);
+          this.ownerId = "suiteSettings";
+        }
+      };
 
 
       "use strict";
@@ -28806,6 +29363,20 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             panel?.openChannels(channel, context);
           } catch (error) {
             suite.reportModuleError('suiteSettings', 'open channel upload filters', error);
+          }
+        };
+
+        // Internal entry point for the trusted feed-filter controls. Never route
+        // arbitrary text to search or expose unrelated panels through this shortcut.
+        suite.openFilterSetting = key => {
+          if (suspended || typeof key !== 'string' ||
+              (key !== 'channelAge' && !Object.hasOwn(settings.defaults, key))) return false;
+          try {
+            openSettings(null, true);
+            return panel?.openFilterSetting(key) || false;
+          } catch (error) {
+            suite.reportModuleError('suiteSettings', 'open feed filter', error);
+            return false;
           }
         };
 
@@ -28895,8 +29466,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             showDeArrowTitleButton: 'Show DeArrow’s title-button controls beside the watch-page title. Hidden by default; title and thumbnail replacements remain active. Applies after reload.',
             showDeArrowQueueButton: 'Show DeArrow’s original/custom toggle logo in queue titles. Hiding it does not disable DeArrow title or thumbnail replacements.',
             menuShowDownload: 'Show YouTube’s Download action when available. Hidden by default; this does not enable downloads or change your account permissions.',
-            menuShowHype: 'Show YouTube’s Hype action when available. Hiding it does not send a Hype action.',
-            menuGroupChannelTools: 'On: place Filter channel uploads, Don’t recommend channel and Report in a Channel tools submenu. Off: keep enabled actions separate in the main menu. Not interested always stays in the main menu. Save and reload to apply.',
             menuShowAgeLimit: 'Add Filter channel uploads to set how old a selected channel’s uploads can be. It appears first in Channel tools by default.',
             menuShowNotInterested: 'Keep YouTube’s Not interested action visible when the video menu provides it.',
             menuShowDontRecommend: 'Keep YouTube’s Don’t recommend channel action available, separately or inside Channel tools.',
@@ -28967,6 +29536,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             searchDestinationMarks = [];
           }
           function resetSearch() {
+            closeReview();
             clearSearchDestination();
             searchActive = false;
             searchInput.value = ''; searchClear.hidden = true; searchResults.hidden = true;
@@ -29028,10 +29598,13 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           for (const [group, rows] of Object.entries(GROUPS)) {
             for (const [key, labelText, choices, format] of rows) {
               const row = document.createElement('div'); row.className = 'row';
-              const label = document.createElement('label'); label.htmlFor = `ytms-${key}`; label.textContent = labelText;
+              const label = document.createElement('label'); label.htmlFor = `ytms-${key}`;
+              const title = document.createElement('span'); title.id = `ytms-${key}-title`; title.textContent = labelText;
+              label.append(title);
               const description = document.createElement('span'); description.className = 'description';
               description.id = `ytms-${key}-description`; description.textContent = DESCRIPTIONS[key]; label.append(description);
               const input = document.createElement(choices ? 'select' : 'input'); input.id = `ytms-${key}`;
+              input.setAttribute('aria-labelledby', title.id);
               input.setAttribute('aria-describedby', description.id);
               if (choices) {
                 for (const value of choices) { const option = document.createElement('option'); option.value = value; option.textContent = format(value); input.append(option); }
@@ -29106,7 +29679,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             getAppliedPreferences: () => settings.initial,
             setLayout: layout => {
               if (JSON.stringify(layout) === JSON.stringify(suite.menuLayout.fromPreferences(saved))) {
-                for (const key of Object.keys(DEFAULTS).filter(key => key.startsWith('menu') && key !== 'menuShowHype')) {
+                for (const key of menuKeys) {
                   draft[key] = key === 'menuLayout' ? suite.menuLayout.clone(saved[key]) : Array.isArray(saved[key]) ? [...saved[key]] : saved[key];
                 }
               } else draft.menuLayout = suite.menuLayout.clone(layout);
@@ -29114,7 +29687,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             onChange: () => markDraftChanged(),
             onRender: () => refreshSearchDestination(),
             onReset: () => {
-              for (const key of Object.keys(DEFAULTS).filter(key => key.startsWith('menu') && key !== 'menuShowHype')) {
+              for (const key of menuKeys) {
                 draft[key] = Array.isArray(DEFAULTS[key]) ? [...DEFAULTS[key]] : DEFAULTS[key];
               }
               markDraftChanged();
@@ -29202,6 +29775,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               .reduce((sum, channel, index) => sum + channel * [.2126, .7152, .0722][index], 0);
           }
           const preferenceKeys = Object.keys(DEFAULTS);
+          const menuKeys = preferenceKeys.filter(key => key.startsWith('menu') && key !== 'menuShowHype');
           const preferenceControlIds = { colourMode: 'colour-mode', viewerColour: 'viewer-hex', ownerColour: 'owner-hex' };
           const preferenceBadges = new Map();
           function samePreference(key, value, other) {
@@ -29294,6 +29868,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (button.dataset.action !== action) button.dataset.action = action;
             if (button.disabled !== disabled) button.disabled = disabled;
             updatePreferenceStatus(state);
+            updateReview(state);
             supportPanel?.updateDraftState();
             return state;
           }
@@ -29469,7 +30044,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           });
           dialog.addEventListener('keydown', event => {
             event.stopPropagation();
-            if (event.key === 'Escape' && pickerTarget) { event.preventDefault(); closePicker(); }
+            if (event.key === 'Escape' && !review.hidden) { event.preventDefault(); closeReview(); reviewButton.focus(); }
+            else if (event.key === 'Escape' && pickerTarget) { event.preventDefault(); closePicker(); }
             else if (event.key === 'Escape' && !$('reload-confirmation').hidden) {
               event.preventDefault(); clearReloadConfirmation(true);
             }
@@ -29495,13 +30071,19 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           dialog.addEventListener('change', markDraftChanged);
           function restoreDraftDefaults(keys, message) {
             for (const key of keys) draft[key] = Array.isArray(DEFAULTS[key]) ? [...DEFAULTS[key]] : DEFAULTS[key];
+            const beforeOpposites = { ...draft };
             resolveDraftOpposites(keys);
+            const affected = [];
+            for (const [tab, rows] of Object.entries(GROUPS)) for (const [key, label] of rows) {
+              if (!keys.includes(key) && draft[key] !== beforeOpposites[key]) affected.push(`${label} in ${$(`tab-${tab}`).textContent}`);
+            }
             markDraftChanged(); closePicker(false); populate(keys);
             if (externalConflict) { showConflictNotice(); return; }
             const state = primaryActionState();
             $('settings-status').textContent = state.dirty ? message : state.pendingReload
               ? 'Defaults match your saved settings. Reload when ready to apply them. Saved channel filters are unchanged.'
               : 'These settings already match the defaults. Saved channel filters are unchanged.';
+            if (affected.length) $('settings-status').textContent += ' Also turned off ' + affected.join(', ') + '.';
             $('settings-status').hidden = false;
           }
           $('restore-section-defaults').addEventListener('click', () => {
@@ -29509,7 +30091,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               ? ['colourMode', 'palette', 'viewerColour', 'ownerColour', 'compactComments', 'hideCommentControls', ...(GROUPS.comments || []).map(([key]) => key)]
               : (GROUPS[currentTab] || []).map(([key]) => key);
             if (!keys.length) return;
-            if (currentTab === 'interface') keys.push(...Object.keys(DEFAULTS).filter(key => key.startsWith('menu') && key !== 'menuShowHype'));
+            if (currentTab === 'interface') keys.push(...menuKeys);
             if (currentTab === 'miniplayer') keys.push('miniplayerWidth');
             restoreDraftDefaults(keys, `${$(`tab-${currentTab}`).textContent} defaults restored in this draft. Save to apply. Saved channel filters are unchanged.`);
           });
@@ -29664,19 +30246,26 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           for (const [group, rows] of Object.entries(GROUPS)) {
             for (const [key, label, choices, format] of rows) {
-              addSearchEntry(group, key, label, DESCRIPTIONS[key] || '', choices ? choices.map(format).join(' ') : '');
+              addSearchEntry(group, key, label, DESCRIPTIONS[key] || '', [featureByKey.get(key)?.section, ...(choices ? choices.map(format) : [])].join(' '));
             }
           }
           addSearchEntry('interface', 'menu-order', 'Video context menu editor', menuOrderNote.textContent,
             Object.entries(menuLabels).filter(([id]) => id !== 'hype').map(([,label]) => label).join(' '));
-          const menuSearchActions = suite.menuLayout.preferenceActions;
+          const menuSearchActions = { ...suite.menuLayout.preferenceActions };
           const menuSearchLabels = { menuShowDownload:'Show Download in video menus', menuShowAgeLimit:'Show Filter channel uploads action', menuShowNotInterested:'Show Not interested', menuShowDontRecommend:'Show Don’t recommend channel', menuShowReport:'Show Report' };
-          for (const key of Object.keys(menuSearchActions)) addSearchEntry('interface', key, menuSearchLabels[key], DESCRIPTIONS[key]);
+          for (const [id, label] of Object.entries(menuLabels)) {
+            if (id === 'hype') continue;
+            const key = suite.menuLayout.actionSettings[id]?.key || 'menu-action-' + id;
+            menuSearchActions[key] = id;
+            addSearchEntry('interface', key, menuSearchLabels[key] || label, DESCRIPTIONS[key] || 'Show or move this action in the video context menu.', label);
+          }
 
           addSearchEntry('channels', 'channel-age', 'Channel upload filters', ageDescription.textContent,
             'channels block age restrictions');
           addSearchEntry('support', 'backup-heading', 'Full backup and restore',
             'Download or import saved settings and channel upload filters.', 'export import');
+          addSearchEntry('support', 'performance-heading', 'Local performance monitor',
+            'Review local performance measurements for Suite modules.', 'timings diagnostics');
           addSearchEntry('support', 'support-heading', 'Troubleshooting',
             'Review a local module health and video-menu diagnostic report.', 'support diagnostics report');
           for (const extension of suite.settingsAssets.recommendedExtensions) {
@@ -29688,6 +30277,135 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           addSearchEntry('credits', 'updates-heading', 'Check for script updates', 'Check a release source and open Tampermonkey to install an update.', 'latest version install');
           addSearchEntry('javascript', 'custom-js-heading', 'Custom JavaScript',
             'Run trusted saved code once on each full page load. Review the security warning and save separately.', 'script code startup automation');
+          // The main Save action only writes validated preferences. Keep separately
+          // saved channel data, code, URLs, images and raw invalid input out of review.
+          const reviewButton = document.createElement('button');
+          reviewButton.type = 'button'; reviewButton.id = 'ytms-review-changes';
+          reviewButton.className = 'text-button'; reviewButton.hidden = true;
+          const review = document.createElement('section');
+          review.id = 'ytms-pending-changes'; review.hidden = true;
+          reviewButton.setAttribute('aria-controls', review.id);
+          reviewButton.setAttribute('aria-expanded', 'false');
+          const statusRow = document.createElement('div'); statusRow.className = 'preference-summary';
+          $('preference-status').before(statusRow);
+          statusRow.append($('preference-status'), reviewButton);
+          const reviewTitle = document.createElement('h3');
+          reviewTitle.textContent = 'Pending changes'; reviewTitle.id = 'ytms-review-heading'; reviewTitle.tabIndex = -1;
+          review.setAttribute('aria-labelledby', reviewTitle.id);
+          const reviewNote = document.createElement('p');
+          reviewNote.textContent = 'Saved → draft. Undo restores a saved preference and adjusts any conflicting options. Separately saved tools are excluded.';
+          const reviewList = document.createElement('div');
+          review.append(reviewTitle, reviewNote, reviewList);
+          dialog.querySelector('.content').prepend(review);
+          const reviewEntries = new Map(searchIndex.map(entry => [entry.target, entry]));
+          let reviewSignature = '';
+          function closeReview() {
+            if (review.hidden) return;
+            review.hidden = true; reviewButton.setAttribute('aria-expanded', 'false');
+            reviewList.replaceChildren(); reviewSignature = '';
+          }
+          function reviewValue(key, value) {
+            if (typeof value === 'boolean') return value ? 'On' : 'Off';
+            if (key === 'miniplayerWidth') return validSizeWidth(value) ? value + ' px' : 'Invalid width';
+            const control = $(preferenceControlIds[key] || key);
+            if (control?.options) return [...control.options].find(option => option.value === value)?.textContent || 'Unknown';
+            return normaliseHex(value) || 'Invalid colour';
+          }
+          function menuSummaryText(values) {
+            const nodes = suite.menuLayout.fromPreferences(values).nodes;
+            const groups = nodes.filter(node => !suite.menuLayout.actionIds.includes(node.id));
+            const visible = nodes.filter(node => node.visible).length;
+            return `${values.menuLayout ? 'Custom' : 'Standard'} · ${visible} shown · ${groups.length} submenu${groups.length === 1 ? '' : 's'}`;
+          }
+          function menuEditDetails() {
+            const { actionIds, labels, fromPreferences } = suite.menuLayout;
+            const before = fromPreferences(saved).nodes, after = fromPreferences(draft).nodes;
+            const details = [];
+            let renamed = 0;
+            for (const item of after) {
+              const original = before.find(other => other.id === item.id);
+              if (!original) continue;
+              if (!actionIds.includes(item.id)) {
+                if (item.name !== original.name) renamed++;
+                continue;
+              }
+              if (item.visible !== original.visible) details.push(labels[item.id] + (item.visible ? ' shown' : ' hidden'));
+              if (item.parent !== original.parent) details.push(labels[item.id] + ' moved');
+            }
+            if (renamed) details.push('Submenus renamed: ' + renamed);
+            const order = nodes => nodes.filter(item => before.some(b => b.id === item.id) &&
+              after.some(a => a.id === item.id)).map(item => item.id).join(',');
+            if (order(before) !== order(after)) details.push('Order changed');
+            return details.length ? ' · ' + details.join(' · ') : '';
+          }
+          function undoPreference(key, index) {
+            const keys = key === 'menuLayout' ? menuKeys : [key];
+            for (const name of keys) draft[name] = name === 'menuLayout' ? suite.menuLayout.clone(saved[name])
+              : Array.isArray(saved[name]) ? [...saved[name]] : saved[name];
+            resolveDraftOpposites(keys);
+            closePicker(false); populate(keys); markDraftChanged();
+            const buttons = reviewList.querySelectorAll('button');
+            (buttons[Math.min(index, buttons.length - 1)] || (searchActive ? searchInput : $('tab-' + currentTab))).focus();
+          }
+          function updateReview(state) {
+            const changes = [];
+            if (state.dirty) {
+              for (const key of preferenceKeys) {
+                if (menuKeys.includes(key)) continue;
+                const invalidColour = draft.colourMode === 'custom' && (key === 'viewerColour' || key === 'ownerColour')
+                  && !normaliseHex($(preferenceControlIds[key]).value);
+                if (!invalidColour && samePreference(key, draft[key], saved[key])) continue;
+                const entry = reviewEntries.get(preferenceControlIds[key] || key);
+                if (entry) changes.push({ key, entry, invalidColour });
+              }
+              if (!menuEditor.isValid() || menuKeys.some(key => !samePreference(key, draft[key], saved[key]))) {
+                changes.push({ key:'menuLayout', entry:reviewEntries.get('menu-order') });
+              }
+            }
+            reviewButton.hidden = !changes.length;
+            if (!changes.length) { closeReview(); return; }
+            const caption = `Review changes (${changes.length})`;
+            if (reviewButton.textContent !== caption) reviewButton.textContent = caption;
+            if (review.hidden) return;
+            changes.sort((a,b) => tabIds.indexOf(a.entry.tab) - tabIds.indexOf(b.entry.tab));
+            const rows = changes.map(({ key, entry, invalidColour }) => ({
+              key, title:entry.title, section:entry.section,
+              previous:key === 'menuLayout' ? menuSummaryText(saved) : reviewValue(key, saved[key]),
+              next:key === 'menuLayout' ? menuEditor.isValid() ? menuSummaryText(draft) : 'Invalid submenu name'
+                : invalidColour ? 'Invalid colour' : reviewValue(key, draft[key]),
+            }));
+            const signature = JSON.stringify(rows);
+            if (signature === reviewSignature) return;
+            reviewSignature = signature;
+            const fragment = document.createDocumentFragment();
+            let section = '';
+            rows.forEach(({ key, section:tab, title, previous, next }, index) => {
+              if (section !== tab) {
+                const heading = document.createElement('h4'); heading.textContent = section = tab; fragment.append(heading);
+              }
+              const row = document.createElement('div'); row.className = 'pending-change'; row.dataset.preference = key;
+              const details = document.createElement('div'), name = document.createElement('strong'), values = document.createElement('span');
+              name.textContent = title;
+              values.textContent = previous === next && key === 'menuLayout' ? previous + ' → Layout edited' : previous + ' → ' + next;
+              if (key === 'menuLayout' && menuEditor.isValid()) values.textContent += menuEditDetails();
+              details.append(name, values);
+              const undo = document.createElement('button'); undo.type = 'button'; undo.className = 'text-button outlined-button';
+              undo.textContent = key === 'menuLayout' ? 'Undo all menu edits' : 'Undo';
+              undo.setAttribute('aria-label', key === 'menuLayout' ? undo.textContent : 'Undo ' + title);
+              undo.addEventListener('click', event => {
+                if (event.isTrusted && panelSession && dialog.open && !savingPreferences && reviewList.contains(undo)) undoPreference(key, index);
+              });
+              row.append(details, undo); fragment.append(row);
+            });
+            reviewList.replaceChildren(fragment);
+          }
+          reviewButton.addEventListener('click', event => {
+            if (!event.isTrusted || !panelSession || !dialog.open) return;
+            if (!review.hidden) { closeReview(); return; }
+            review.hidden = false; reviewButton.setAttribute('aria-expanded', 'true');
+            updateReview(primaryActionState());
+            dialog.querySelector('.content').scrollTop = 0; reviewTitle.focus({ preventScroll:true });
+          });
           function highlightSearchText(element, text, pattern) {
             // Match literal terms only. User input and setting text never become HTML.
             let end = 0;
@@ -29732,7 +30450,54 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             const replacement = $(target);
             if (replacement && !replacement.closest('[hidden]')) highlightSearchDestination(replacement, pattern);
           }
+          function openFilterSetting(key) {
+            if (!panelSession || !dialog.open) return false;
+            const entry = searchIndex.find(item => key === 'channelAge'
+              ? item.target === 'channel-age' : item.tab === 'feed' && item.target === key);
+            if (!entry) return false;
+            activateDestination(entry, /(?!)/g);
+            return true;
+          }
+          function activateDestination(entry, highlightPattern) {
+            // The Channels footer only shows filter controls. Use a regular
+            // footer for a global result, without invoking its action.
+            selectTab(entry.tab || (currentTab === 'channels' ? 'comments' : currentTab));
+            let target = entry.target === 'channel-age' ? $('channel-search') || ageRow : $(entry.target);
+            if (entry.tab === 'interface' && (entry.target.startsWith('menu') || entry.target === 'menu-order')) menuDetails.open = true;
+            if (entry.target === 'menu-order') target = menuOrderHeading;
+            if (Object.hasOwn(menuSearchActions, entry.target)) target = menuEditor.focusAction(menuSearchActions[entry.target]);
+            if (entry.target === 'credits-logo') target = heading;
+            if (entry.tab === 'extensions') target = target?.querySelector('h4') || target;
+            // Explain how to reach a conditional setting without changing the draft.
+            let hint = '';
+            if (!target || target.closest('[hidden]') || target.disabled) {
+              const prerequisite = {
+                palette: ['colour-mode', 'Choose Preset palette'],
+                'viewer-hex': ['colour-mode', 'Choose Custom'],
+                'owner-hex': ['colour-mode', 'Choose Custom'],
+                miniplayerWidth: ['miniplayerSizeMode', 'Choose Custom width'],
+                snapshotFormat: ['snapshotButton', 'Turn on Show Take snapshot button'],
+                snapshotQuality: draft.snapshotButton ? ['snapshotFormat', 'Choose JPEG']
+                  : ['snapshotButton', 'Turn on Show Take snapshot button and choose JPEG'],
+                lowViewThreshold: ['hideFeedLowViews', 'Turn on Hide low-view videos'],
+                theatreHideHeader: ['fullWindowTheatre', 'Turn on Full-window theatre view'],
+              }[entry.target] || (entry.target.startsWith('shortsHide') && ['redirectShorts', 'Turn off Redirect Shorts to watch pages']);
+              if (prerequisite) {
+                target = $(prerequisite[0]);
+                hint = `${prerequisite[1]} to access “${entry.title}”.`;
+              } else target = $(`tab-${currentTab}`);
+            }
+            for (let details = target.closest('details'); details; details = details.parentElement?.closest('details')) details.open = true;
+            if (!target.matches('button, input, select, textarea, a[href], [tabindex]')) target.tabIndex = -1;
+            highlightSearchDestination(target, highlightPattern);
+            if (hint) {
+              searchHint.textContent = hint;
+              target.labels?.[0]?.append(searchHint);
+            }
+            target.focus({ preventScroll: true }); searchDestination.scrollIntoView({ block: 'nearest' });
+          }
           function showSearch() {
+            closeReview();
             clearSearchDestination();
             const terms = searchInput.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
             searchClear.hidden = !searchInput.value;
@@ -29771,44 +30536,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               const description = document.createElement('span'); description.className = 'settings-search-description';
               highlightSearchText(description, entry.description, highlightPattern);
               result.append(title, section, description);
-              const activateResult = () => {
-                // The Channels footer only shows filter controls. Use a regular
-                // footer for a global result, without invoking its action.
-                selectTab(entry.tab || (currentTab === 'channels' ? 'comments' : currentTab));
-                let target = entry.target === 'channel-age' ? $('channel-search') || ageRow : $(entry.target);
-                if (entry.tab === 'interface' && (entry.target.startsWith('menu') || entry.target === 'menu-order')) menuDetails.open = true;
-                if (entry.target === 'menu-order') target = menuOrderHeading;
-                if (Object.hasOwn(menuSearchActions, entry.target)) target = menuEditor.focusAction(menuSearchActions[entry.target]);
-                if (entry.target === 'credits-logo') target = heading;
-                if (entry.tab === 'extensions') target = target?.querySelector('h4') || target;
-                // Explain how to reach a conditional setting without changing the draft.
-                let hint = '';
-                if (!target || target.closest('[hidden]') || target.disabled) {
-                  const prerequisite = {
-                    palette: ['colour-mode', 'Choose Preset palette'],
-                    'viewer-hex': ['colour-mode', 'Choose Custom'],
-                    'owner-hex': ['colour-mode', 'Choose Custom'],
-                    miniplayerWidth: ['miniplayerSizeMode', 'Choose Custom width'],
-                    snapshotFormat: ['snapshotButton', 'Turn on Show Take snapshot button'],
-                    snapshotQuality: draft.snapshotButton ? ['snapshotFormat', 'Choose JPEG']
-                      : ['snapshotButton', 'Turn on Show Take snapshot button and choose JPEG'],
-                    lowViewThreshold: ['hideFeedLowViews', 'Turn on Hide low-view videos'],
-                    theatreHideHeader: ['fullWindowTheatre', 'Turn on Full-window theatre view'],
-                  }[entry.target] || (entry.target.startsWith('shortsHide') && ['redirectShorts', 'Turn off Redirect Shorts to watch pages']);
-                  if (prerequisite) {
-                    target = $(prerequisite[0]);
-                    hint = `${prerequisite[1]} to access “${entry.title}”.`;
-                  } else target = $(`tab-${currentTab}`);
-                }
-                for (let details = target.closest('details'); details; details = details.parentElement?.closest('details')) details.open = true;
-                if (!target.matches('button, input, select, textarea, a[href], [tabindex]')) target.tabIndex = -1;
-                highlightSearchDestination(target, highlightPattern);
-                if (hint) {
-                  searchHint.textContent = hint;
-                  target.labels?.[0]?.append(searchHint);
-                }
-                target.focus({ preventScroll: true }); searchDestination.scrollIntoView({ block: 'nearest' });
-              };
+              const activateResult = () => activateDestination(entry, highlightPattern);
               searchActions.set(result, activateResult);
               result.addEventListener('click', event => { if (event.isTrusted && panelSession && dialog.open) activateResult(); });
               searchList.append(result);
@@ -29828,7 +30556,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           searchClear.addEventListener('click', event => { if (event.isTrusted && panelSession && dialog.open) { selectTab(currentTab); searchInput.focus(); } });
           dialog.addEventListener('close', () => supportPanel.close());
           populate(); selectTab('comments');
-          return { dialog, open: openPanel, openChannels, resetChannels: () => channelManager.reset({ defer: true }),
+          return { dialog, open: openPanel, openChannels, openFilterSetting, resetChannels: () => channelManager.reset({ defer: true }),
             updateTheme: updateColours, updateChannels: renderChannelRules, reconcileSaved: reconcileStoredPreferences,
             clearReloadConfirmation };
 

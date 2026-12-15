@@ -124,3 +124,62 @@ test('a filtered registration does not prevent another registration receiving it
   assert.equal(matches(registrations, { type: 'characterData', target: t.child }, 'runtime-errors'), true);
   assert.equal(t.calls(), 0);
 });
+
+function broker(registrations, diagnostics=false) {
+  const events=[], measurements=[], tasks=[];
+  let tick=0;
+  const states = new Map();
+  const context={ mutationMatchesRegistrations:matches, nativeLogicalObserverStates:states,
+    RUNTIME_ERRORS_ATTRIBUTE:'runtime-errors', DIAGNOSTICS:{enabled:diagnostics},
+    preservedMutationBatches:[],preservedMutationFlushPending:false,
+    queueMicrotask:fn=>tasks.push(fn), performanceMonitor:{batch:()=>null},
+    now:()=>++tick, recordDiagnosticMeasurement:(_,name,count,time)=>measurements.push([name,time]) };
+  const functions=source.slice(source.indexOf('  function dispatchMutations(mutations)'),source.indexOf('  function requestMutationRefresh()'));
+  vm.runInNewContext(functions,context);
+  registrations.forEach((entries,id)=>{
+    const observer={active:true,generation:1,callback:()=>events.push(id)};
+    states.set(id,{observer,generation:1,registrations:entries,types:context.mutationTypes(entries)});
+  });
+  return {events,measurements,states,tasks,...context};
+}
+
+test('drained records retain original recipients after moves and respect disconnects',()=>{
+  const a={contains:n=>n.parentNode===a}, b={contains:n=>n.parentNode===b};
+  const child={parentNode:a};
+  const r=broker([a,b,a].map(root=>new Map([[root,{attributes:true,subtree:true}]])));
+  r.preserveNativeMutationRecords([{type:'attributes',target:child}]);
+  child.parentNode=b;
+  r.states.get(2).observer.generation++;
+  assert.deepEqual(r.events,[]);
+  r.dispatchMutations([{type:'attributes',target:child}]);
+  r.tasks.forEach(fn=>fn());
+  assert.deepEqual(r.events,[0,1]);
+});
+
+test('mixed removal batches skip incompatible registrations and reuse ancestry',()=>{
+  let lookups=0, walks=0;
+  class Counted extends Map {get(node){lookups++;return super.get(node);}}
+  const root={contains:()=>false};
+  let parent=root;
+  for(let i=0;i<25;i++) parent={parentNode:parent};
+  const target={get parentNode(){walks++;return parent;}};
+  const r=broker(Array.from({length:20},()=>new Counted([[root,{childList:true,subtree:true}]])));
+  r.dispatchMutations([...Array.from({length:1000},()=>({type:'attributes',target})),
+    {type:'childList',target:root,removedNodes:[target]}]);
+  assert.equal(r.events.length,20);
+  assert.equal(lookups,0);
+  assert.equal(walks,0);
+});
+
+test('dispatch overhead excludes separately measured filters',()=>{
+  const r=broker([new Map([[{}, {attributes:true}]])],true);
+  r.dispatchMutations([{type:'childList',target:{}}]);
+  assert.deepEqual(r.measurements,[['mutation:filter',1],['mutation:dispatch-overhead',2]]);
+});
+
+test('a directly observed detached child does not credit its later parent',()=>{
+  const root={contains:()=>true},child={parentNode:root};
+  const r=broker([child,root].map(node=>new Map([[node,{attributes:true,subtree:true}]])));
+  r.dispatchMutations([{type:'attributes',target:child},{type:'childList',target:root,addedNodes:[child]}]);
+  assert.deepEqual(r.events,[0]);
+});

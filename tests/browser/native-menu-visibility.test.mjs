@@ -41,6 +41,17 @@ for(const sheet of [false,true])for(const download of [false,true])for(const hyp
  await page.getByRole('button',{name:'Other action',exact:true}).click();assert.deepEqual(await page.evaluate(()=>f.calls),['Other action']);
  if(hype){await page.getByRole('button',{name:'Hype',exact:true}).click();assert.equal(await page.evaluate(()=>f.calls.at(-1)),'Hype');}
 });
+test('a null sheet getter cannot hide an explicit recycled Report row', async t => {
+  const page = await open(t,{sheet:true,hype:false});
+  const row = page.locator('[data-action="Hype"]');
+  assert.equal(await row.isVisible(), false);
+  await row.evaluate(node => {
+    node.componentProps = {data:()=>null};
+    node.data = {title:{content:'Report'}};
+    node.querySelector('button').textContent = 'Report';
+  });
+  await row.waitFor({state:'visible',timeout:2000});
+});
 test('custom Download visibility and the separate Player Hype flag remain independent',async t=>{
  const page=await open(t,{layout:true,hype:true});assert.equal(await page.locator('[data-action="Download"]').isVisible(),true);assert.equal(await page.locator('[data-action="Hype"]').isVisible(),true);
 });

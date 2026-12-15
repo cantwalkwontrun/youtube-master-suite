@@ -104,6 +104,7 @@ test("disabled card filters clear existing markers without scanning ordinary car
   const root = { nodeType: 1, closest: () => ancestor };
   const context = vm.createContext({
     Node: { ELEMENT_NODE: 1 },
+    FEED_CARD_CONTAINER_SELECTOR: "outer", closestElement: card => card,
     CARD_HIDE_ATTRIBUTES: { owned: "data-owned" },
     collectMatchingElements: (_, selector) => {
       scans.push(selector);
@@ -487,4 +488,56 @@ test("a full document reconciliation retains every dynamic preference", () => {
     "runDescriptionCleanup",
     "hideWatchActionMenuItems",
   ]);
+});
+
+test("Shorts conversion keeps linked comments and timestamps only on both watch routes", () => {
+  const context = vm.createContext({ URL, location: { origin: "https://www.youtube.com" } });
+  vm.runInContext(extractFunction(PLAYER_PREFERENCES_SOURCE, "getWatchUrlForShort"), context);
+  for (const alternate of [false, true]) {
+    for (const [input, output] of [
+      ["lc=Ugw_abc-123.reply&t=1h2m3s&si=track&list=abc", "lc=Ugw_abc-123.reply&t=1h2m3s"],
+      ["t=90&feature=share", "t=90"], ["t=35s&lc=bad%26id", "t=35s"],
+      ["lc=abc&t=1m3m", "lc=abc"], ["lc=a..b&t=-1", ""],
+    ]) {
+      const url = new URL(context.getWatchUrlForShort("aaaaaaaaaaa", "/shorts/aaaaaaaaaaa?" + input, alternate));
+      assert.equal(url.pathname, alternate ? "/watch/aaaaaaaaaaa" : "/watch");
+      assert.equal(url.searchParams.get("v"), alternate ? null : "aaaaaaaaaaa");
+      url.searchParams.delete("v");
+      assert.equal(url.searchParams.toString(), output);
+    }
+  }
+});
+
+test("nested lockups contribute evidence and never overwrite a canonical card marker", () => {
+  const inner = { dataset: {} };
+  const outer = { dataset: {}, closest: () => null, matches: () => false,
+    querySelectorAll: selector => selector.includes("ytd-rich-grid-media") ? [inner] :
+      selector === "paid" ? [{ textContent: "Pay to watch", getAttribute: () => "" }] : [] };
+  const context = vm.createContext({
+    Node: { ELEMENT_NODE: 1 }, CARD_HIDE_ATTRIBUTES: {}, FEED_CARD_CONTAINER_SELECTOR: "outer",
+    UPCOMING_STREAM_BADGE_SELECTOR: "badges", STREAM_METADATA_SELECTOR: "metadata", PAY_TO_WATCH_TEXT_SELECTOR: "paid",
+    closestElement: () => outer, isExcludedSurface: () => false, isStreamFilterRoute: () => true,
+    collectMatchingElements: root => new Set(root === inner ? [inner] : [outer, inner]),
+    getElementText: element => element.textContent,
+  });
+  for (const name of ["getStreamCardState", "hasPayToWatchText", "isPayToWatchCard", "setCardHidden", "hideMatchingCards"]) {
+    vm.runInContext(extractFunction(PLAYER_PREFERENCES_SOURCE, name), context);
+  }
+  for (const root of [outer, inner]) {
+    for (const source of [outer, inner]) {
+      source.data = { isLiveNow: true };
+      let calls = 0;
+      context.hideMatchingCards(root, true, "cards", "live", card => {
+        calls++;
+        return context.getStreamCardState(card) === "live";
+      });
+      assert.equal(calls, 1);
+      assert.equal(outer.dataset.live, "1");
+      source.data = {};
+      context.hideMatchingCards(root, true, "cards", "live", card => context.getStreamCardState(card) === "live");
+      assert.equal(outer.dataset.live, undefined);
+    }
+    context.hideMatchingCards(root, true, "cards", "paid", context.isPayToWatchCard);
+    assert.equal(outer.dataset.paid, "1");
+  }
 });

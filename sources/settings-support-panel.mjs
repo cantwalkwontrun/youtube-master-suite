@@ -24,7 +24,7 @@ export function createSettingsSupportPanel(document, suite, hooks) {
 
   const troubleshooting = node('section', '', { 'aria-labelledby': 'ytms-support-heading' });
   const supportHeading = node('h3', 'Troubleshooting', { id: 'ytms-support-heading' });
-  const supportNote = node('p', 'A local snapshot of module health and the last video-menu check. Reports exclude account data, video titles, URLs, channel IDs and raw error messages. Nothing is sent automatically. Timing diagnostics remain off.', { class: 'section-note' });
+  const supportNote = node('p', 'A local snapshot of module health and the last video-menu check. Reports exclude account data, video titles, URLs, channel IDs and raw error messages. Nothing is sent automatically. Performance samples stay separate from this report.', { class: 'section-note' });
   const refreshButton = button('refresh-support', 'Refresh report');
   const copyButton = button('copy-support', 'Copy report');
   const supportActions = node('div', '', { class: 'support-actions' }); supportActions.append(refreshButton, copyButton);
@@ -35,6 +35,58 @@ export function createSettingsSupportPanel(document, suite, hooks) {
   const supportStatus = node('p', '', { id: 'ytms-support-status', class: 'section-note', role: 'status' });
   troubleshooting.append(supportHeading, supportNote, summary, supportActions, report, supportStatus);
   root.append(backup, troubleshooting);
+  const monitor = suite.performanceMonitor;
+  const performanceSection = node('section', '', {'aria-labelledby':'ytms-performance-heading'});
+  const performanceHeading = node('h3', 'Local performance monitor', {id:'ytms-performance-heading'});
+  const instructions = node('p', 'Start a 60-second sample, close settings and use YouTube normally. Return here to see which Suite components spent the most time responding to page changes. Results stay in this tab until cleared or the page unloads.', {class:'section-note'});
+  const capture = button('performance-capture', 'Start sample');
+  const update = button('performance-refresh', 'Refresh results');
+  const clear = button('performance-clear', 'Clear results');
+  const controls = node('div', '', {class:'support-actions'});
+  controls.append(capture, update, clear);
+  const status = node('p', '', {class:'section-note',role:'status',id:'ytms-performance-status'});
+  const results = node('div', '', {id:'ytms-performance-results'});
+  performanceSection.append(performanceHeading, instructions, controls, status, results);
+  if (monitor) root.append(performanceSection);
+  function renderPerformance() {
+    if (!monitor) return;
+    const sample = monitor.snapshot();
+    capture.textContent = sample?.active ? 'Stop sample' : sample ? 'Start new sample' : 'Start sample';
+    clear.disabled = !sample;
+    update.disabled = !sample?.active;
+    results.replaceChildren();
+    if (!sample) {
+      status.textContent = 'Off by default. No URLs, titles or account details are collected.';
+      return;
+    }
+    status.textContent = [sample.active ? 'Recording' : 'Stopped', sample.seconds + ' s',
+      sample.batches + ' batches', sample.records + ' page changes'].join(' · ');
+    if (!sample.rows.length) return;
+    const table = node('table');
+    const header = node('tr');
+    for (const label of ['Component','Calls','Changes','Total (ms)','Peak (ms)']) header.append(node('th', label, {scope:'col'}));
+    const head = node('thead'), body = node('tbody');
+    head.append(header);
+    table.append(head, body);
+    for (const row of sample.rows) {
+      const tr = node('tr');
+      tr.append(node('th', row.label, {scope:'row'}));
+      for (const value of [row.calls,row.records,row.total.toFixed(2),row.peak.toFixed(2)]) tr.append(node('td', String(value)));
+      body.append(tr);
+    }
+    results.append(table, node('p', 'Times cover synchronous callbacks routed through the Suite’s shared observer. Separate observers and deferred work are excluded. Peak is the longest call. Several components can respond to one change. Browser timer precision can round short calls to zero.', {class:'section-note'}));
+  }
+  capture.addEventListener('click', event => {
+    if (!event.isTrusted || !isActive()) return;
+    if (monitor.snapshot()?.active) monitor.stop();
+    else monitor.start(() => { if (isActive()) renderPerformance(); });
+    renderPerformance();
+  });
+  update.addEventListener('click', event => { if (event.isTrusted && isActive()) renderPerformance(); });
+  clear.addEventListener('click', event => {
+    if (!event.isTrusted || !isActive()) return;
+    monitor.clear(); renderPerformance(); capture.focus();
+  });
 
   let token = null;
   let updatePreview = null;
@@ -56,6 +108,7 @@ export function createSettingsSupportPanel(document, suite, hooks) {
     backupStatus.textContent = text; backupStatus.classList.toggle('support-error', error);
   }
   function refresh() {
+    renderPerformance();
     const snapshot = suite.support.snapshot();
     report.value = JSON.stringify(snapshot, null, 2);
     // Descriptions are provided by the sanitising service, not page content.
@@ -217,6 +270,6 @@ export function createSettingsSupportPanel(document, suite, hooks) {
       disposed = false; clearPreview(); setBackupStatus('');
       report.value = ''; summary.textContent = ''; supportStatus.textContent = '';
     },
-    close() { disposed = true; clearPreview(); clearDownload(); },
+    close() { disposed = true; results.replaceChildren(); status.textContent = ''; clearPreview(); clearDownload(); },
   });
 }

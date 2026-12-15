@@ -46,8 +46,15 @@ export function createCustomJavascriptPanel(document, service) {
     enabled.checked = visible && draft.enabled;
     ack.checked = visible && acknowledged;
   }
+  function pendingRevision() {
+    return available && !isDirty() ? baseline.pendingRevision : null;
+  }
+  function savedStatus() {
+    return pendingRevision() ? 'This JavaScript was written but not confirmed. Review the saved code and retry confirmation. Enabled code can run only on a later full page load.' : statuses[service.status];
+  }
   function render() {
-    const canRepair = available && draft.enabled && service.status === 'coordination-missing';
+    save.textContent = pendingRevision() ? 'Retry confirmation' : 'Save JavaScript';
+    const canRepair = pendingRevision() || available && draft.enabled && service.status === 'coordination-missing';
     save.disabled = !visible || saving || (!isDirty() && !canRepair) || draft.enabled && (!acknowledged || !draft.code.trim());
     ackLabel.hidden = !visible || !draft.enabled;
     discard.disabled = !visible || saving;
@@ -60,7 +67,7 @@ export function createCustomJavascriptPanel(document, service) {
     draft = available ? { ...baseline.value } : { enabled: false, code: '' };
     acknowledged = false; loaded = true;
     syncEditor();
-    message.textContent = available ? statuses[service.status] : baseline.error;
+    message.textContent = available ? savedStatus() : baseline.error;
     render();
   }
   function close() {
@@ -78,10 +85,10 @@ export function createCustomJavascriptPanel(document, service) {
     if (!loaded) loadSaved();
     else {
       syncEditor(); render();
-      if (available && !saving && !isDirty()) message.textContent = statuses[service.status];
+      if (available && !saving && !isDirty()) message.textContent = savedStatus();
     }
     unsubscribe = service.subscribe(() => {
-      if (!saving && !isDirty() && available) message.textContent = statuses[service.status];
+      if (!saving && !isDirty() && available) message.textContent = savedStatus();
       render();
     });
   }
@@ -105,7 +112,7 @@ export function createCustomJavascriptPanel(document, service) {
     const request = generation;
     saving = true; render();
     let result;
-    try { result = await service.save({ ...draft }, baseline.raw, acknowledged); }
+    try { result = await service.save({ ...draft }, baseline.raw, acknowledged, pendingRevision()); }
     catch { result = { ok: false, error: 'JavaScript could not be saved. Keep your draft and try again.' }; }
     finally { saving = false; render(); }
     if (request !== generation) {

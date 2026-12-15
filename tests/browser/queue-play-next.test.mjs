@@ -3436,3 +3436,19 @@ for (const mode of ['reorder','drag','advert','duplicate']) test('rechecks queue
   await page.waitForFunction(()=>document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('Nothing was added'),null,{timeout:4000});
   assert.deepEqual((await snapshot(page)).adds,[]);
 });
+
+for (const suite of [false,true]) for (const opaque of [false,true]) test(`Play next rejects conflicting controller data despite a ${opaque?'hidden':'matching'} sheet binding (${suite?'Suite':'source'})`, async t => {
+  const page = await open(t,{sheet:true,suite});
+  await page.evaluate(({id,opaque}) => {
+    queueFixture.open(id);
+    const popup = queueFixture.popup;
+    const record = popup.componentProps.data().content.listViewModel.listItems.find(item => item.listItemViewModel?.ytMasterPlayNext).listItemViewModel;
+    const row = popup.querySelector('[data-target-id="yt-master-play-next"]');
+    row.componentProps = {data:() => opaque ? Symbol('opaque') : record};
+    row.polymerController = {data:{title:{content:'Share'}}};
+  },{id:D,opaque});
+  const before = await snapshot(page);
+  await page.getByRole('menuitem',{name:'Play next in queue',exact:true}).click();
+  assert.match(await page.locator('[data-yt-master-queue-status]').textContent(),/menu changed/i);
+  assert.deepEqual(await snapshot(page),before);
+});

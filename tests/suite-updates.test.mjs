@@ -316,7 +316,7 @@ test('incompatible manifest fields and installation paths are rejected', async (
     value => { value.version = 'v1.2.61'; }, value => { value.version = '1.2.61-beta'; },
     value => { value.source = '../youtube-master-suite.user.js'; },
     value => { value.source = 'https://other.example.invalid/youtube-master-suite.user.js'; },
-    value => { value.sha256 = 'b'.repeat(63); }, value => { value.bytes = 9 * 1024 * 1024; },
+    value => { value.sha256 = [HASH]; }, value => { value.sha256 = 'b'.repeat(63); }, value => { value.bytes = 9 * 1024 * 1024; },
     value => { value.bytes = 1.5; }, value => { value.characters = value.bytes + 1; },
     value => { value.registeredModules = 0; }, value => { value.extra = true; }, value => { delete value.sha256; },
   ]) {

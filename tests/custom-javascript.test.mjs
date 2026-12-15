@@ -134,3 +134,26 @@ test('runtime errors and returned promise rejections keep code out of diagnostic
     assert.doesNotMatch(JSON.stringify({ status: f.service.status }), /synthetic-secret/);
   }
 });
+
+test('retry confirms only the exact interrupted custom script revision', async () => {
+  const {createSettingsWriteGuard} = await import('../sources/settings-write-guard.mjs');
+  const {window,document} = fixture();
+  const key = 'fixture-write', values = new Map();
+  let revision = null, failures = 2, sequence = 0, writes = 0;
+  const getValue = k => values.get(k) ?? null;
+  const setValue = (k,v) => {
+    if (k === key && failures-- > 0) throw Error('receipt unavailable');
+    values.set(k,v);
+  };
+  const script = 'yt-master-suite.custom-javascript.v1';
+  const write = createSettingsWriteGuard({ key, getValue, setValue, recoverInterrupted:true,
+    getCoordinationStorage:()=>({getItem:()=>revision,setItem:(_,v)=>revision=v,removeItem:()=>revision=null}),
+    locks:{request:(_,options,fn)=>fn()}, getMainRecord:()=>getValue(script),newRevision:()=>String(++sequence) });
+  const service = createCustomJavascript({ document, window, write, getValue,
+    setValue(k,v){writes++;setValue(k,v)}, coordination:{key,getRevision:()=>revision} });
+  const draft = {enabled:true,code:'return 42;'};
+  assert.equal((await service.save(draft,null,true)).unconfirmed,true);
+  assert.equal((await service.save(draft,null,true)).ok,true);
+  assert.equal(writes,1);
+  assert.equal((await service.save(draft,null,true)).conflict,true);
+});
