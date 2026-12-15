@@ -42,7 +42,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.191";
+const MASTER_VERSION = "1.2.192";
 const suiteDirectory = dirname(fileURLToPath(import.meta.url));
 const outputPath = join(suiteDirectory, "youtube-master-suite.user.js");
 const releaseManifestPath = join(suiteDirectory, "release-manifest.json");
@@ -1669,13 +1669,14 @@ for (const [index, extension] of recommendedExtensions.entries()) {
 }
 settingsAssets.recommendedExtensions = recommendedExtensions;
 
+const licence = normaliseNewlines(readFileSync(join(suiteDirectory, "LICENSE"), "utf8")).trimEnd();
 const output = normaliseNewlines(`// ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
 // @version      ${MASTER_VERSION}
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
-// @license      GNU GPLv3
+// @license      MIT
 // @updateURL    none
 // @downloadURL  none
 // @match        https://www.youtube.com/*
@@ -1688,6 +1689,9 @@ const output = normaliseNewlines(`// ==UserScript==
 // @grant        GM_removeValueChangeListener
 // @noframes
 // ==/UserScript==
+
+${licence.split("\n").map(line => line ? "// " + line : "//").join("\n")}
+// Extension logos retain their original licences. See assets/recommended-extensions.NOTICE.txt.
 
 (async () => {
   "use strict";

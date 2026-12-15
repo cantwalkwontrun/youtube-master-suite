@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.191
+// @version      1.2.192
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
-// @license      GNU GPLv3
+// @license      MIT
 // @updateURL    none
 // @downloadURL  none
 // @match        https://www.youtube.com/*
@@ -17,6 +17,29 @@
 // @grant        GM_removeValueChangeListener
 // @noframes
 // ==/UserScript==
+
+// MIT License
+//
+// Copyright (c) 2026 cantwalkwontrun
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// Extension logos retain their original licences. See assets/recommended-extensions.NOTICE.txt.
 
 (async () => {
   "use strict";
@@ -92,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.191";
+  const MASTER_VERSION = "1.2.192";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -12006,6 +12029,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
   style.textContent = `
     :is(ytd-watch-flexy,ytd-watch-grid) :is([${nativeMarker}],[${listMarker}]):not(ytd-miniplayer *) { display:none !important; }
     ytd-miniplayer [${buttonMarker}] { display:none !important; }
+    /* Let the last row reach the native rounded clip, including at scroll end. */
+    :is(ytd-watch-flexy,ytd-watch-grid) ytd-playlist-panel-renderer:not(ytd-miniplayer *) > #container:has(> .header :is([${buttonMarker}],[${nativeIconMarker}])) .playlist-items {
+      padding-bottom:0 !important;
+      margin-bottom:0 !important;
+    }
     ytd-playlist-panel-renderer[${panelMarker}], ytd-playlist-panel-renderer[${panelMarker}] > #container { height:auto !important;min-height:0 !important; }
     [${buttonMarker}] { display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;padding:4px;border:0;border-radius:50%;background:transparent;color:var(--yt-spec-text-primary,#0f0f0f);cursor:pointer; }
     html[dark] [${buttonMarker}] { color:var(--yt-spec-text-primary,#f1f1f1); }
@@ -13069,7 +13097,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "commentCleaner",
-    "Comment Cleaner v1.37",
+    "Comment Cleaner v1.38",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -14446,7 +14474,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.49",
+    "Feed UI Cleaner v2.50",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -15667,7 +15695,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "miniplayerButtonRestorer",
-    "Miniplayer Button Restorer v1.21",
+    "Miniplayer Button Restorer v1.22",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -16451,7 +16479,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "pageCoherence",
-    "Page Coherence Guard v1.19",
+    "Page Coherence Guard v1.20",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -17263,7 +17291,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.156",
+    "Player Preferences Lite v1.157",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -23222,7 +23250,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "scrollMiniplayer",
-    "Scroll Miniplayer v5.48",
+    "Scroll Miniplayer v5.49",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -25439,7 +25467,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "watchLayoutCleaner",
-    "Watch Layout Cleaner v1.129",
+    "Watch Layout Cleaner v1.130",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -29319,7 +29347,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.92",
+    "Suite Settings v1.93",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -29760,7 +29788,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           logo.src = suite.settingsAssets.logo; logo.alt = 'YouTube Master Suite logo'; logo.width = 96; logo.height = 96;
           const heading = document.createElement('h3'); heading.textContent = 'YouTube Master Suite';
           const author = document.createElement('p'); author.textContent = 'Created by cantwalkwontrun';
-          const version = document.createElement('p'); version.textContent = `Version ${suite.version} · GNU GPLv3`;
+          const version = document.createElement('p'); version.textContent = `Version ${suite.version} · MIT`;
           credits.append(logo, heading, author, version); $('section-credits').append(credits);
           extraControls = suite.createSettingsExtraControls(document, window, suite, dialog);
           javascriptPanel = suite.createCustomJavascriptPanel(document, suite.customJavascript);

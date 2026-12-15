@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
-// @namespace    Citizen.youtube.feed-ui-cleaner
-// @version      2.49
+// @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
+// @version      2.50
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
-// @author       Citizen
+// @author       cantwalkwontrun
+// @license      MIT
 // @updateURL    none
 // @downloadURL  none
 // @match        https://www.youtube.com/*

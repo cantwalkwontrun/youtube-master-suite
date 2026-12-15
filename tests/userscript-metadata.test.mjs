@@ -9,7 +9,7 @@ const source = `// ==UserScript==
 // @version 1.2.0
 // @description Synthetic metadata fixture
 // @author cantwalkwontrun
-// @license GNU GPLv3
+// @license MIT
 // @updateURL none
 // @downloadURL none
 // @match https://www.youtube.com/*

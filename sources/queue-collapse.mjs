@@ -262,6 +262,11 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
   style.textContent = `
     :is(ytd-watch-flexy,ytd-watch-grid) :is([${nativeMarker}],[${listMarker}]):not(ytd-miniplayer *) { display:none !important; }
     ytd-miniplayer [${buttonMarker}] { display:none !important; }
+    /* Let the last row reach the native rounded clip, including at scroll end. */
+    :is(ytd-watch-flexy,ytd-watch-grid) ytd-playlist-panel-renderer:not(ytd-miniplayer *) > #container:has(> .header :is([${buttonMarker}],[${nativeIconMarker}])) .playlist-items {
+      padding-bottom:0 !important;
+      margin-bottom:0 !important;
+    }
     ytd-playlist-panel-renderer[${panelMarker}], ytd-playlist-panel-renderer[${panelMarker}] > #container { height:auto !important;min-height:0 !important; }
     [${buttonMarker}] { display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;padding:4px;border:0;border-radius:50%;background:transparent;color:var(--yt-spec-text-primary,#0f0f0f);cursor:pointer; }
     html[dark] [${buttonMarker}] { color:var(--yt-spec-text-primary,#f1f1f1); }

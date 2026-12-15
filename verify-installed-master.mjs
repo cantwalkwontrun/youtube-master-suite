@@ -100,7 +100,7 @@ function runSelfTests() {
 // @version 0.0.0
 // @description Synthetic installed-source fixture
 // @author cantwalkwontrun
-// @license GNU GPLv3
+// @license MIT
 // @updateURL none
 // @downloadURL none
 // @match https://www.youtube.com/*
