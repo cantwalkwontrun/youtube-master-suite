@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.52
+// @version      2.53
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -233,33 +233,17 @@
 
   // The feed and player styles share this route marker. YouTube can reuse
   // already filtered cards, including their attributes, during navigation.
-  const CHANNEL_PAGE = 'data-ytms-channel-page';
-  function syncChannelPage() {
-    const channel = /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)(?:\/|$)/.test(location.pathname);
-    document.documentElement.toggleAttribute(CHANNEL_PAGE, channel);
-    return channel;
+  const OUTSIDE_HOME = 'data-ytms-outside-home';
+  function isHomeFeed() {
+    return location.pathname === '/' || location.pathname === '/feed/recommended';
   }
-  let onChannel = syncChannelPage();
-
-  function getFilterProfileName() {
-    if (location.pathname === '/' || location.pathname === '/feed/recommended') {
-      return 'home';
-    }
-    if (location.pathname === '/feed/subscriptions') {
-      return 'subscriptions';
-    }
-    if (location.pathname === '/results') {
-      return 'search';
-    }
-    if (location.pathname === '/feed/history') {
-      return 'history';
-    }
-    return 'default';
+  function syncFeedScope() {
+    document.documentElement.toggleAttribute(OUTSIDE_HOME, !isHomeFeed());
   }
+  syncFeedScope();
 
   function getFilterProfile() {
-    const profiles = CONFIG.filterProfiles || {};
-    return profiles[getFilterProfileName()] || profiles.default || {};
+    return CONFIG.filterProfiles?.home || CONFIG.filterProfiles?.default || {};
   }
 
   function isRuntimeFeedRoute() {
@@ -268,11 +252,6 @@
       location.pathname.startsWith('/live/') ||
       location.pathname.startsWith('/shorts/')
     );
-  }
-
-  function isChannelAgeFeedRoute() {
-    return location.pathname === '/' || location.pathname === '/feed/recommended' ||
-      location.pathname === '/feed/subscriptions' || location.pathname === '/results';
   }
 
   const CARD_FILTERS = [
@@ -348,7 +327,7 @@
       return CONFIG.hideGuideFooter !== false;
     });
     return enabled.length ? buildHideCss(enabled.map(selector =>
-      selector.startsWith('ytd-browse ') ? `:root:not([${CHANNEL_PAGE}]) ${selector}` : selector)) : '';
+      selector.startsWith('ytd-browse ') ? `:root:not([${OUTSIDE_HOME}]) ${selector}` : selector)) : '';
   }
 
   function buildFeedGridCss() {
@@ -410,7 +389,7 @@
       display: none !important;
     }
 
-    :root:not([${CHANNEL_PAGE}]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
+    :root:not([${OUTSIDE_HOME}]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
       display: none !important;
     }
 
@@ -505,7 +484,7 @@
 
   function confirmationMatches(record) {
     const { card, channelId, videoId } = record;
-    return card.isConnected && isChannelAgeFeedRoute() && card.closest(FEED_SURFACE_SELECTOR) &&
+    return card.isConnected && isHomeFeed() && card.closest(FEED_SURFACE_SELECTOR) &&
       !isInsideExcludedSurface(card) && channelAge.videoIdFromCard(card) === videoId &&
       (typeof channelAge.channelCandidatesFromCard === 'function'
         ? channelAge.channelCandidatesFromCard(card).some(channel => channel.channelId === channelId)
@@ -516,7 +495,7 @@
     if (!confirmations.size) return;
     const rules = new Map(channelAge.getRules().map(rule => [rule.channelId, rule]));
     for (const [card, record] of confirmations) {
-      if (!card.isConnected || record.panel.parentElement !== card || card.getAttribute(CONFIRMATION_ATTRIBUTE) !== '1' || !isChannelAgeFeedRoute()) {
+      if (!card.isConnected || record.panel.parentElement !== card || card.getAttribute(CONFIRMATION_ATTRIBUTE) !== '1' || !isHomeFeed()) {
         removeConfirmation(card);
         continue;
       }
@@ -665,8 +644,8 @@
     const profile = getFilterProfile();
 
     CARD_FILTERS.forEach((filter) => {
-      if (!filter.permanent && (onChannel || profile[filter.key] === false)) return;
-      if (filter.key === 'channelAge' && (!isChannelAgeFeedRoute() || !channelAge?.hasEnabledRules())) return;
+      if (!filter.permanent && (!isHomeFeed() || profile[filter.key] === false)) return;
+      if (filter.key === 'channelAge' && !channelAge?.hasEnabledRules()) return;
       const ageCheckedContainers = filter.key === 'channelAge' ? new Set() : null;
 
       collectMatchingElements(root, filter.selector).forEach((el) => {
@@ -873,7 +852,7 @@
   function updateFilterToggle() {
     filterToggleUpdateFrame = 0;
     const existing = document.getElementById(FILTER_TOGGLE_ID);
-    if (onChannel || !CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
+    if (!isHomeFeed() || !CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
       clearExplanations();
       existing?.remove();
       setFilteredItemsRevealed(false);
@@ -1194,7 +1173,7 @@
   const routeKey = () => location.pathname + (location.search || '');
   let currentRoute = routeKey();
   function reconcileRoute(event) {
-    onChannel = syncChannelPage();
+    syncFeedScope();
     reconcileConfirmations(document);
     const nextRoute = routeKey();
     if (currentRoute !== nextRoute || event?.type === 'pageshow') {

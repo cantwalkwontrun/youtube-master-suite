@@ -246,7 +246,7 @@ export function createFeatureCatalogue() {
     "tab": "feed",
     "section": "Additional filters",
     "label": "Hide playlists in feeds",
-    "description": "Hide explicitly identified playlist cards in supported feeds and search. Saved playlists, queues and Watch History are excluded.",
+    "description": "Hide explicitly identified playlist cards on Home only. Saved playlists, queues and Watch History are excluded.",
     "default": false
   },
   {
@@ -303,7 +303,7 @@ export function createFeatureCatalogue() {
     "tab": "feed",
     "section": "Additional filters",
     "label": "Hide YouTube featured cards",
-    "description": "Hide cards with the YouTube featured badge on Home, in search results and in Subscriptions. Save and reload to apply.",
+    "description": "Hide cards with the YouTube featured badge on Home only. Save and reload to apply.",
     "default": false
   },
   {
@@ -1021,7 +1021,7 @@ export function createFeatureCatalogue() {
     "tab": "feed",
     "section": "Feed cleanup",
     "label": "Hide paid video cards",
-    "description": "Hide other pay-to-watch video cards in supported feeds. Catalogue films and TV use Films to show instead.",
+    "description": "Hide other pay-to-watch video cards on Home. Catalogue films and TV use Films to show instead.",
     "default": true
   },
   {

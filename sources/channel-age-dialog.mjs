@@ -15,7 +15,7 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
   const closeButton = button('ytms-age-close', '×', 'ytms-age-close');
   closeButton.setAttribute('aria-label', 'Close channel upload filters');
   const intro = element('p', { id: 'ytms-age-intro', class: 'ytms-age-note', hidden: embedded },
-    'Hide older uploads or block all uploads from selected channels in feeds and search. Watched-video filtering remains separate. Queues, saved playlists, Watch History and directly opened videos are left unchanged.');
+    'Hide older uploads or block all uploads from selected channels on Home only. Watched-video filtering remains separate. Queues, saved playlists, Watch History and directly opened videos are left unchanged.');
   const instructions = element('p', { class: 'ytms-age-note', hidden: embedded },
     'Use a UC channel ID or a youtube.com/channel/ URL, not a handle. Each age limit moves forwards automatically; uncertain dates stay visible unless the whole channel is blocked. These Suite filters are separate from YouTube’s Don’t recommend channel choices.');
   const listId = embedded ? 'ytms-channel-filter-list' : 'ytms-age-list';

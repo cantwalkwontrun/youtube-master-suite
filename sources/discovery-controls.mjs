@@ -44,7 +44,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   const style = document.createElement('style'); style.id = 'ytms-discovery-controls-style';
   const rules = [];
   const add = (enabled, selector, css = 'display:none!important') => { if (enabled) rules.push(`${selector}{${css}}`); };
-  add(true, `:root:is([data-ytms-discovery-route="home"],[data-ytms-discovery-route="subscriptions"],[data-ytms-discovery-route="search"]):not([data-yt-master-show-filtered="1"]) :where(${feedSurface}) [${attr}="1"]:not(:where(${excluded}) *)`);
+  add(true, `:root[data-ytms-discovery-route="home"]:not([data-yt-master-show-filtered="1"]) :where(${feedSurface}) [${attr}="1"]:not(:where(${excluded}) *)`);
   // Temporary card reveal must not override independent sidebar/AI settings.
   add(true, `[${uiAttr}="1"]`);
   add(p.hideAllComments, ':is(ytd-watch-flexy,ytd-watch-grid) :is(ytd-comments,[data-iow-stale-notice="1"])');
@@ -163,7 +163,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
       !node.querySelector('a[href],#channel-name,ytd-channel-name');
   }
   function filterReason(card) {
-    if (!eligibleFeed() || card.closest(excluded) || !card.closest(feedSurface)) return '';
+    if (card.closest(excluded) || !card.closest(feedSurface)) return '';
     const reasons = [];
     if (p.hideFeedAiContent || p.hideFeedFeatured) {
       let ai = false, featured = false;
@@ -356,7 +356,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
           }
         }
         decorateCard(card);
-        const reason = kind === 'channel' ? '' : filterReason(card);
+        const reason = kind === 'home' ? filterReason(card) : '';
         if (reason) { filteredCards.add(card); if (card.getAttribute(attr) !== '1') card.setAttribute(attr,'1'); if (card.getAttribute(reasonAttr) !== reason) card.setAttribute(reasonAttr,reason); }
         else { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
       }

@@ -72,7 +72,7 @@ async function open(t, { count = 2, route = "/", playerQueue = false } = {}) {
   return page;
 }
 
-for (const route of ["/", "/results?search_query=fixture"]) {
+for (const route of ["/", "/feed/recommended"]) {
   test(`unchanged view-count text reconciles locally without rescanning 500 feed cards on ${route}`, async t => {
     const page = await open(t, { count: 500, route });
     const before = await page.locator("#yt-master-filter-toggle").textContent();

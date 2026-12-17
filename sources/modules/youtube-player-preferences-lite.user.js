@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.158
+// @version      1.159
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -542,26 +542,10 @@
     return location.pathname === "/feed/history";
   }
 
-  function getFeedFilterProfileName() {
-    if (location.pathname === "/" || location.pathname === "/feed/recommended") {
-      return "home";
-    }
-    if (location.pathname === "/feed/subscriptions") {
-      return "subscriptions";
-    }
-    if (location.pathname === "/results") {
-      return "search";
-    }
-    if (isHistoryPath()) {
-      return "history";
-    }
-    return "default";
-  }
-
   function isFeedFilterEnabled(setting) {
     const profiles = CONFIG.feedFilterProfiles || {};
-    const profile = profiles[getFeedFilterProfileName()] || profiles.default;
-    return profile?.[setting] !== false;
+    const profile = profiles.home || profiles.default;
+    return isStreamFilterRoute() && profile?.[setting] !== false;
   }
 
   function isExcludedSurface(target, feed = false) {
@@ -875,10 +859,7 @@
   }
 
   function isStreamFilterRoute() {
-    return location.pathname === "/" || location.pathname === "/feed/recommended" ||
-      location.pathname === "/feed/subscriptions" || location.pathname === "/feed/explore" ||
-      location.pathname === "/feed/trending" || location.pathname === "/results" ||
-      /^\/(?:channel\/UC[A-Za-z0-9_-]{22}|@[^/]+|c\/[^/]+|user\/[^/]+)(?:\/(?:videos|streams|featured))?\/?$/.test(location.pathname);
+    return location.pathname === "/" || location.pathname === "/feed/recommended";
   }
 
   function visibleCardField(field, card) {
@@ -2343,7 +2324,7 @@
     }
 
     return `
-        :root:not([data-ytms-channel-page]) :is(
+        :root:not([data-ytms-outside-home]) :is(
         grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2),
         ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
         ytd-rich-section-renderer:has(ytd-reel-shelf-renderer),
@@ -2359,9 +2340,9 @@
         ytm-shorts-lockup-view-model:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
         ytm-shorts-lockup-view-model-v2:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
         ytd-reel-shelf-renderer,
-        ytd-reel-item-renderer),
+        ytd-reel-item-renderer,
         ytd-guide-entry-renderer:has(a[title="Shorts"]),
-        ytd-mini-guide-entry-renderer:has(a[title="Shorts"]) {
+        ytd-mini-guide-entry-renderer:has(a[title="Shorts"])) {
           display: none !important;
         }
       `;
@@ -2372,7 +2353,7 @@
       `
         ${CARD_HIDE_ATTRIBUTE_SELECTORS.map(
           (selector) =>
-            `:root:not([data-ytms-channel-page]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}:not(:is(${EXCLUDED_FEED_SURFACE_SELECTOR}) *)`,
+            `:root:not([data-ytms-outside-home]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}:not(:is(${EXCLUDED_FEED_SURFACE_SELECTOR}) *)`,
         ).join(",\n        ")} {
           display: none !important;
         }
@@ -2381,7 +2362,7 @@
 
     if (CONFIG.hideBrandVideoShelf) {
       rules.push(`
-        :root:not([data-ytms-channel-page]) :is(ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
+        :root:not([data-ytms-outside-home]) :is(ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
         ytd-brand-video-shelf-renderer) {
           display: none !important;
         }
@@ -4897,8 +4878,9 @@
     if (rootIntersectsSurface(root, SHORTS_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
       rewriteShortsLinks(root);
     }
-    if (document.documentElement?.hasAttribute?.("data-ytms-channel-page")) {
-      // Release stale marks once on entry. New channel cards need no scans.
+    if (fullPageApply) document.documentElement?.toggleAttribute?.("data-ytms-outside-home", !isStreamFilterRoute());
+    if (document.documentElement?.hasAttribute?.("data-ytms-outside-home")) {
+      // Release stale marks once on entry. Cards outside Home need no scans.
       if (fullPageApply) {
         for (const card of document.querySelectorAll(CARD_HIDE_ATTRIBUTE_SELECTORS.join(","))) {
           for (const key of Object.keys(CARD_HIDE_ATTRIBUTES)) setCardHidden(card, key, false);

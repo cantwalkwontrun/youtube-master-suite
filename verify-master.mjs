@@ -579,7 +579,7 @@ for (const feedFilteringRequirement of [
   "function syncMutationObservation()",
   "function stopMutationObservation()",
   "window.addEventListener('pagehide'",
-  "location.pathname === '/results'",
+  "location.pathname === '/' || location.pathname === '/feed/recommended'",
   '!container.closest(`[${PERMANENT_HIDDEN_FLAG}="1"]`)',
 ]) {
   assert(
@@ -760,7 +760,7 @@ assert(
   playerPreferencesSource.includes(
     "grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2)",
   ),
-  "Current grid-model Shorts shelves must be hidden, including search results",
+  "Current grid-model Shorts shelves must be hidden, on Home",
 );
 for (const shortsConversionRequirement of [
   'const SHORTS_CONVERTED_ATTRIBUTE = "data-ytppl-shorts-converted"',

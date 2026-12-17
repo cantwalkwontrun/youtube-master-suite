@@ -17,6 +17,8 @@ The Suite provides settings for its playback, layout, filtering and interface fe
 
 ## Films
 
+Automatic video and channel filters apply only on Home. Subscriptions, Search, History, playlists, channel pages and watch recommendations keep their videos.
+
 **Feed → Additional filters → Films to show** offers All films, Free films only, Paid films only and Hide all films. Native catalogue and price badges identify free and paid titles; unclear or conflicting price status stays visible except with Hide all films. This selector takes priority over Hide paid video cards for catalogue titles. Other feed filters still apply. Existing hidden-film preferences remain hidden; older visible-film settings retain their paid-content preference. Ordinary uploads are not classified from their titles, genres or duration.
 
 ## Custom video menus and creator choices
@@ -45,7 +47,7 @@ On supported Watch Later and Liked videos layouts, a local search sits in the si
 
 ## AI disclosure filter
 
-**Feed → Additional filters → Hide AI-labelled videos** is opt-in. It filters recognised native AI-content disclosure badges in supported feeds and search results. It does not infer AI use from titles, classify an entire channel, contact an AI service or detect unlabelled content. Queue items remain available. Save and reload to apply.
+**Feed → Additional filters → Hide AI-labelled videos** is opt-in. It filters recognised native AI-content disclosure badges on Home only. It does not infer AI use from titles, classify an entire channel, contact an AI service or detect unlabelled content. Queue items remain available. Save and reload to apply.
 
 ## Conflicting options
 
@@ -114,7 +116,7 @@ Compact queues retain the native corner alignment, including the bottom inset. N
 | layout / Watch page | Hide AI-labelled chapter panels | Off | Hide explicitly AI-labelled chapter panels. Manual chapters, the seek bar and SponsorBlock markers remain available. |
 | comments / Comment visibility | Hide comment GIFs | Off | Hide native GIF attachments in comments without removing the comment text. |
 | comments / Comment visibility | Hide all comments | Off | Hide the comments section. Enabling this turns off scrollable fullscreen comments. |
-| feed / Additional filters | Hide playlists in feeds | Off | Hide explicitly identified playlist cards in supported feeds and search. Saved playlists, queues and Watch History are excluded. |
+| feed / Additional filters | Hide playlists in feeds | Off | Hide explicitly identified playlist cards on Home only. Saved playlists, queues and Watch History are excluded. |
 | feed / Additional filters | Hide previously streamed videos | Off | Hide cards explicitly labelled as completed live streams. |
 | feed / Additional filters | Hide collaboration videos | Off | Hide explicitly labelled collaboration cards. Ordinary multi-author text is not guessed. |
 | feed / Additional filters | Hide low-view videos | Off | Filter cards with an explicit, readable native view count below the selected threshold. Unknown counts are kept. |
@@ -188,7 +190,7 @@ Compact queues retain the native corner alignment, including the bottom inset. N
 | interface / Sidebar | Hide History auxiliary actions | On | Hide feedback and recommendation-explanation actions in the native History sidebar. Watch History entries are unchanged. |
 | player / Player appearance | Classic red progress colour | Off | Use a solid red native playback progress bar and dot. SponsorBlock segments and your custom playback-marker image are separate. |
 | interface / Header cleanup | Use standard YouTube logo | On | Keep the normal logo instead of special event artwork. |
-| feed / Feed cleanup | Hide paid video cards | On | Hide native rent, buy and pay-to-watch cards in supported feeds. |
+| feed / Feed cleanup | Hide paid video cards | On | Hide native rent, buy and pay-to-watch cards on Home. |
 | player / Playback | Show autoplay Up next card | On | Retain the native next-video card separately from end-screen recommendation grids. |
 | interface / Navigation | Clean copied video URLs | On | Remove tracking parameters from recognised native Copy video URL actions. Timestamp copying remains available. |
 | player / Playback | Require right mouse button for wheel volume | On | Keep normal page scrolling unless the right mouse button is held. Turning this off makes wheel gestures over the player adjust volume directly. |

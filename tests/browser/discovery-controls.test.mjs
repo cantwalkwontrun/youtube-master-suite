@@ -189,7 +189,7 @@ test('nested view counts and stream dates use only visible native metadata once'
   await hidden(page,'vod');await hidden(page,'mixed',false);
 });
 
-test('single-column search counts and reveals both discovery filters',async t=>{
+test('single-column search retains AI and playlist cards',async t=>{
   const page=await open(t,{hideFeedAiContent:true,hideFeedPlaylists:true},'/results?search_query=fixture');
   await page.evaluate(()=>{
     window.GM_addStyle=css=>{const style=document.createElement('style');style.textContent=css;document.head.append(style);};
@@ -199,9 +199,8 @@ test('single-column search counts and reveals both discovery filters',async t=>{
       '<ytd-playlist-renderer id="playlist">Playlist</ytd-playlist-renderer></div></ytd-section-list-renderer></ytd-search>');
   });
   await page.addScriptTag({content:readFileSync(new URL('../../sources/modules/youtube-feed-ui-cleaner.user.js',import.meta.url),'utf8')});
-  await page.waitForFunction(()=>document.getElementById('yt-master-filter-toggle')?.textContent.includes('Filtered: 2'));
-  for(const id of ['ai','playlist'])await hidden(page,id);
-  await page.locator('#yt-master-filter-toggle').click();
+  await settle(page);
+  assert.equal(await page.locator('#yt-master-filter-toggle').count(),0);
   for(const id of ['ai','playlist'])assert.equal(await page.locator('#'+id).isVisible(),true);
   await page.evaluate(()=>document.querySelector('ytd-section-list-renderer').remove());
   await page.locator('#yt-master-filter-toggle').waitFor({state:'detached'});
@@ -255,11 +254,8 @@ test('hidden AI search surfaces do not create a card-reveal count or override it
   await page.addScriptTag({content:feed});await settle(page);
   assert.equal(await page.locator('#yt-master-filter-toggle').count(),0,'An AI surface is not a hidden video card');
   await page.evaluate(()=>auditSearchContents.append(addCard('search-low-view-card')));
-  await hidden(page,'search-low-view-card');
-  await page.locator('#yt-master-filter-toggle').waitFor();
-  assert.match(await page.locator('#yt-master-filter-toggle').textContent(),/Filtered: 1/);
-  assert.doesNotMatch(await page.locator('#yt-master-filter-toggle').getAttribute('title'),/AI search/);
-  await page.locator('#yt-master-filter-toggle').click();
+  await settle(page);
+  assert.equal(await page.locator('#yt-master-filter-toggle').count(),0);
   assert.equal(await page.locator('#search-low-view-card').isVisible(),true);
   assert.equal(await page.locator('#search-ai').isVisible(),false);
 });
@@ -523,7 +519,12 @@ for(const enabled of [true,false])test(`existing feed cleanup groups can all be 
   const config=Object.fromEntries(keys.map(key=>[key,enabled]));
   await page.addScriptTag({content:source.replace('  // Standalone module installs',`  Object.assign(CONFIG,${JSON.stringify(config)});\n  // Standalone module installs`)});
   await settle(page);
-  for(const selector of ['#voice-search-button','#notification-button','#create-button','#chips-content','#feedback','#sidebar-extra','#footer','#feed-shelf','#feed-nudge'])assert.equal(await page.locator(selector).isVisible(),!enabled,selector);
+  for(const selector of ['#voice-search-button','#notification-button','#create-button','#feedback','#sidebar-extra','#footer'])assert.equal(await page.locator(selector).isVisible(),!enabled,selector);
+  const homeOnly=['#chips-content','#feed-shelf','#feed-nudge'];
+  for(const selector of homeOnly)assert.equal(await page.locator(selector).isVisible(),true,selector);
+  await page.evaluate(()=>{history.pushState({},'','/');window.dispatchEvent(new Event('yt-navigate-finish'));});
+  await settle(page);
+  for(const selector of homeOnly)assert.equal(await page.locator(selector).isVisible(),!enabled,selector);
   assert.equal(await page.locator('#clear-history').isVisible(),true);
 });
 

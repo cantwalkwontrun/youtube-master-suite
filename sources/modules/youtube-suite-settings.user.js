@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.95
+// @version      1.96
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -113,12 +113,12 @@
       ],
     };
     const DESCRIPTIONS = {
-      hideShorts: 'Remove Shorts shelves and cards from feeds and search results.',
-      hideWatchedVideos: 'Hide videos already watched past your threshold. Watch History is left unchanged.',
-      hideLiveVideos: 'Hide cards for videos broadcasting live now in supported feeds and search. Off by default. Applies after reload.',
+      hideShorts: 'Remove Shorts shelves and cards from Home only.',
+      hideWatchedVideos: 'Hide videos on Home watched past your threshold. Other pages are left unchanged.',
+      hideLiveVideos: 'Hide cards for videos broadcasting live now on Home only. Off by default. Applies after reload.',
       hideUpcomingStreams: 'Hide cards advertising scheduled streams or premieres, including Upcoming and Notify me cards. On by default, preserving the existing filter. This does not stop playback. Applies after reload.',
-      hideMixes: 'Remove automatically generated mix cards from supported feeds.',
-      hidePodcasts: 'Remove podcast cards and shelves from supported feeds.',
+      hideMixes: 'Remove automatically generated mix cards from Home only.',
+      hidePodcasts: 'Remove podcast cards and shelves from Home only.',
       hideMembersOnly: 'Remove cards for videos restricted to channel members.',
       watchedThreshold: 'Choose how much watched progress is required before a video card is hidden.',
       keepHoverPreviews: 'Allow native hover previews on Home while the miniplayer is open. Honours YouTube’s Inline playback preference. Enabling this turns off Disable video previews. Experimental: unsupported layouts retain YouTube’s behaviour.',
@@ -310,7 +310,7 @@
     ageDescription.textContent = 'Search and sort saved channels, or edit their upload-age limits. Channel filters are saved separately from other settings.';
     ageLabel.append(ageDescription);
     const channelNote = document.createElement('p'); channelNote.className = 'section-note';
-    channelNote.textContent = 'These are this browser profile’s Suite filters. YouTube’s own Don’t recommend channel choices are separate. Edits and removals apply only after Save filters. Channel filtering overlaps with BlockTube on supported feeds, but BlockTube also offers other filters; its existing rules are not transferred.';
+    channelNote.textContent = 'These are this browser profile’s Suite filters. YouTube’s own Don’t recommend channel choices are separate. Edits and removals apply only after Save filters. Channel filtering overlaps with BlockTube on Home, but BlockTube also offers other filters; its existing rules are not transferred.';
     const channelHelp = document.createElement('a'); channelHelp.className = 'channel-filter-help';
     channelHelp.textContent = 'Manage YouTube’s own recommendation controls';
     channelHelp.href = 'https://support.google.com/youtube/answer/6342839?hl=en&co=GENIE.Platform%3DDesktop';
