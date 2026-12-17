@@ -23,8 +23,8 @@
     },
     "playerPreferencesLite": {
       "path": "sources/modules/youtube-player-preferences-lite.user.js",
-      "version": "1.159",
-      "sha256": "804cafdde20f0abb730e53f81931897e2ff7ae0a7361c1071a57c94fe809e701"
+      "version": "1.160",
+      "sha256": "2db391e350716abca5f6ba782392d990f0f13c0ebffe1a63299364ad450e71ba"
     },
     "scrollMiniplayer": {
       "path": "sources/modules/youtube-scroll-miniplayer.user.js",

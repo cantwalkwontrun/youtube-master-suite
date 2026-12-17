@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.159
+// @version      1.160
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -1359,13 +1359,14 @@
     }
   }
 
+  function skipRydButton(button) {
+    // Comments reuse the watch button IDs and may paint their own icons later.
+    return !button || closestElement(button, EXCLUDED_SURFACE_SELECTOR) ||
+      closestElement(button, ".ytp-fullscreen-quick-actions, yt-player-quick-action-buttons, ytd-comments, ytd-comment-thread-renderer, ytd-comment-engagement-bar, ytd-comment-view-model, yt-comment-view-model, ytd-comment-renderer");
+  }
+
   function normaliseRydLikeButton(button) {
-    // Quick actions retain their native artwork even while their strip is hidden.
-    if (!button ||
-        closestElement(button, ".ytp-fullscreen-quick-actions, yt-player-quick-action-buttons") ||
-        closestElement(button, EXCLUDED_SURFACE_SELECTOR)) {
-      return;
-    }
+    if (skipRydButton(button)) return;
 
     const hasText =
       button.querySelector(RYD_TEXT_CONTAINER_SELECTOR) ||
@@ -1382,11 +1383,7 @@
   }
 
   function normaliseRydDislikeButton(button) {
-    if (!button ||
-        closestElement(button, ".ytp-fullscreen-quick-actions, yt-player-quick-action-buttons") ||
-        closestElement(button, EXCLUDED_SURFACE_SELECTOR)) {
-      return;
-    }
+    if (skipRydButton(button)) return;
 
     const existingText = getNormalisedLabel(Array.from(button.childNodes)
       .filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join(" "));
