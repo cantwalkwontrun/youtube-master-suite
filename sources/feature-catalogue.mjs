@@ -299,6 +299,14 @@ export function createFeatureCatalogue() {
     "default": false
   },
   {
+    "key": "hideFeedFeatured",
+    "tab": "feed",
+    "section": "Additional filters",
+    "label": "Hide YouTube featured cards",
+    "description": "Hide cards with the YouTube featured badge on Home, in search results and in Subscriptions. Save and reload to apply.",
+    "default": false
+  },
+  {
     "key": "hideHomeFeaturedBanners",
     "tab": "feed",
     "section": "Additional filters",

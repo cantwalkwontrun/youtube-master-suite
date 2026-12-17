@@ -62,8 +62,9 @@ configured Tampermonkey synchronisation remains a userscript-manager setting.
   value removes that unsaved change.
 - Search finds settings across sections and highlights matching words in their
   names, descriptions and section labels. Selecting a result opens its control.
-- Most changes take effect after reloading. **Reload now** restarts the current
-  video; saving alone does not reload it.
+- Most changes take effect after reloading. **Save** changes to **Reload page**.
+  Select it to restart the page and video. The Suite warns you if a separate
+  editor has unsaved changes or a save is still running.
 - **Cancel** discards unsaved changes. **Restore this section** and **Restore all
   settings** change the draft until you save; they do not delete channel filters.
 - Channel upload filters have their own **Save filters** button and apply
@@ -121,6 +122,8 @@ Saving from a supported feed card replaces that card with a confirmation showing
 the timeframe, plus **Undo** and **Edit filter**. Other matching cards are hidden.
 
 Filters apply to supported Home, Search and Subscriptions cards.
+Enable **Hide YouTube featured cards** in **Feed → Additional filters** to hide
+cards carrying that badge. The Home banner setting stays independent.
 Channel pages keep their native shelves and videos, including watched videos and Shorts.
 Ad hiding and the dedicated channel layout options still apply.
 They leave **Watch History, queues, saved playlists and directly opened videos**
