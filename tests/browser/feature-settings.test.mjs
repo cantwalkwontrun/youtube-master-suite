@@ -472,3 +472,31 @@ test('donation setting collapses the late watch wrapper and standalone renderer 
   await healthy(page);
   await check(false);
 });
+
+for (const enabled of [true, false]) test('late comment controls follow hideCommentControls '+enabled+' independently of feed scope', async t => {
+  const page = await openFixture(t, { hideCommentControls: enabled, hideAllComments: false });
+  await page.evaluate(() => {
+    document.querySelector('ytd-comments').insertAdjacentHTML('beforeend', `
+      <ytd-comment-simplebox-renderer id="simple-box"><button id="late-compose">Add a comment</button></ytd-comment-simplebox-renderer>
+      <ytd-comment-view-model><div id="late-text">Comment</div>
+        <ytd-comment-engagement-bar id="action-buttons" class="style-scope ytd-comment-view-model">
+          <div id="toolbar" style="display:flex">
+            <ytd-toggle-button-renderer id="like-button"><button id="late-like">Like</button></ytd-toggle-button-renderer>
+            <span id="vote-count-middle">6</span>
+            <ytd-toggle-button-renderer id="dislike-button"><button id="late-dislike" aria-label="Dislike this comment"></button></ytd-toggle-button-renderer>
+            <ytd-button-renderer id="reply-button-end"><button id="late-reply">Reply</button></ytd-button-renderer>
+          </div>
+        </ytd-comment-engagement-bar>
+        <ytd-comment-replies-renderer><button id="late-expand">View replies</button></ytd-comment-replies-renderer>
+      </ytd-comment-view-model>`);
+  });
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event('yt-page-data-updated'));
+    for (let i = 0; i < 5; ++i) await new Promise(requestAnimationFrame);
+    document.getElementById('late-dislike').insertAdjacentHTML('beforeend', '<svg width="24" height="24"><path d="M0 0h12v12Z"/></svg>');
+  });
+  assert.equal(await page.locator('#late-dislike svg').count(), 1);
+  assert.equal(await page.locator('#late-dislike .ytppl-ryd-dislike-icon').count(), 0);
+  for (const id of ['late-text', 'late-expand', 'movie_player']) assert.equal(await page.locator('#'+id).isVisible(), true, id);
+  for (const id of ['late-like', 'late-dislike', 'late-reply', 'late-compose']) assert.equal(await page.locator('#'+id).isVisible(), !enabled, id);
+});

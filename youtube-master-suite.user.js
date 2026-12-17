@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.195
+// @version      1.2.196
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.195";
+  const MASTER_VERSION = "1.2.196";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -17572,7 +17572,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.159",
+    "Player Preferences Lite v1.160",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -18928,13 +18928,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
         }
 
+        function skipRydButton(button) {
+          // Comments reuse the watch button IDs and may paint their own icons later.
+          return !button || closestElement(button, EXCLUDED_SURFACE_SELECTOR) ||
+            closestElement(button, ".ytp-fullscreen-quick-actions, yt-player-quick-action-buttons, ytd-comments, ytd-comment-thread-renderer, ytd-comment-engagement-bar, ytd-comment-view-model, yt-comment-view-model, ytd-comment-renderer");
+        }
+
         function normaliseRydLikeButton(button) {
-          // Quick actions retain their native artwork even while their strip is hidden.
-          if (!button ||
-              closestElement(button, ".ytp-fullscreen-quick-actions, yt-player-quick-action-buttons") ||
-              closestElement(button, EXCLUDED_SURFACE_SELECTOR)) {
-            return;
-          }
+          if (skipRydButton(button)) return;
 
           const hasText =
             button.querySelector(RYD_TEXT_CONTAINER_SELECTOR) ||
@@ -18951,11 +18952,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function normaliseRydDislikeButton(button) {
-          if (!button ||
-              closestElement(button, ".ytp-fullscreen-quick-actions, yt-player-quick-action-buttons") ||
-              closestElement(button, EXCLUDED_SURFACE_SELECTOR)) {
-            return;
-          }
+          if (skipRydButton(button)) return;
 
           const existingText = getNormalisedLabel(Array.from(button.childNodes)
             .filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join(" "));
