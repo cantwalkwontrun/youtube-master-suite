@@ -83,11 +83,19 @@ for (const enabled of [false, true]) test(`redirectShorts ${enabled} controls di
   assert.equal(new URL(page.url()).pathname, enabled ? '/watch' : '/shorts/bbbbbbbbbbb');
 });
 
-test('Hide Shorts removes the shelf and keeps a directly opened native player visible', async t => {
+test('Hide Shorts removes the Home shelf and leaves directly opened Shorts unchanged', async t => {
   const page = await open(t, { redirectShorts: false, hideShorts: true }, '/shorts/bbbbbbbbbbb');
   await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
-  assert.equal(await page.locator('ytd-reel-shelf-renderer').isVisible(), false);
+  assert.equal(await page.locator('ytd-reel-shelf-renderer').isVisible(), true);
   assert.equal(await page.locator('ytd-shorts').isVisible(), true);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('yt-navigate-start'));
+    history.pushState({}, '', '/');
+    window.dispatchEvent(new Event('yt-navigate-finish'));
+  });
+  await page.locator('ytd-reel-shelf-renderer').waitFor({ state: 'hidden', timeout: 3000 });
+  assert.equal(await page.locator('ytd-reel-shelf-renderer').count(), 1);
+  assert.equal(await page.locator('ytd-reel-shelf-renderer').isVisible(), false);
 });
 
 test('reopening the same shared Short in one tab tries the regular player each time', async t => {

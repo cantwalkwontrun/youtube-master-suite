@@ -245,10 +245,32 @@ test('Hype visibility saves in Player without resetting old submenus and filters
  assert.equal(await page.locator('#unbound-overflow [data-label="Hype"]').isVisible(),false);
  assert.equal(await page.locator('#unbound-overflow [data-label="Save"]').isVisible(),true);
 });
+for (const enabled of [false, true]) test('brand video shelves respect Home scope, enabled '+enabled, async t => {
+  const page = await openFixture(t, { theatreMode:false, hideBrandVideoShelf:enabled });
+  await page.evaluate(() => {
+    const shelf = document.createElement('ytd-brand-video-shelf-renderer');
+    shelf.id = 'brand-fixture';
+    shelf.style.cssText = 'display:block;width:200px;height:50px';
+    document.querySelector('ytd-app').append(shelf);
+  });
+  const shelf = page.locator('#brand-fixture');
+  assert.equal(await shelf.isVisible(), true);
+  assert.equal(await page.locator('#movie_player').isVisible(), true);
+  for (const path of ['/', '/feed/subscriptions', '/feed/recommended', '/results?search_query=fixture']) {
+    await page.evaluate(path => {
+      window.dispatchEvent(new Event('yt-navigate-start'));
+      history.pushState({}, '', path);
+      window.dispatchEvent(new Event('yt-navigate-finish'));
+    }, path);
+    const home = path === '/' || path === '/feed/recommended';
+    await page.waitForFunction(home => document.documentElement.hasAttribute('data-ytms-outside-home') !== home, home);
+    assert.equal(await shelf.isVisible(), !home || !enabled, path);
+  }
+});
+
 for (const [key, markup] of [
   ['hideJoinButton','<ytd-video-owner-renderer><div id="sponsor-button" data-contract-target>Join</div></ytd-video-owner-renderer>'],
   ['hideStatementBanners','<ytd-statement-banner-renderer data-contract-target>Statement</ytd-statement-banner-renderer>'],
-  ['hideBrandVideoShelf','<ytd-brand-video-shelf-renderer data-contract-target>Brand videos</ytd-brand-video-shelf-renderer>'],
   ['hideStructuredDescription','<ytd-structured-description-content-renderer id="structured-description" data-contract-target>Structured description</ytd-structured-description-content-renderer>'],
 ]) test(`compiled setting contract: ${key} hides its native surface only when enabled`, async t => {
   for(const enabled of [false,true]) {

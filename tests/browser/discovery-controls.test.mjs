@@ -189,7 +189,7 @@ test('nested view counts and stream dates use only visible native metadata once'
   await hidden(page,'vod');await hidden(page,'mixed',false);
 });
 
-test('single-column search counts and reveals both discovery filters',async t=>{
+test('single-column search retains AI and playlist cards',async t=>{
   const page=await open(t,{hideFeedAiContent:true,hideFeedPlaylists:true},'/results?search_query=fixture');
   await page.evaluate(()=>{
     window.GM_addStyle=css=>{const style=document.createElement('style');style.textContent=css;document.head.append(style);};
@@ -199,9 +199,8 @@ test('single-column search counts and reveals both discovery filters',async t=>{
       '<ytd-playlist-renderer id="playlist">Playlist</ytd-playlist-renderer></div></ytd-section-list-renderer></ytd-search>');
   });
   await page.addScriptTag({content:readFileSync(new URL('../../sources/modules/youtube-feed-ui-cleaner.user.js',import.meta.url),'utf8')});
-  await page.waitForFunction(()=>document.getElementById('yt-master-filter-toggle')?.textContent.includes('Filtered: 2'));
-  for(const id of ['ai','playlist'])await hidden(page,id);
-  await page.locator('#yt-master-filter-toggle').click();
+  await settle(page);
+  assert.equal(await page.locator('#yt-master-filter-toggle').count(),0);
   for(const id of ['ai','playlist'])assert.equal(await page.locator('#'+id).isVisible(),true);
   await page.evaluate(()=>document.querySelector('ytd-section-list-renderer').remove());
   await page.locator('#yt-master-filter-toggle').waitFor({state:'detached'});
@@ -255,11 +254,8 @@ test('hidden AI search surfaces do not create a card-reveal count or override it
   await page.addScriptTag({content:feed});await settle(page);
   assert.equal(await page.locator('#yt-master-filter-toggle').count(),0,'An AI surface is not a hidden video card');
   await page.evaluate(()=>auditSearchContents.append(addCard('search-low-view-card')));
-  await hidden(page,'search-low-view-card');
-  await page.locator('#yt-master-filter-toggle').waitFor();
-  assert.match(await page.locator('#yt-master-filter-toggle').textContent(),/Filtered: 1/);
-  assert.doesNotMatch(await page.locator('#yt-master-filter-toggle').getAttribute('title'),/AI search/);
-  await page.locator('#yt-master-filter-toggle').click();
+  await settle(page);
+  assert.equal(await page.locator('#yt-master-filter-toggle').count(),0);
   assert.equal(await page.locator('#search-low-view-card').isVisible(),true);
   assert.equal(await page.locator('#search-ai').isVisible(),false);
 });
@@ -523,7 +519,12 @@ for(const enabled of [true,false])test(`existing feed cleanup groups can all be 
   const config=Object.fromEntries(keys.map(key=>[key,enabled]));
   await page.addScriptTag({content:source.replace('  // Standalone module installs',`  Object.assign(CONFIG,${JSON.stringify(config)});\n  // Standalone module installs`)});
   await settle(page);
-  for(const selector of ['#voice-search-button','#notification-button','#create-button','#chips-content','#feedback','#sidebar-extra','#footer','#feed-shelf','#feed-nudge'])assert.equal(await page.locator(selector).isVisible(),!enabled,selector);
+  for(const selector of ['#voice-search-button','#notification-button','#create-button','#feedback','#sidebar-extra','#footer'])assert.equal(await page.locator(selector).isVisible(),!enabled,selector);
+  const homeOnly=['#chips-content','#feed-shelf','#feed-nudge'];
+  for(const selector of homeOnly)assert.equal(await page.locator(selector).isVisible(),true,selector);
+  await page.evaluate(()=>{history.pushState({},'','/');window.dispatchEvent(new Event('yt-navigate-finish'));});
+  await settle(page);
+  for(const selector of homeOnly)assert.equal(await page.locator(selector).isVisible(),!enabled,selector);
   assert.equal(await page.locator('#clear-history').isVisible(),true);
 });
 
@@ -964,4 +965,59 @@ test('one revealed card retains every applicable discovery reason',async t=>{
   await page.evaluate(()=>{addCard('combined',{badge:'AI',collaboration:true});});
   await hidden(page,'combined');
   assert.equal(await page.locator('#combined').getAttribute('data-ytms-discovery-reason'),'AI-labelled video, Collaboration, Low view count');
+});
+
+for (const viewsSeparateLine of [false, true]) test('hidden view counts and creator labels are excluded with separate lines ' + viewsSeparateLine, async t => {
+  const page = await open(t, { hideFeedVods:true, hideFeedLowViews:true, lowViewThreshold:1000, viewsSeparateLine });
+  await page.evaluate(() => {
+    addCard('creator').querySelector('#metadata-line').innerHTML =
+      '<span><a href="/@creator">10 views</a></span><span><a href="/@creator">Streamed 2 years ago</a></span>';
+    addCard('low').querySelector('#metadata-line').innerHTML =
+      '<span style="display:none">20K views</span><span>3 views</span>';
+  });
+  await hidden(page,'low');
+  await hidden(page,'creator',false);
+  assert.equal(await page.locator('#low #metadata-line span').first().evaluate(node => getComputedStyle(node).display),'none');
+});
+
+test('modern badges follow visibility and queue moves without invalidating film evidence on grid changes', async t => {
+  const page = await open(t, { hideFeedFeatured:true, hideFeedDubbed:true, filmVisibility:'free' });
+  await page.evaluate(() => {
+    for (const [id,badge] of [['featured','YouTube featured'],['dubbed','Auto-dubbed']]) {
+      addCard(id,{badge}).querySelector('.yt-badge-shape__text').className='ytBadgeShapeText';
+    }
+  });
+  await hidden(page,'featured');
+  await hidden(page,'dubbed');
+  await page.evaluate(() => {
+    filmClassifications=0;
+    document.querySelector('ytd-rich-grid-renderer').style.setProperty('--ytd-rich-grid-items-per-row','4');
+    document.querySelector('#featured img').classList.add('frame-1');
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(()=>filmClassifications),0);
+  await page.evaluate(() => {
+    document.querySelector('#featured .ytBadgeShapeText').style.display='none';
+    const queue=document.createElement('yt-playlist-panel-video-renderer');
+    document.querySelector('#contents').append(queue);
+    queue.append(document.getElementById('dubbed'));
+  });
+  await hidden(page,'featured',false);
+  await hidden(page,'dubbed',false);
+});
+
+test('view counts wrap in native flex rows without exposing CSS-hidden fields', async t => {
+  const page = await open(t,{viewsSeparateLine:true});
+  await page.evaluate(() => {
+    const row = addCard('views').querySelector('#metadata-line');
+    row.style.display='flex';
+    row.innerHTML='<span>3K views</span><span>Yesterday</span><span style="display:none">45 views</span>';
+  });
+  await settle(page);
+  const [first, second, hiddenHeight] = await page.locator('#views #metadata-line').evaluate(row => {
+    const [views, date, stale] = row.children;
+    return [views.offsetTop, date.offsetTop, stale.offsetHeight];
+  });
+  assert.ok(second > first);
+  assert.equal(hiddenHeight,0);
 });

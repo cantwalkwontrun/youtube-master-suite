@@ -251,3 +251,58 @@ for (const race of ['cleanup','corner']) test('nested protected save detects lat
   assert.equal(result.conflict,true);
   assert.equal(data.get('main'),'concurrent');
 });
+
+for (const fault of ['journal', 'record', 'receipt', 'staged']) {
+  test('protected save after losing coordination or interrupting ' + fault, async () => {
+    const key = 'record', storage = new Map(), site = new Map();
+    let value = null, serial = 0, prepare, fail = false, snapshot;
+    const open = () => createSettingsWriteGuard({
+      key, recoverInterrupted: true, locks: { request: async (_, options, callback) => callback() },
+      getCoordinationStorage: () => ({
+        getItem: name => site.get(name) ?? null,
+        setItem: (name, data) => site.set(name, data),
+        removeItem: name => site.delete(name),
+      }),
+      getValue: name => storage.get(name) ?? null,
+      getMainRecord: () => value,
+      setValue(name, data) {
+        if (fail && ((fault === 'journal' && name === key + '.interrupted') ||
+                     (fault === 'receipt' && name === key))) throw Error('write interrupted');
+        storage.set(name, data);
+      },
+      protectWrite: (stage, callback) => { prepare = stage; return callback(); },
+      newRevision: () => 'revision-' + ++serial,
+    });
+    const edit = data => () => {
+      prepare(data);
+      if (fail && fault === 'record') throw Error('record interrupted');
+      if (fail && fault === 'staged') snapshot = [new Map(storage), new Map(site), value];
+      value = data;
+      return { ok: true };
+    };
+    assert.equal((await open()(edit('original'))).ok, true);
+    fail = true;
+    if (fault === 'journal' || fault === 'record') {
+      site.clear();
+      const guard = open();
+      assert.equal((await guard.writeReviewed(edit('disabled'), value)).ok, false);
+      assert.equal(site.has(key), false);
+      assert.equal(value, 'original');
+      fail = false;
+      assert.equal((await guard.writeReviewed(edit('disabled'), value)).ok, true);
+    } else {
+      await open()(edit('replacement'));
+      fail = false;
+      if (snapshot) {
+        storage.clear(); site.clear();
+        for (const [name, data] of snapshot[0]) storage.set(name, data);
+        for (const [name, data] of snapshot[1]) site.set(name, data);
+        value = snapshot[2];
+      } else site.clear();
+      assert.equal((await open()(edit('recovered'))).ok, true);
+      assert.equal(value, 'recovered');
+    }
+    assert.equal((await open()(edit('later'))).ok, true);
+    assert.equal(JSON.parse(storage.get(key)).revision, site.get(key));
+  });
+}

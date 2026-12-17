@@ -38,12 +38,25 @@ test('the generated Suite counts and reveals filtered cards without exposing hid
     card.innerHTML='<ytd-rich-grid-media><div id="metadata-line"><span>10 views</span></div></ytd-rich-grid-media>';
     document.querySelector('ytd-two-column-search-results-renderer #contents').append(card);
   });
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await page.locator('#audit-low-card').isVisible(),true);
+  assert.equal(await page.locator('#yt-master-filter-toggle').count(),0);
+  await page.evaluate(()=>{
+    window.dispatchEvent(new Event('yt-navigate-start'));
+    history.pushState({},'','/');
+    document.querySelector('ytd-search').hidden=true;
+    const browse=document.createElement('ytd-browse');
+    browse.innerHTML='<ytd-rich-grid-renderer><div id="contents"></div></ytd-rich-grid-renderer>';
+    browse.querySelector('#contents').append(document.getElementById('audit-low-card'));
+    document.querySelector('ytd-app').append(browse);
+    window.dispatchEvent(new Event('yt-navigate-finish'));
+  });
   await page.waitForFunction(()=>document.querySelector('#yt-master-filter-toggle')?.textContent.includes('Filtered: 1'));
   assert.equal(await page.locator('#audit-low-card').isVisible(),false);
   assert.doesNotMatch(await page.locator('#yt-master-filter-toggle').getAttribute('title'),/AI search|Subscribed channels/);
-  await page.locator('#audit-low-card').evaluate(card=>card.closest('ytd-search').hidden=true);
+  await page.locator('#audit-low-card').evaluate(card=>card.closest('ytd-browse').hidden=true);
   await page.locator('#yt-master-filter-toggle').waitFor({state:'detached'});
-  await page.locator('#audit-low-card').evaluate(card=>card.closest('ytd-search').hidden=false);
+  await page.locator('#audit-low-card').evaluate(card=>card.closest('ytd-browse').hidden=false);
   await page.locator('#yt-master-filter-toggle').click();
   assert.equal(await page.locator('#audit-low-card').isVisible(),true);
   assert.equal(await page.locator('#audit-ai').isVisible(),false);

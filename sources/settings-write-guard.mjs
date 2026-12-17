@@ -21,8 +21,9 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
     // marker from its initial protected receipt. Existing tabs cannot do this.
     if (getCoordinationStorage().getItem(key) === null) {
       recoveryReceipt = getValue(key, null);
-      if (recoverInterrupted) initialProof = getValue(recoveryKey, null);
     }
+    // Only recover the exact journal seen at startup.
+    if (recoverInterrupted) initialProof = getValue(recoveryKey, null);
   } catch { /* The settings remain readable if coordination storage is unavailable. */ }
   function matchingProof(revision, value, previous, includeMissing = false) {
     if (!recoverInterrupted || (!includeMissing && !revision)) return null;
@@ -43,10 +44,14 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
     try {
       return await locks.request(key, { signal: controller.signal }, () => coordinate(() => {
         let coordination, revision, rawReceipt, before, next, replacedProof, staged;
-        const restoreRevision = () => {
+        let missingReviewed = false;
+        const restoreRevision = (reapproved = false) => {
           if (coordination.getItem(key) !== next) return false;
           if (replacedProof && staged && getValue(recoveryKey, null) === staged) setValue(recoveryKey, replacedProof);
-          if (revision === null) coordination.removeItem(key);
+          if (missingReviewed && !reapproved) {
+            coordination.removeItem(key);
+            recoveryReceipt = rawReceipt;
+          } else if (revision === null) coordination.removeItem(key);
           else coordination.setItem(key, revision);
           return true;
         };
@@ -75,6 +80,17 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
           before = getMainRecord();
           // Validate a reviewed script under the lock before repairing any receipt.
           // An edit replaces the pending script without ever enabling its old contents.
+          if (!review && !retry && recoverInterrupted && revision === null && initialProof &&
+              recoveryReceipt === rawReceipt) {
+            const proof = matchingProof(null, before, rawReceipt, true);
+            if (proof && JSON.stringify(proof) === initialProof) {
+              if (coordination.getItem(key) !== null || getMainRecord() !== before ||
+                  getValue(key, null) !== rawReceipt) return conflict();
+              coordination.setItem(key, proof.revision);
+              revision = coordination.getItem(key);
+              if (revision !== proof.revision) return conflict();
+            }
+          }
           if (review) {
             if (before !== review.expected) return { ...conflict(),
               error: 'Saved JavaScript changed in another tab. Copy any edits you want to keep, then choose Reload saved code.' };
@@ -116,8 +132,28 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
           }
           const committed = JSON.parse(rawReceipt);
           if (revision === null && committed && committed.value === before && rawReceipt === recoveryReceipt) {
-            coordination.setItem(key, committed.revision);
-            revision = coordination.getItem(key);
+            // Never make paused code runnable while replacing or disabling it.
+            if (review && !retry && !replacedProof) {
+              missingReviewed = true;
+              revision = committed.revision;
+            } else {
+              coordination.setItem(key, committed.revision);
+              revision = coordination.getItem(key);
+            }
+          }
+          // A process can stop between staging and writing the protected record.
+          // Recover only a fresh view of that exact reservation and previous value.
+          if (protectWrite && !review && revision && initialProof && committed?.value === before &&
+              committed.revision !== revision && getValue(recoveryKey, null) === initialProof) {
+            let proof;
+            try { proof = JSON.parse(initialProof); } catch { /* reject invalid proof below */ }
+            if (proof?.revision === revision && proof.previous === rawReceipt &&
+                proof.receipt === JSON.stringify({ revision, value: proof.value }) &&
+                getMainRecord() === before && getValue(key, null) === rawReceipt &&
+                coordination.getItem(key) === revision) {
+              coordination.setItem(key, committed.revision);
+              revision = coordination.getItem(key);
+            }
           }
           recoveryReceipt = null;
           if (replacedProof) {
@@ -152,7 +188,7 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
           const result = protectWrite ? protectWrite(prepare, write) : write();
           const after = getMainRecord();
           if (after === before) {
-            if (!restoreRevision()) return conflict();
+            if (!restoreRevision(!!result?.ok)) return conflict();
           } else {
             // A storage adapter can catch a failed preparation and return a
             // failure result while another writer has changed the record.

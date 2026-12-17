@@ -23,10 +23,19 @@ export function installCompactNativeQueue({ document, window, enabled = true,
     if (!entry) { entry = {}; measurements.set(node,entry); }
     return entry[property] ||= read();
   }
+  const dragExtent = 'data-ytms-queue-drag-extent';
+  function resetGesture() {
+    gesture?.surface?.removeAttribute(dragExtent);
+    gesture = null;
+  }
   function ensureStyle() {
     if (style) return;
     style = document.createElement('style');
-    style.textContent = `${hostSelector}[${marker}] { height:var(${heightVar}) !important; }
+    style.textContent = `yt-draggable[${dragExtent}] { position:relative; }
+yt-draggable[${dragExtent}]::after {
+ content:""; position:absolute; inset-inline:0; top:100%; height:285px; z-index:1;
+}
+${hostSelector}[${marker}] { height:var(${heightVar}) !important; }
 ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
  height:var(${panelVar}) !important; min-height:var(${panelVar}) !important;
  max-height:var(${panelVar}) !important; flex:0 0 var(${panelVar}) !important;
@@ -143,7 +152,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     clearOwned(); clearSettlement(); clearClickGuard(); details.disconnect(); observeSizes([]); observeHostVisibility([]);
     host?.removeEventListener('mousedown', startMain);
     host?.removeEventListener('touchstart', startMain);
-    host = next; panel = null; gesture = null; released = false;
+    host = next; panel = null; resetGesture(); released = false;
     nativeSignature = signature(host);
     if (host) details.observe(host, { subtree: true, attributes: true,
       attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'inert', 'collapsed', 'loading', 'is-loading', 'aria-expanded'] });
@@ -283,7 +292,8 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (!point) return;
     const control = target.closest('button, input, textarea, select, a, [role="button"], [role="slider"], ' +
       '.ytp-chrome-controls, .ytp-progress-bar-container, .ytp-volume-panel');
-    gesture = { ...point, dragging: !!handle, trusted: event.isTrusted,
+    resetGesture();
+    gesture = { ...point, surface: target.closest('yt-draggable.ytdMiniplayerComponentDraggable'), dragging: !!handle, trusted: event.isTrusted,
       protectClick: !handle && !control, type: event.type === 'touchstart' ? 'touch' : 'mouse' };
     if (handle) { released = true; release(); }
   }
@@ -293,6 +303,12 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const point = coordinates(event);
     if (point && Math.hypot(point.x - gesture.x, point.y - gesture.y) > 5) {
       gesture.protectClick &&= gesture.trusted && event.isTrusted;
+      // Restoring native queue height can move the draggable above the mouse.
+      // Retain its release target until mouseup so native click suppression is
+      // consumed by the drag itself, never by the following keyboard action.
+      if (gesture.protectClick && gesture.type === 'mouse' && host.hasAttribute(marker)) {
+        gesture.surface?.setAttribute(dragExtent, '');
+      }
       gesture.dragging = true; released = true; release();
     }
   }
@@ -312,7 +328,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       }
     }
     if (event.type === 'touchcancel') clearClickGuard();
-    if (gesture || released) { gesture = null; schedule(); }
+    if (gesture || released) { resetGesture(); schedule(); }
   }
   function click(event) {
     if (!clickGuard || !event.isTrusted || event.button !== 0 || event.detail === 0) return;
@@ -321,7 +337,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     clearClickGuard(); event.preventDefault(); event.stopImmediatePropagation();
   }
   function blur(event) {
-    if (event.target === window) { clearClickGuard(); gesture = null; schedule(); }
+    if (event.target === window) { clearClickGuard(); resetGesture(); schedule(); }
   }
   function resize(event) {
     // Layout refreshes can dispatch resize inside an animation frame. Keep the
@@ -336,11 +352,11 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     suspended = pageSuspended || document.hidden;
     if (suspended) {
       if (frame) window.cancelAnimationFrame(frame);
-      frame = 0; gesture = null; released = false;
+      frame = 0; resetGesture(); released = false;
       clearSettlement(); clearClickGuard(); release(); observeSizes([]); observeHostVisibility([]);
     } else schedule();
   }
-  function animation(event) { if (event.target === host) schedule(); }
+  function animation(event) { if (event.target === host || visibilityAncestors.includes(event.target)) schedule(); }
   function scroll(event) {
     if (event.target?.matches?.('.ytdMiniplayerComponentContent') && host?.contains(event.target)) schedule();
   }
@@ -362,6 +378,6 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     host?.removeEventListener('mousedown', startMain);
     host?.removeEventListener('touchstart', startMain);
     for (const [name, listener] of events) window.removeEventListener(name, listener, true);
-    clearSettlement(); clearClickGuard(); clearOwned(); style?.remove(); resizeTargets.clear(); gesture = null; host = null; panel = null;
+    clearSettlement(); clearClickGuard(); clearOwned(); style?.remove(); resizeTargets.clear(); resetGesture(); host = null; panel = null;
   };
 }

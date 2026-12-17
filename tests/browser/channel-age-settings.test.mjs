@@ -147,7 +147,7 @@ test('a channel editor with delayed GM record and receipt delivery cannot overwr
 test('Channels explains the limited overlap with BlockTube without claiming its rules are transferred', async t => {
   const page = await openFixture(t, [], undefined, true);
   await openChannels(page);
-  assert.equal(await page.getByText(/Channel filtering overlaps with BlockTube on supported feeds/).count(), 1);
+  assert.equal(await page.getByText(/Channel filtering overlaps with BlockTube on Home/).count(), 1);
   assert.equal(await page.getByText(/its existing rules are not transferred/).count(), 1);
 });
 

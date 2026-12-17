@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.51
+// @version      2.53
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -50,7 +50,6 @@
     'ytd-guide-entry-renderer.ytd-guide-collapsible-section-entry-renderer.style-scope:nth-of-type(1)',
     '#guide-links-primary',
     '#guide-links-secondary',
-    '#copyright',
     'ytd-guide-renderer #footer',
     'ytd-guide-renderer #guide-links-primary',
     'ytd-guide-renderer #guide-links-secondary',
@@ -84,6 +83,7 @@
     'ytd-badge-supported-renderer',
     'yt-badge-view-model',
     'badge-shape',
+    '.ytBadgeShapeText',
     '.ytBadgeShapeBadgeText',
     '.yt-badge-shape__text',
     'div.ytContentMetadataViewModelMetadataRow.ytContentMetadataViewModelMetadataRowMetadataRowWrap',
@@ -107,6 +107,8 @@
     'ytd-grid-video-renderer',
     'ytd-compact-video-renderer',
     'ytd-playlist-video-renderer',
+    'ytd-playlist-renderer',
+    'ytd-movie-renderer',
     'ytm-rich-item-renderer',
     'ytm-video-with-context-renderer',
     'ytd-ad-slot-renderer',
@@ -204,8 +206,11 @@
     const creatorLink = MEMBERS_ONLY_CREATOR_LINK_SELECTOR;
     // A hidden badge can be stale. A hidden card still needs its filter state.
     const isHiddenBadgePart = node => {
-      const hidden = node.closest('[hidden]');
-      return hidden && hidden !== card && card.contains(hidden);
+      for (let part = node; part && part !== card; part = part.parentElement) {
+        const css = getComputedStyle(part);
+        if (part.hidden || css.display === 'none' || ['hidden','collapse'].includes(css.visibility)) return true;
+      }
+      return false;
     };
     if (el.closest(creatorLink) || isHiddenBadgePart(el)) return false;
     // Native semantic badges remain authoritative before their translated
@@ -213,7 +218,7 @@
     if (el.classList.contains('badge-style-type-members-only')) return true;
     const label = node => {
       if (memberLabel(node.getAttribute('aria-label')) || memberLabel(node.getAttribute('title'))) return true;
-      if (!node.querySelector('[hidden]')) return memberLabel(getText(node));
+      if (!node.firstElementChild) return memberLabel(getText(node));
       const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
       let visibleText = '';
       while (walker.nextNode()) {
@@ -228,33 +233,17 @@
 
   // The feed and player styles share this route marker. YouTube can reuse
   // already filtered cards, including their attributes, during navigation.
-  const CHANNEL_PAGE = 'data-ytms-channel-page';
-  function syncChannelPage() {
-    const channel = /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)(?:\/|$)/.test(location.pathname);
-    document.documentElement.toggleAttribute(CHANNEL_PAGE, channel);
-    return channel;
+  const OUTSIDE_HOME = 'data-ytms-outside-home';
+  function isHomeFeed() {
+    return location.pathname === '/' || location.pathname === '/feed/recommended';
   }
-  let onChannel = syncChannelPage();
-
-  function getFilterProfileName() {
-    if (location.pathname === '/' || location.pathname === '/feed/recommended') {
-      return 'home';
-    }
-    if (location.pathname === '/feed/subscriptions') {
-      return 'subscriptions';
-    }
-    if (location.pathname === '/results') {
-      return 'search';
-    }
-    if (location.pathname === '/feed/history') {
-      return 'history';
-    }
-    return 'default';
+  function syncFeedScope() {
+    document.documentElement.toggleAttribute(OUTSIDE_HOME, !isHomeFeed());
   }
+  syncFeedScope();
 
   function getFilterProfile() {
-    const profiles = CONFIG.filterProfiles || {};
-    return profiles[getFilterProfileName()] || profiles.default || {};
+    return CONFIG.filterProfiles?.home || CONFIG.filterProfiles?.default || {};
   }
 
   function isRuntimeFeedRoute() {
@@ -263,11 +252,6 @@
       location.pathname.startsWith('/live/') ||
       location.pathname.startsWith('/shorts/')
     );
-  }
-
-  function isChannelAgeFeedRoute() {
-    return location.pathname === '/' || location.pathname === '/feed/recommended' ||
-      location.pathname === '/feed/subscriptions' || location.pathname === '/results';
   }
 
   const CARD_FILTERS = [
@@ -343,7 +327,7 @@
       return CONFIG.hideGuideFooter !== false;
     });
     return enabled.length ? buildHideCss(enabled.map(selector =>
-      selector.startsWith('ytd-browse ') ? `:root:not([${CHANNEL_PAGE}]) ${selector}` : selector)) : '';
+      selector.startsWith('ytd-browse ') ? `:root:not([${OUTSIDE_HOME}]) ${selector}` : selector)) : '';
   }
 
   function buildFeedGridCss() {
@@ -405,7 +389,7 @@
       display: none !important;
     }
 
-    :root:not([${CHANNEL_PAGE}]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
+    :root:not([${OUTSIDE_HOME}]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
       display: none !important;
     }
 
@@ -462,6 +446,10 @@
         }
       });
     }
+    // A recycled clone retains attributes but is absent from the ownership set.
+    for (const copy of document.querySelectorAll('[' + HISTORY_AUX_ATTRIBUTE + '="1"]')) {
+      if (!found.has(copy)) copy.removeAttribute(HISTORY_AUX_ATTRIBUTE);
+    }
     for (const row of hiddenHistoryActions) {
       if (found.has(row)) continue;
       if (row.getAttribute(HISTORY_AUX_ATTRIBUTE) === '1') row.removeAttribute(HISTORY_AUX_ATTRIBUTE);
@@ -496,7 +484,7 @@
 
   function confirmationMatches(record) {
     const { card, channelId, videoId } = record;
-    return card.isConnected && isChannelAgeFeedRoute() && card.closest(FEED_SURFACE_SELECTOR) &&
+    return card.isConnected && isHomeFeed() && card.closest(FEED_SURFACE_SELECTOR) &&
       !isInsideExcludedSurface(card) && channelAge.videoIdFromCard(card) === videoId &&
       (typeof channelAge.channelCandidatesFromCard === 'function'
         ? channelAge.channelCandidatesFromCard(card).some(channel => channel.channelId === channelId)
@@ -507,7 +495,7 @@
     if (!confirmations.size) return;
     const rules = new Map(channelAge.getRules().map(rule => [rule.channelId, rule]));
     for (const [card, record] of confirmations) {
-      if (!card.isConnected || record.panel.parentElement !== card || card.getAttribute(CONFIRMATION_ATTRIBUTE) !== '1' || !isChannelAgeFeedRoute()) {
+      if (!card.isConnected || record.panel.parentElement !== card || card.getAttribute(CONFIRMATION_ATTRIBUTE) !== '1' || !isHomeFeed()) {
         removeConfirmation(card);
         continue;
       }
@@ -656,8 +644,8 @@
     const profile = getFilterProfile();
 
     CARD_FILTERS.forEach((filter) => {
-      if (!filter.permanent && (onChannel || profile[filter.key] === false)) return;
-      if (filter.key === 'channelAge' && (!isChannelAgeFeedRoute() || !channelAge?.hasEnabledRules())) return;
+      if (!filter.permanent && (!isHomeFeed() || profile[filter.key] === false)) return;
+      if (filter.key === 'channelAge' && !channelAge?.hasEnabledRules()) return;
       const ageCheckedContainers = filter.key === 'channelAge' ? new Set() : null;
 
       collectMatchingElements(root, filter.selector).forEach((el) => {
@@ -712,13 +700,16 @@
   function getFilteredContainers() {
     const containers = new Set();
     document.querySelectorAll(FEED_SURFACE_SELECTOR).forEach((surface) => {
-      if (surface.closest('ytd-browse[hidden], ytd-search[hidden]')) return;
+      if (surface.closest('[hidden]')) return;
       surface.querySelectorAll(FILTERED_CARD_SELECTOR).forEach((container) => {
         if (
+          !container.closest('[hidden]') &&
           !container.closest(`[${PERMANENT_HIDDEN_FLAG}="1"]`) &&
-          !isInsideExcludedSurface(container)
+          !isInsideExcludedSurface(container) &&
+          !(CONFIG.hideStaticUi && CONFIG.hideFeedShelves !== false &&
+            container.closest('ytd-browse ytd-rich-grid-renderer ytd-rich-section-renderer'))
         ) {
-          containers.add(container);
+          containers.add(getCardContainer(container) || container);
         }
       });
     });
@@ -757,17 +748,20 @@
 
   function cardReasons(card) {
     const reasons = new Set();
-    function include(attribute) {
-      for (const token of (card.getAttribute(attribute) || '').split(',')) {
+    function include(node, attribute) {
+      for (const token of (node.getAttribute(attribute) || '').split(',')) {
         const reason = token.trim();
         if (reasonSettings.has(reason)) reasons.add(reason);
       }
     }
-    if (card.getAttribute(HIDDEN_FLAG) === '1') include(HIDDEN_REASON_ATTRIBUTE);
-    for (const [attribute, reason] of markerReasons) {
-      if (card.getAttribute(attribute) === '1') reasons.add(reason);
+    for (const node of [card, ...card.querySelectorAll(FILTERED_CARD_SELECTOR)]) {
+      if (node !== card && getCardContainer(node) !== card) continue;
+      if (node.getAttribute(HIDDEN_FLAG) === '1') include(node, HIDDEN_REASON_ATTRIBUTE);
+      for (const [attribute, reason] of markerReasons) {
+        if (node.getAttribute(attribute) === '1') reasons.add(reason);
+      }
+      if (node.getAttribute('data-ytms-discovery-hidden') === '1') include(node, 'data-ytms-discovery-reason');
     }
-    if (card.getAttribute('data-ytms-discovery-hidden') === '1') include('data-ytms-discovery-reason');
     if (!reasons.size) reasons.add('Additional filter');
     return reasons;
   }
@@ -858,7 +852,7 @@
   function updateFilterToggle() {
     filterToggleUpdateFrame = 0;
     const existing = document.getElementById(FILTER_TOGGLE_ID);
-    if (onChannel || !CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
+    if (!isHomeFeed() || !CONFIG.showTemporaryRevealControl || !isRuntimeFeedRoute()) {
       clearExplanations();
       existing?.remove();
       setFilteredItemsRevealed(false);
@@ -1029,7 +1023,7 @@
       // A recycled renderer may lose its badge class before delivery.
       return mutation.attributeName === 'class' && (
         channelAge?.hasEnabledRules() && /(?:^|\s)(?:ytBadgeShapeBadgeText|yt-badge-shape__text)(?:\s|$)/.test(mutation.oldValue || '') ||
-        membersOnly && /(?:^|\s)(?:badge-style-type-members-only|ytBadgeShapeBadgeText|yt-badge-shape__text|ytContentMetadataViewModelMetadataRow|ytContentMetadataViewModelMetadataRowMetadataRowWrap|yt-content-metadata-view-model__metadata-row)(?:\s|$)/.test(mutation.oldValue || '') ||
+        membersOnly && /(?:^|\s)(?:badge-style-type-members-only|ytBadgeShapeText|ytBadgeShapeBadgeText|yt-badge-shape__text|ytContentMetadataViewModelMetadataRow|ytContentMetadataViewModelMetadataRowMetadataRowWrap|yt-content-metadata-view-model__metadata-row)(?:\s|$)/.test(mutation.oldValue || '') ||
         mixes && /(?:^|\s)(?:ytThumbnailOverlayBadgeViewModelHost|badge-shape-wiz)(?:\s|$)/.test(mutation.oldValue || '')
       );
     }
@@ -1052,12 +1046,12 @@
   const observer = new MutationObserver((mutations) => {
     const targetScopes = new Map();
     const profile = getFilterProfile();
-    const visibilitySelector = [profile.mixes && MIX_BADGE_SELECTOR, profile.podcasts && PODCAST_LINK_SELECTOR,
+    const visibilitySelector = [profile.membersOnly && MEMBERS_ONLY_SELECTOR, profile.mixes && MIX_BADGE_SELECTOR, profile.podcasts && PODCAST_LINK_SELECTOR,
       channelAge?.hasEnabledRules() && MEMBERS_ONLY_CREATOR_LINK_SELECTOR].filter(Boolean).join(',');
     const badgeSelector = [profile.membersOnly && MEMBERS_ONLY_SELECTOR, profile.mixes && MIX_BADGE_SELECTOR].filter(Boolean).join(',');
     let toggleDirty = false;
     for (const mutation of mutations) {
-      if (mutation.attributeName === 'hidden' && mutation.target.matches?.('ytd-browse, ytd-search')) toggleDirty = true;
+      if (mutation.attributeName === 'hidden' && mutation.target.matches?.('ytd-browse, ytd-search, ytd-rich-grid-renderer, ytd-section-list-renderer, ytd-two-column-search-results-renderer,' + OUTER_CONTAINER_SELECTORS + ',' + INNER_CONTAINER_SELECTORS)) toggleDirty = true;
       if (explanationBars.size && mutation.removedNodes.length) {
         const bar = explanationBars.get(mutation.target);
         if (bar && bar.host.parentElement !== mutation.target) toggleDirty = true;
@@ -1179,7 +1173,7 @@
   const routeKey = () => location.pathname + (location.search || '');
   let currentRoute = routeKey();
   function reconcileRoute(event) {
-    onChannel = syncChannelPage();
+    syncFeedScope();
     reconcileConfirmations(document);
     const nextRoute = routeKey();
     if (currentRoute !== nextRoute || event?.type === 'pageshow') {

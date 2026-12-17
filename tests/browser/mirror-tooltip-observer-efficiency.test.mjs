@@ -47,7 +47,9 @@ function instrumentBroker(source, sequential) {
   replace(registration, measure(sequential ? 'registrations.forEach(([target, options]) => videoMirrorTooltipObserver.observe(target, options));' : registration));
   replace(disconnect, measure(disconnect));
   replace('function refreshNativeMutationObserver() {', 'function refreshNativeMutationObserver() { if(window.mirrorBrokerAudit.measuring) window.mirrorBrokerAudit.refreshes++; window.mirrorBrokerAudit.activeObservers = sharedMutationObservers.size;');
-  replace('const replacementObserver = new NativeObserver(callback);', 'if(window.mirrorBrokerAudit.measuring) window.mirrorBrokerAudit.replacements++; const replacementObserver = new NativeObserver(callback);');
+  replace('const replacementObserver = createObserver();', 'if(window.mirrorBrokerAudit.measuring) window.mirrorBrokerAudit.replacements++; const replacementObserver = createObserver();');
+  replace('if (direct) direct.observe(requestedCoverage.root, requestedCoverage.rootAttributes);',
+    'if (direct) { if (window.mirrorBrokerAudit.measuring) window.mirrorBrokerAudit.nativeObserves++; direct.observe(requestedCoverage.root, requestedCoverage.rootAttributes); }');
   replace('replacementObserver.observe(target, options),', '(window.mirrorBrokerAudit.measuring && window.mirrorBrokerAudit.nativeObserves++, replacementObserver.observe(target, options)),');
   replace('function dispatchMutations(mutations) {', 'function dispatchMutations(mutations) { window.mirrorBrokerAudit.batches++; window.mirrorBrokerAudit.records += mutations.length;');
   return `window.mirrorBrokerAudit = { refreshes: 0, replacements: 0, nativeObserves: 0, activeObservers: 0, batches: 0, records: 0 };\n${source}`;

@@ -518,6 +518,7 @@ test("nested lockups contribute evidence and never overwrite a canonical card ma
     UPCOMING_STREAM_BADGE_SELECTOR: "badges", STREAM_METADATA_SELECTOR: "metadata", PAY_TO_WATCH_TEXT_SELECTOR: "paid",
     closestElement: () => outer, isExcludedSurface: () => false, isStreamFilterRoute: () => true,
     collectMatchingElements: root => new Set(root === inner ? [inner] : [outer, inner]),
+    isCardEvidence: () => true,
     getElementText: element => element.textContent,
   });
   for (const name of ["getStreamCardState", "hasPayToWatchText", "isPayToWatchCard", "setCardHidden", "hideMatchingCards"]) {
@@ -540,4 +541,42 @@ test("nested lockups contribute evidence and never overwrite a canonical card ma
     context.hideMatchingCards(root, true, "cards", "paid", context.isPayToWatchCard);
     assert.equal(outer.dataset.paid, "1");
   }
+});
+
+test("a readable getter cannot freeze wheel adjustment after the setter fails", () => {
+  for (const setter of [undefined, () => { throw Error("transition"); }]) {
+    const player = { getVolume: () => 15, setVolume: setter };
+    const h = createWheelVolumeHarness({ player, video: { volume: 0.15 } });
+    for (let i = 0; i < 4; i++) h.wheel();
+    h.wheel(1);
+    assert.deepEqual(h.overlays, [20, 25, 30, 35, 30]);
+  }
+});
+
+test("alternating automatic Shorts redirects are bounded across fresh history entries", () => {
+  let item = null;
+  const context = vm.createContext({
+    CONFIG: { convertShortsToWatch: true }, SHORTS_NAVIGATION_KEY: "guard", SHORTS_NAVIGATION_WINDOW_MS: 60000,
+    handledShortsId: "", shortsWatchConfirmation: 0, clearTimeout, isShortsPath: () => true,
+    getShortsIdFromUrl: url => url, getWatchUrlForShort: id => id, location: { replace: () => context.visits++ },
+    window: { sessionStorage: { getItem: () => item, setItem: (_, value) => { item = value; }, removeItem: () => { item = null; } },
+      navigation: { currentEntry: {} } }, visits: 0,
+  });
+  for (const name of ["getRecentShortsNavigation", "trackScriptedReturnToShorts", "convertCurrentShortsPage"]) {
+    vm.runInContext(extractFunction(PLAYER_PREFERENCES_SOURCE, name), context);
+  }
+  for (let i = 0; i < 8; i++) {
+    const url = i % 2 ? "aaaaaaaaaaa" : "bbbbbbbbbbb";
+    context.trackScriptedReturnToShorts({ destination: { url } });
+    context.window.navigation.currentEntry.key = String(i);
+    context.location.href = url;
+    context.convertCurrentShortsPage();
+    if (context.visits <= i) break;
+    item = JSON.stringify({ ...JSON.parse(item), watchEntry: String(i) });
+  }
+  assert.equal(context.visits, 2);
+  context.trackScriptedReturnToShorts({ userInitiated: true });
+  context.location.href = "aaaaaaaaaaa";
+  context.convertCurrentShortsPage();
+  assert.equal(context.visits, 3);
 });

@@ -411,6 +411,14 @@ test("a visible SponsorBlock iframe prevents collapse from a zero-width rail", (
   assert.equal(attributes.has(context.EMPTY_SECONDARY_RAIL_ATTRIBUTE), false);
 });
 
+test("a percentage-width popup reopens its collapsed rail", () => {
+  const { attributes, context, visiblePopupFrame } = createHarness();
+  visiblePopupFrame.getBoundingClientRect = () => ({ height: 100, width: 0 });
+  attributes.set(context.EMPTY_SECONDARY_RAIL_ATTRIBUTE, "1");
+  context.reconcileSecondaryRailState();
+  assert.equal(attributes.has(context.EMPTY_SECONDARY_RAIL_ATTRIBUTE), false);
+});
+
 test("a zero-sized SponsorBlock iframe still permits empty-rail collapse", () => {
   const { attributes, context, visiblePopupFrame } = createHarness();
   visiblePopupFrame.getBoundingClientRect = () => ({ height: 0, width: 0 });
@@ -793,7 +801,7 @@ test("thumbnail observation follows a native-adopted Watch queue and releases ta
   const context = { ...getMutationConstants(), isWatchPath: () => watchRoute,
     document: { querySelectorAll: selector => selector === "ytd-watch-flexy" ? [watch] : connectedPanels } };
   vm.runInNewContext(extractFunction(WATCH_LAYOUT_SOURCE, "getRailMutationTargets"), context);
-  assert.deepEqual(new Set(context.getRailMutationTargets()), new Set([watchPanel, nativePanel, secondary, columns]));
+  assert.deepEqual(new Set(context.getRailMutationTargets()), new Set([watchPanel, nativePanel, secondary, columns, watch]));
   watchChildren = [];
   assert.equal(context.getRailMutationTargets().includes(watchPanel), true,
     "An existing panel remains observed when the native miniplayer adopts it");

@@ -42,7 +42,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.194";
+const MASTER_VERSION = "1.2.195";
 const suiteDirectory = dirname(fileURLToPath(import.meta.url));
 const outputPath = join(suiteDirectory, "youtube-master-suite.user.js");
 const releaseManifestPath = join(suiteDirectory, "release-manifest.json");
@@ -125,6 +125,9 @@ function mutationCoverageCovers(availableCoverage, requestedCoverage) {
   if (
     !availableCoverage ||
     !requestedCoverage ||
+    availableCoverage.root !== requestedCoverage.root ||
+    (requestedCoverage.root && (!mutationOptionsCover(availableCoverage.rootAttributes, requestedCoverage.rootAttributes) ||
+      !mutationOptionsCover(requestedCoverage.rootAttributes, availableCoverage.rootAttributes))) ||
     !(availableCoverage.registrations instanceof Map) ||
     !(requestedCoverage.registrations instanceof Map) ||
     availableCoverage.registrations.size !==
@@ -347,13 +350,20 @@ function installReplacementMutationObserver(
   currentObserver,
   preserveRecords,
 ) {
-  const replacementObserver = new NativeObserver(callback);
+  const createObserver = () => new NativeObserver(callback);
+  const direct = requestedCoverage.rootAttributes && createObserver();
+  const replacementObserver = createObserver();
+  const disconnect = () => {
+    direct?.disconnect();
+    replacementObserver.disconnect();
+  };
   try {
+    if (direct) direct.observe(requestedCoverage.root, requestedCoverage.rootAttributes);
     requestedCoverage.registrations.forEach((options, target) =>
       replacementObserver.observe(target, options),
     );
   } catch (error) {
-    replacementObserver.disconnect();
+    disconnect();
     throw error;
   }
 
@@ -362,11 +372,15 @@ function installReplacementMutationObserver(
       preserveRecords(currentObserver.takeRecords());
       currentObserver.disconnect();
     } catch (error) {
-      replacementObserver.disconnect();
+      disconnect();
       throw error;
     }
   }
-  return replacementObserver;
+  if (!direct) return replacementObserver;
+  return {
+    disconnect,
+    takeRecords: () => [...replacementObserver.takeRecords(), ...direct.takeRecords()],
+  };
 }
 
 function cloneLogicalMutationRegistrations(registrations) {
@@ -447,6 +461,29 @@ function buildMutationCoverage(activeObservers) {
     });
   });
 
+  // A direct attribute subscription on <html> must not widen unrelated
+  // child-list observation to every descendant. Keep the filters disjoint.
+  const root = globalThis.document?.documentElement;
+  const merged = registrations.get(root);
+  if (merged?.subtree && merged.attributeFilter && !registrations.has(root.ownerDocument)) {
+    const deep = new Set();
+    for (const observer of activeObservers) {
+      const options = observer.registrations.get(root);
+      if (options?.attributes && options.subtree) {
+        for (const name of options.attributeFilter || []) deep.add(name);
+      }
+    }
+    const direct = merged.attributeFilter.filter(name => !deep.has(name));
+    if (direct.length) {
+      const rootAttributes = { attributes: true, attributeFilter: direct, attributeOldValue: merged.attributeOldValue };
+      if (deep.size) merged.attributeFilter = [...deep];
+      else {
+        delete merged.attributeFilter;
+        merged.attributes = merged.attributeOldValue = false;
+      }
+      return { registrations, rootAttributes, root };
+    }
+  }
   return { registrations };
 }
 
@@ -2151,16 +2188,26 @@ ${registrationHelper || ""}
     }
 
     observe(target, options) {
-      const wasActive = this.active;
+      if (!target || (typeof Node === "function" && !(target instanceof Node))) {
+        throw new TypeError("MutationObserver target must be a Node");
+      }
+      const wasActive = this.active, previous = this.registrations.get(target);
+      const pending = mutationRefreshPending;
       setLogicalMutationRegistration(this.registrations, target, options);
       if (!wasActive) this.generation += 1;
       this.active = true;
-      setSharedMutationObserverRegistryState(
-        sharedMutationObservers,
-        this,
-        true,
-      );
-      requestMutationRefresh();
+      setSharedMutationObserverRegistryState(sharedMutationObservers, this, true);
+      try {
+        requestMutationRefresh();
+      } catch (error) {
+        mutationRefreshPending = pending;
+        if (previous) this.registrations.set(target, previous);
+        else this.registrations.delete(target);
+        if (!wasActive) this.generation -= 1;
+        this.active = wasActive;
+        setSharedMutationObserverRegistryState(sharedMutationObservers, this, wasActive);
+        throw error;
+      }
     }
 
     replaceRegistrations(registrations) {
@@ -2532,6 +2579,7 @@ ${registrationHelper || ""}
     if (featureControlsStarted) return;
     featureControlsStarted = true;
     const options = { document, window, preferences: suite.settings.initial, menuLayout: suite.menuLayout, classifyFilm: suite.classifyFilm,
+      ownsVideoMenuAction: (popup, target) => suite.ownsVideoMenuAction?.(popup, target),
       isUnrelatedFeedDecorationMutation: suite.isUnrelatedFeedDecorationMutation,
       MutationObserver: SharedMutationObserver,
       reportError: () => reportModuleError('suiteSettings', 'optional controls', new Error('An optional control could not initialise.')) };

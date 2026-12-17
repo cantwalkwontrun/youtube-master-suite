@@ -39,7 +39,7 @@ export function rejectYouTubeOptionalCookies(window, document, options = {}) {
       .filter(button => {
         const label = button.textContent.replace(/\s+/g, " ").trim();
         const aria = (button.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
-        return visible(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
+        return visible(button) && !button.matches(":disabled") && button.getAttribute("aria-disabled") !== "true" &&
           label === "Reject all" && ["", "Reject all",
             "Reject the use of cookies and other data for the purposes described"].includes(aria);
       });

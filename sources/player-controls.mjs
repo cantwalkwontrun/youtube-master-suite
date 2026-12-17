@@ -384,7 +384,13 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     const structureChanged = records.some(record => record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
       node.nodeType === 1 && (node.matches(nativeStructure) ||
         node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure))));
-    if (structureChanged) nativePreferenceEpoch++;
+    if (structureChanged) {
+      const selected = selectedPlayer();
+      if (selected && records.some(record => record.type === 'childList' &&
+          (record.target === selected || selected.contains?.(record.target)) &&
+          [...record.addedNodes].some(node => node === selected.querySelector('video') ||
+            node === selected.querySelector('.ytp-autonav-toggle-button')))) nativePreferenceEpoch++;
+    }
     // Modern toolbars rebuild nested groups without replacing the controls row.
     // Transcript contents are read on demand and require no discovery.
     if (structureChanged || records.some(record => record.type === 'attributes'
@@ -418,7 +424,7 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
   function media(event) {
     if (event.target?.localName !== 'video') return;
     const player = event.target.closest('#movie_player');
-    if (!player) return;
+    if (!player || player !== selectedPlayer() || player.querySelector('video') !== event.target) return;
     if (event.type === 'emptied' && !attempts.get(player)?.id) attempts.delete(player);
     nativePreferenceEpoch++;
     schedule();

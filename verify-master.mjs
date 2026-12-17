@@ -579,7 +579,7 @@ for (const feedFilteringRequirement of [
   "function syncMutationObservation()",
   "function stopMutationObservation()",
   "window.addEventListener('pagehide'",
-  "location.pathname === '/results'",
+  "location.pathname === '/' || location.pathname === '/feed/recommended'",
   '!container.closest(`[${PERMANENT_HIDDEN_FLAG}="1"]`)',
 ]) {
   assert(
@@ -760,7 +760,7 @@ assert(
   playerPreferencesSource.includes(
     "grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2)",
   ),
-  "Current grid-model Shorts shelves must be hidden, including search results",
+  "Current grid-model Shorts shelves must be hidden, on Home",
 );
 for (const shortsConversionRequirement of [
   'const SHORTS_CONVERTED_ATTRIBUTE = "data-ytppl-shorts-converted"',
@@ -1212,7 +1212,7 @@ for (const coherenceRecoveryRequirement of [
   "const beginNavigationGeneration = (videoId = \"\") => {",
   "if (stalePageData || responseRecoveryPending) {",
   "if (!responseRecoveryPending) clearStaleRecoveryChecks();",
-  'const comments = activeFlexy?.querySelector("ytd-comments");',
+  'const comments = isWatchPath() ? activeComments(activeFlexy) : activeFlexy?.querySelector("ytd-comments");',
   "const staleCompletedComments = Boolean(",
   "controllerVideoId === snapshot.urlVideoId",
   "snapshot.confirmedStaleComments",
@@ -1285,7 +1285,7 @@ for (const layoutRefreshRequirement of [
 }
 assert.match(
   playerPreferencesSource,
-  /function handleNavigateStart\(\) \{\s+dynamicNavigationPending = true;\s+liveChatNavigationPending = true;\s+resetLiveChat\(\);\s+preferredQualityNavigationPending = true;\s+clearTheaterModeAttempts\(\);\s+clearPreferredQualityAttempts\(true\);\s+resetVideoMirror\(\);\s+document\.documentElement\?\.removeAttribute\(FULLSCREEN_COMMENTS_ATTRIBUTE\);\s+clearLiveChatCollapseAttempts\(\);\s+clearPlayerLayoutRefreshAttempts\(\);/,
+  /function handleNavigateStart\(\) \{\s+dynamicNavigationPending = true;\s+liveChatNavigationPending = true;\s+resetLiveChat\(\);\s+preferredQualityNavigationPending = true;\s+pendingManualQuality = null;\s+clearTheaterModeAttempts\(\);\s+clearPreferredQualityAttempts\(true\);\s+resetVideoMirror\(\);\s+document\.documentElement\?\.removeAttribute\(FULLSCREEN_COMMENTS_ATTRIBUTE\);\s+clearLiveChatCollapseAttempts\(\);\s+clearPlayerLayoutRefreshAttempts\(\);/,
   "Navigation start must suspend pending quality retries and clear live chat, theatre attempts, mirroring, fullscreen-comment styling and pending player-layout retries",
 );
 for (const mutationAttribute of [
@@ -1518,7 +1518,9 @@ for (const sharedObserverRequirement of [
   "replaceRegistrations(registrations) {",
   "replaceLogicalMutationRegistrations(\n        this,\n        sharedMutationObservers,\n        registrations,",
   "setLogicalMutationRegistration(this.registrations, target, options);",
-  "setSharedMutationObserverRegistryState(\n        sharedMutationObservers,\n        this,\n        true,",
+  "setSharedMutationObserverRegistryState(sharedMutationObservers, this, true);",
+  "setSharedMutationObserverRegistryState(sharedMutationObservers, this, wasActive);",
+  "if (direct) direct.observe(requestedCoverage.root, requestedCoverage.rootAttributes);",
   "clearLogicalMutationRegistrations(this.registrations);",
   "setSharedMutationObserverRegistryState(\n        sharedMutationObservers,\n        this,\n        false,",
   "nativeMutationObserver.takeRecords()",

@@ -140,9 +140,13 @@ test('viewsSeparateLine changes only recognised view metadata and restores nativ
   const page=await open(t,'/','<ytd-browse><ytd-rich-grid-renderer><ytd-rich-item-renderer><div id="metadata-line"><span data-target style="display:inline">1,234 views</span><span id="published" style="display:inline">3 days ago</span></div></ytd-rich-item-renderer></ytd-rich-grid-renderer></ytd-browse>');
   for(const enabled of [false,true]){
     await install(page,{viewsSeparateLine:enabled});
-    assert.equal(await page.locator('[data-target]').evaluate(el=>getComputedStyle(el).display),enabled?'block':'inline');
+    // Verify the rendered line break. Forcing display:block exposes metadata YouTube hid.
+    const onOwnLine = () => page.locator('#published').evaluate(date =>
+      date.getBoundingClientRect().top > date.previousElementSibling.getBoundingClientRect().top);
+    assert.equal(await onOwnLine(), enabled);
     assert.equal(await page.locator('#published').evaluate(el=>getComputedStyle(el).display),'inline');
     await page.evaluate(()=>disposeContract());
+    assert.equal(await onOwnLine(), false);
     assert.equal(await page.locator('[data-target]').evaluate(el=>getComputedStyle(el).display),'inline');
   }
 });

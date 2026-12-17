@@ -276,3 +276,19 @@ test('an ad after a quality write cannot grant a fresh retry budget',()=>{
   h.advance(30000);
   assert.equal(h.calls.length,1);
 });
+
+test('manual quality before identification binds only to the same pending media source', () => {
+  for (const replaced of [false, true]) {
+    const h = harness(), c = h.context;
+    let ready = false;
+    c.getVideoMirrorTarget = (_, pending) => ready || pending ? { player: h.player, video: h.video } : null;
+    h.video.currentSrc = 'blob:original';
+    c.schedulePreferredQualityAttempts();
+    c.handleManualQualitySelection({ type: 'click', isTrusted: true, target: { control: { closest: () => h.player } } });
+    if (replaced) h.video.currentSrc = 'blob:replacement';
+    ready = true;
+    c.handlePreferredQualityMetadata({ target: h.video });
+    h.advance(20000);
+    assert.equal(h.calls.length, replaced ? 1 : 0);
+  }
+});

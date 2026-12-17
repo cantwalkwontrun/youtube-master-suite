@@ -1757,7 +1757,7 @@ test('handle lookup starts only on explicit selection and verified results bind 
   const page = await open(t,{sheet:true,settings:{menuGroupChannelTools:false}});
   await creatorFixture(page,{status:'missing',channels:[],handles:[{handle:'@alpha',url:'https://www.youtube.com/@alpha',name:'Alpha creator'}]});
   await show(page);assert.deepEqual(await page.evaluate(()=>creatorFixture.lookups),[]);
-  await page.getByRole('menuitem',{name:/^Look up channel ID/}).click();
+  await page.getByRole('menuitem',{name:/^Filter channel uploads\s*Looks up the channel ID on YouTube\.$/}).click();
   await page.waitForFunction(()=>creatorFixture.lookups.length===1);
   assert.deepEqual(await page.evaluate(()=>menuFixture.openedSettings),[]);
   await page.evaluate(()=>creatorFixture.complete(0));
@@ -1768,17 +1768,17 @@ test('handle lookup starts only on explicit selection and verified results bind 
 test('Back cancels handle lookup and a late response cannot open settings or alter a reopened menu',async t => {
   const page = await open(t,{settings:{menuGroupChannelTools:false}});
   await creatorFixture(page,{status:'missing',channels:[],handles:[{handle:'@alpha',url:'https://www.youtube.com/@alpha',name:'Alpha creator'}]});
-  await show(page);await page.getByRole('menuitem',{name:/^Look up channel ID/}).click();
+  await show(page);await page.getByRole('menuitem',{name:/^Filter channel uploads\s*Looks up the channel ID on YouTube\.$/}).click();
   await page.waitForFunction(()=>creatorFixture.requests.length===1);await page.getByRole('menuitem',{name:'Back',exact:true}).click();
   assert.equal(await page.evaluate(()=>creatorFixture.requests[0].signal.aborted),true);
   await page.evaluate(()=>creatorFixture.complete(0));await page.waitForTimeout(30);
   assert.deepEqual(await page.evaluate(()=>menuFixture.openedSettings),[]);
-  assert.equal(await page.getByRole('menuitem',{name:/^Look up channel ID/}).isVisible(),true);
+  assert.equal(await page.getByRole('menuitem',{name:/^Filter channel uploads\s*Looks up the channel ID on YouTube\.$/}).isVisible(),true);
 });
 test('failed lookup offers a retry while card recycling rejects a later successful response',async t => {
   const page = await open(t,{sheet:true,settings:{menuGroupChannelTools:false}});
   await creatorFixture(page,{status:'missing',channels:[],handles:[{handle:'@alpha',url:'https://www.youtube.com/@alpha',name:'Alpha creator'}]});
-  await show(page);await page.getByRole('menuitem',{name:/^Look up channel ID/}).click();
+  await show(page);await page.getByRole('menuitem',{name:/^Filter channel uploads\s*Looks up the channel ID on YouTube\.$/}).click();
   await page.waitForFunction(()=>creatorFixture.requests.length===1);await page.evaluate(()=>creatorFixture.complete(0,false));
   await page.getByRole('status').filter({hasText:'Channel page could not be verified.'}).waitFor();
   await page.getByRole('menuitem',{name:/^Look up @alpha/}).click();
@@ -1791,7 +1791,7 @@ test('closing, navigating or disposing aborts pending creator lookups and ignore
   for (const action of ['close','navigate','dispose']) {
     const page = await open(t,{sheet:true,settings:{menuGroupChannelTools:false}});
     await creatorFixture(page,{status:'missing',channels:[],handles:[{handle:'@alpha',url:'https://www.youtube.com/@alpha',name:'Alpha creator'}]});
-    await show(page);await page.getByRole('menuitem',{name:/^Look up channel ID/}).click();
+    await show(page);await page.getByRole('menuitem',{name:/^Filter channel uploads\s*Looks up the channel ID on YouTube\.$/}).click();
     await page.waitForFunction(()=>creatorFixture.requests.length===1);
     await page.evaluate(action=>{
       if(action==='close')menuFixture.dropdown.close();
@@ -1832,4 +1832,21 @@ test('one verified creator with an unassociated handle retains direct settings w
   await page.getByRole('menuitem',{name:'Filter channel uploads',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>menuFixture.selectedChannelIds),['UCabcdefghijklmnopqrstuv']);
   assert.deepEqual(await page.evaluate(()=>creatorFixture.lookups),[]);
+});
+
+test('a channel ID expiring in an open menu needs a fresh lookup gesture',async t => {
+  const page=await open(t,{sheet:true,settings:{menuGroupChannelTools:false}});
+  await creatorFixture(page,{status:'unique',channels:[{channelId:'UCabcdefghijklmnopqrstuv',name:'Alpha'}],handles:[]});
+  await show(page);
+  await page.evaluate(()=>{
+    creatorFixture.status='missing';
+    creatorFixture.channels=[];
+    creatorFixture.handles=[{handle:'@alpha',url:'https://www.youtube.com/@alpha',name:'Alpha'}];
+  });
+  await page.getByRole('menuitem',{name:'Filter channel uploads',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>creatorFixture.lookups),[]);
+  const action=page.locator('[data-ytms-menu-action="channelAge"]');
+  assert.equal(await action.locator('small').innerText(),'Looks up the channel ID on YouTube.');
+  await action.click();
+  await page.waitForFunction(()=>creatorFixture.lookups.length===1);
 });

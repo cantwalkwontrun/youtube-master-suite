@@ -510,3 +510,34 @@ test("route exit discards pending comment work before the queued frame", async t
     hidden: document.querySelector("#pending-route-comment #like-button").hidden,
   })), { roots: [], traversals: 0, colour: "", hidden: false });
 });
+
+test("text-only comment updates skip permalink scans while timestamp changes still guard", async t => {
+  const page = await open(t, 50);
+  await page.evaluate(() => {
+    for (const comment of document.querySelectorAll("ytd-comment-renderer")) {
+      comment.insertAdjacentHTML("beforeend", '<a id="published-time-text" href="/watch?v=aaaaaaaaaaa&lc=one">Today</a>');
+    }
+  });
+  await install(page);
+  await settle(page);
+  const scans = await page.evaluate(async () => {
+    const comments = document.querySelector("ytd-comments");
+    const query = comments.querySelectorAll.bind(comments);
+    let matches = 0;
+    comments.querySelectorAll = selector => {
+      const result = query(selector);
+      if (selector.includes("lc=")) matches += result.length;
+      return result;
+    };
+    const label = comments.querySelector("p");
+    for (let index = 0; index < 10; index++) {
+      label.textContent = String(index);
+      await Promise.resolve();
+    }
+    const text = matches;
+    comments.querySelector("#published-time-text").href = "/watch?v=bbbbbbbbbbb&lc=one";
+    await Promise.resolve();
+    return [text, matches, comments.hasAttribute("data-iow-stale-video")];
+  });
+  assert.deepEqual(scans, [0,50,true]);
+});

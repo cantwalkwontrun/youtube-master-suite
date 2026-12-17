@@ -30,6 +30,21 @@ function card({ channel = ID, date = "2 weeks ago", anchors = [], data = {}, liv
   return node;
 }
 
+test("one-week Home rule resolves nested two-year uploads by ID only", () => {
+  const service = ageService();
+  for (const channel of [ID, OTHER_ID, null]) {
+    const node = card({ channel, date: "2 years ago" });
+    const lockupViewModel = node.data;
+    node.data = { content: { richItemRenderer: { content: { lockupViewModel } } } };
+    assert.equal(service.isCardTooOld(node), channel === ID);
+    node.data = { publishedTimeText: lockupViewModel.publishedTimeText,
+      channelThumbnailSupportedRenderers: { channelThumbnailWithLinkRenderer: {
+        navigationEndpoint: { browseEndpoint: { browseId: channel } },
+      } } };
+    assert.equal(service.isCardTooOld(node), channel === ID);
+  }
+});
+
 function ageService(values = {}, clock = NOW) {
   const { service } = fixture(null, clock);
   assert.equal(service.save([rule(values)]).ok, true);

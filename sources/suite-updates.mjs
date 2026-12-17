@@ -223,15 +223,21 @@ export function createSuiteUpdates({
     const response = await fetchRequest(source.requestUrl, { method: 'GET', credentials: 'omit', cache: 'no-store',
       referrerPolicy: 'no-referrer', redirect: 'follow', signal: controller.signal,
       headers: { Accept: source.type === 'github' ? 'application/vnd.github+json' : 'application/json' } });
-    if (!response?.ok) {
-      if (response?.status === 403 || response?.status === 429) fail('The update service is rate-limited. Try again later.');
-      if (response?.status === 404) fail('No public stable release was found at this update source.');
-      fail('The update source did not return release metadata.');
+    try {
+      if (!response?.ok) {
+        if (response?.status === 403 || response?.status === 429) fail('The update service is rate-limited. Try again later.');
+        if (response?.status === 404) fail('No public stable release was found at this update source.');
+        fail('The update source did not return release metadata.');
+      }
+      // Never store or use a CDN redirect URL as the installation target.
+      if (response.url && new URL(response.url).protocol !== 'https:') fail('The update source redirected to an insecure location.');
+      const record = await readJson(response, source.type === 'github' ? 128 * 1024 : 16 * 1024);
+      return source.type === 'github' ? checkedGithub(record, githubReleaseOwner(source, response, record)) : checkedManifest(record, source);
+    } finally {
+      try {
+        if (!response?.bodyUsed) response?.body?.cancel?.()?.catch?.(() => {});
+      } catch { /* Already closed or locked. */ }
     }
-    // Never store or use a CDN redirect URL as the installation target.
-    if (response.url && new URL(response.url).protocol !== 'https:') fail('The update source redirected to an insecure location.');
-    const record = await readJson(response, source.type === 'github' ? 128 * 1024 : 16 * 1024);
-    return source.type === 'github' ? checkedGithub(record, githubReleaseOwner(source, response, record)) : checkedManifest(record, source);
   }
   async function check() {
     cancel();

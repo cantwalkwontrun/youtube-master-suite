@@ -20,7 +20,7 @@ const badges = {
 for (const compiled of [false,true]) for (const route of ['/', '/results?search_query=fixture']) for (const enabled of [false,true])
   test(`Members first badge follows membership setting (${compiled?'Suite':'source'}, ${route}, enabled ${enabled})`,async t=>{
     const page=await open(t,{compiled,route,enabled,badge:'<yt-badge-view-model><badge-shape><span class="yt-badge-shape__text">Members first</span></badge-shape></yt-badge-view-model>'});
-    assert.equal(await page.locator('#fixture-card').getAttribute(marker),enabled?'1':null);
+    assert.equal(await page.locator('#fixture-card').getAttribute(marker),enabled && route==='/'?'1':null);
   });
 test('Members first badge changes reconcile without hiding matching creator text',async t=>{
   const page=await open(t,{badge:'<div class="yt-content-metadata-view-model__metadata-row"><span class="yt-content-metadata-view-model__metadata-text"><a href="/@FixtureCreator">Members first</a></span><badge-shape><span class="yt-badge-shape__text">Public</span></badge-shape></div>'});
@@ -81,10 +81,10 @@ async function open(t, { badge = '', enabled = true, route = '/', compiled = fal
 }
 
 for (const [kind, badge] of Object.entries(badges)) for (const route of ['/', '/results?search_query=fixture'])
-test(`${kind} members-only badge is hidden on ${route}`, async t => {
+test(`${kind} members-only badge respects Home scope on ${route}`, async t => {
   const page = await open(t, { badge, route });
-  assert.equal(await page.locator('#fixture-card').getAttribute(marker), '1');
-  assert.equal(await page.locator('#fixture-card').getAttribute('data-clean-up-youtube-reason'), 'Members only');
+  assert.equal(await page.locator('#fixture-card').getAttribute(marker), route === '/' ? '1' : null);
+  assert.equal(await page.locator('#fixture-card').getAttribute('data-clean-up-youtube-reason'), route === '/' ? 'Members only' : null);
 });
 
 test('late native badge labels hide the card and recycling to public restores it', async t => {

@@ -47,6 +47,9 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     if (lists.length !== 1 || [...panel.querySelectorAll('ytd-playlist-panel-video-renderer,yt-playlist-panel-video-renderer')]
       .some(row => row.closest(panelSelector) === panel && !lists[0].contains(row))) return null;
     const old = records.get(panel);
+    const oldToggle = old?.native.matches('button,[role="button"]') ? old.native : old?.native.querySelector('button,[role="button"]');
+    if (old?.mode === 'custom' && /^(?:expand|collapse)\b/i.test(oldToggle?.getAttribute('aria-label') || ''))
+      old.native.removeAttribute(nativeMarker);
     // Current YouTube already provides a reversible native Collapse/Expand
     // button. Keep its handler, focus and ripple; change only its icon.
     const toggles = [...header.querySelectorAll('#trailing-icon')].map(icon => ({ icon, button: icon.closest('button,[role="button"]') }))
@@ -212,6 +215,10 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     }
     for (const panel of panels) {
       targets.set(panel, { childList:true, attributes:true, attributeFilter });
+      for (const list of panel.querySelectorAll('.playlist-items')) {
+        for (let node = list.parentElement; node && node !== panel; node = node.parentElement)
+          targets.set(node, { childList:true });
+      }
       for (const container of panel.querySelectorAll(':scope > #container')) targets.set(container, { childList: true });
       for (const header of panel.querySelectorAll(':scope > #container > .header.ytd-playlist-panel-renderer')) {
         targets.set(header, { childList:true, subtree:true });
@@ -253,6 +260,7 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     const surfaces = panelSelector + ',ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-watch-grid,#secondary,#secondary-inner,#panels,ytd-miniplayer';
     if (!changes.some(change => change.type !== 'childList' ||
         [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 && (
+          node.matches('.playlist-items') || node.querySelector('.playlist-items') ||
           change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') ||
           change.target.closest('.header.ytd-playlist-panel-renderer') ||
           node.matches(surfaces) || node.querySelector(surfaces))))) return;
