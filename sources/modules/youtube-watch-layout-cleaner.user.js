@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Watch Layout Cleaner
 // @namespace    cantwalkwontrun.youtube.watch-layout-cleaner
-// @version      1.131
+// @version      1.132
 // @description  Expands YouTube watch pages, keeps the right rail fixed at SponsorBlock-friendly width, preserves its visible popup, and widens metadata/comments.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -2104,7 +2104,7 @@ ${buildQueueCompatibilityCss()}
               ? 'YouTube has not loaded the complete queue. Nothing was added; load the remaining queue and try again.'
               : 'The queue is still updating. Nothing was added; please try again.');
           }, loading ? 10000 : 2000);
-          notify(loading ? 'Loading the rest of the queueâ€¦' : 'The queue is still updating. Waiting briefly for YouTubeâ€¦');
+          notify(loading ? 'Loading the rest of the queue…' : 'The queue is still updating. Waiting briefly for YouTube…');
           scheduleMove(); return;
         }
         notify("The queue is still updating. Please try again."); return;

@@ -26,7 +26,7 @@ async function open(t, { compiled = false, theme = 'dark', list = 'TLPQfixture',
     #movie_player,video{width:320px;height:180px} .outside{margin:12px}
   </style></head><body><ytd-app><ytd-watch-flexy><div id="movie_player"><video></video></div><div id="secondary">
   <ytd-playlist-panel-renderer class="panel"><div id="container"><div class="header ytd-playlist-panel-renderer"><div class="heading">
-    <h2>Queue</h2><button id="queue-actions" aria-label="Queue actions">â‹®</button><yt-icon-button id="close-button"><button aria-label="Close queue"><span id="trailing-icon"><span><div>Ã—</div></span></span></button></yt-icon-button>
+    <h2>Queue</h2><button id="queue-actions" aria-label="Queue actions">⋮</button><yt-icon-button id="close-button"><button aria-label="Close queue"><span id="trailing-icon"><span><div>×</div></span></span></button></yt-icon-button>
   </div><span>1 / 3</span></div><div id="items" class="playlist-items"><ytd-playlist-panel-video-renderer id="row-a">A</ytd-playlist-panel-video-renderer><ytd-playlist-panel-video-renderer id="row-b">B</ytd-playlist-panel-video-renderer><ytd-playlist-panel-video-renderer id="row-c">C</ytd-playlist-panel-video-renderer></div></div></ytd-playlist-panel-renderer>
   </div></ytd-watch-flexy><ytd-miniplayer></ytd-miniplayer><button class="outside">Outside</button></ytd-app></body></html>`;
   await context.route('**/*', route => route.request().isNavigationRequest()

@@ -29,7 +29,7 @@ When YouTube omits the playing queue item's menu, the Suite can rebuild supporte
 
 When a video lists several verified creators, **Filter channel uploads** lets you choose whose settings to open. Each creator keeps an independent rule; a collaboration is filtered when any explicitly saved creator rule matches. Conflicting or unverified identities remain unfiltered.
 
-For handle-only cards, **Look up channel ID** makes an explicit public-channel request. Opening a video menu alone sends no lookup. Requests omit account cookies and referrers, reject redirects and conflicting identities, and have time and size limits. Verified lookup results are held temporarily in this page's memory; permanent channel-filter rules remain in private settings storage.
+For handle-only cards, **Filter channel uploads** explains that selecting it looks up the channel ID on YouTube. Opening a video menu alone sends no lookup. Requests omit account cookies and referrers, reject redirects and conflicting identities, and have time and size limits. Verified lookup results are held temporarily in this page's memory; permanent channel-filter rules remain in private settings storage.
 
 ## Native queue duplicates
 

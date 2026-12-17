@@ -549,6 +549,8 @@ export function installVideoMenu(suite) {
     if (current.popup.getAttribute('data-ytms-video-menu') === '1') current.popup.removeAttribute('data-ytms-video-menu');
   }
 
+  const lookupNote = 'Looks up the channel ID on YouTube.';
+
   function channelIdentity(card) {
     try {
       const service = suite.channelAge;
@@ -623,7 +625,7 @@ export function installVideoMenu(suite) {
     cancelLookup(current);
     const request = new AbortController(); current.lookupController = request;
     for (const row of current.creatorRows) if (row.dataset.ytmsHandleUrl) { row.disabled = true; row.setAttribute('aria-busy','true'); }
-    current.lookupStatus.textContent = 'Looking up '+candidate.handle+'Ã¢â‚¬Â¦'; refit();
+    current.lookupStatus.textContent = 'Looking up '+candidate.handle+'…'; refit();
     try {
       if (typeof suite.channelLookup?.lookup !== 'function') throw new Error('Channel lookup is unavailable. Use Channels settings to add the ID manually.');
       const result = await suite.channelLookup.lookup(candidate,{signal:request.signal});
@@ -708,10 +710,9 @@ export function installVideoMenu(suite) {
       if (identity.status === 'conflict') {
         age.setAttribute('aria-disabled','true'); note.textContent = 'Channel information disagrees; reopen the video menu or use Channels settings.';
       } else if (identity.status === 'multiple') {
-        age.setAttribute('aria-haspopup','menu'); note.textContent = 'Choose which creatorÃ¢â‚¬â„¢s channel to filter.';
+        age.setAttribute('aria-haspopup','menu'); note.textContent = 'Choose which creator’s channel to filter.';
       } else if (!channel && identity.handles.length) {
-        age.lastElementChild.firstChild.textContent = 'Look up channel ID';
-        note.textContent = 'Find the permanent ID from the creatorÃ¢â‚¬â„¢s public YouTube channel page.';
+        note.textContent = identity.handles.length === 1 ? lookupNote : 'Choose a creator to look up on YouTube.';
       } else if (!channel) {
         age.setAttribute('aria-disabled','true'); note.textContent = 'Channel ID unavailable; add it manually in Channels settings.';
       }
@@ -1003,8 +1004,10 @@ export function installVideoMenu(suite) {
             (current.identity.channels.length || current.identity.handles.length !== 1 ||
              current.identity.handles[0].url !== identity.handles[0].url)) {
           current.identity = identity;
-          current.age.lastElementChild.firstChild.textContent = 'Look up channel ID';
-          current.age.setAttribute('title', 'Find the permanent ID from the creatorÃ¢â‚¬â„¢s public YouTube channel page.');
+          const label = current.age.lastElementChild;
+          const note = label.querySelector('small') || label.appendChild(document.createElement('small'));
+          note.textContent = lookupNote;
+          current.age.removeAttribute('aria-haspopup');
           refit();
           return;
         }

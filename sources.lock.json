@@ -38,8 +38,8 @@
     },
     "watchLayoutCleaner": {
       "path": "sources/modules/youtube-watch-layout-cleaner.user.js",
-      "version": "1.131",
-      "sha256": "c1a24d1beb9332f07655bd13403d3532c4659053c465182902ec5f7780673bc9"
+      "version": "1.132",
+      "sha256": "17c87683371a04c04e899d03bd241ad01cbb265e74a72ded3ec644237063b040"
     }
   }
 }
