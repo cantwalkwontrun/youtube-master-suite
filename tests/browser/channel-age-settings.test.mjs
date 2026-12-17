@@ -914,14 +914,14 @@ test('returning from Channels restores main footer visibility without revealing 
   assert.equal(await page.locator('#ytms-save-preview').isDisabled(), true);
 });
 
-test('Reload now warns inline about an unsaved channel draft and dismissal preserves it', async t => {
+test('Reload page warns inline about an unsaved channel draft and dismissal preserves it', async t => {
   const page = await openFixture(t, [], { width: 1280, height: 900 }, true);
   await openChannels(page);
   await addRule(page);
   await page.getByRole('tab', { name: 'Feed', exact: true }).click();
   await page.locator('#ytms-hideShorts').uncheck();
   await saveFixtureSettings(page);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
   let nativeDialogs = 0;
   page.on('dialog', async dialog => { nativeDialogs++; await dialog.dismiss(); });
   await saveFixtureSettings(page);

@@ -8,8 +8,8 @@
     },
     "feedUiCleaner": {
       "path": "sources/modules/youtube-feed-ui-cleaner.user.js",
-      "version": "2.50",
-      "sha256": "e28d450799573993a952ac06fb409c5fc0d27e4206277c5b3c4ba87e8c8d56b3"
+      "version": "2.51",
+      "sha256": "8bfb7f9b0ed93a8737cd808a1171dbb0961fcbde7bcfe25179ad4dc4da49c618"
     },
     "miniplayerButtonRestorer": {
       "path": "sources/modules/youtube-miniplayer-button-restorer.user.js",
@@ -33,8 +33,8 @@
     },
     "suiteSettings": {
       "path": "sources/modules/youtube-suite-settings.user.js",
-      "version": "1.93",
-      "sha256": "761966624d874116b1aab2acd41a5a2cafb5c80b57d892fdf21d6637e1be6d87"
+      "version": "1.94",
+      "sha256": "2dcea29a249c39454dacdb25036c463945201e0d890180a3ebd241e145b3473e"
     },
     "watchLayoutCleaner": {
       "path": "sources/modules/youtube-watch-layout-cleaner.user.js",

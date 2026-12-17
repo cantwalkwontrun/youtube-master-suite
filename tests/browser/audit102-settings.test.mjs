@@ -70,12 +70,13 @@ test('saved Custom JavaScript does not cause a false unsaved-code reload warning
   await codeDraft(page);
   await page.locator('#ytms-custom-js-save').click();
   await page.waitForFunction(() => document.getElementById('ytms-custom-js-status').textContent.includes('saved and disabled'));
-  await page.locator('#ytms-save-preview').click();
-  assert.doesNotMatch(await page.locator('#ytms-reload-message').textContent(), /unsaved|JavaScript/i);
+  await Promise.all([page.waitForNavigation(),page.locator('#ytms-save-preview').click()]);
+  await waitForSuiteHealth(page, manifest.registeredModules, { timeoutMs: 10000 });
 });
 
 test('a new separate draft after the reload prompt requires an updated warning before navigation', async t => {
   const page = await open(t);
+  await sourceDraft(page);
   await page.locator('#ytms-tab-javascript').click();
   await page.locator('#ytms-save-preview').click();
   const originalURL = page.url();

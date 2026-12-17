@@ -101,3 +101,37 @@ test('generated setting defaults on, is searchable and persists an opt-out witho
   await page.reload();await waitForSuiteHealth(page,8,{timeoutMs:10000,requireReady:true});
   await addBanner();assert.equal(await page.locator('[data-featured]').isVisible(),true);
 });
+
+test('featured cards opt in independently, show the reason below a flex card and release recycled rows', async t => {
+  const page = await open(t,true);
+  await page.locator('#ytms-settings-button').click();
+  await page.locator('#ytms-settings-search').fill('YouTube featured cards');
+  await page.locator('.settings-search-result[data-target="hideFeedFeatured"]').click();
+  const control = page.locator('#ytms-hideFeedFeatured');
+  assert.equal(await control.isChecked(),false);
+  await control.check();
+  await saveFixtureSettings(page);
+  await page.reload();
+  await waitForSuiteHealth(page,8,{timeoutMs:10000,requireReady:true});
+  await page.evaluate(() => {
+    const browse = document.createElement('ytd-browse');
+    browse.innerHTML = '<ytd-rich-grid-renderer><ytd-rich-item-renderer id="station" style="display:flex;width:280px"><yt-lockup-view-model style="display:block;width:100%;height:160px"><yt-badge-view-model><badge-shape class="ytBadgeShapePromoted"><div class="ytBadgeShapeText">YouTube featured</div></badge-shape></yt-badge-view-model></yt-lockup-view-model></ytd-rich-item-renderer><ytd-rich-item-renderer id="plain"><a id="video-title">YouTube featured</a><yt-badge-view-model>STATION</yt-badge-view-model></ytd-rich-item-renderer></ytd-rich-grid-renderer>';
+    document.querySelector('ytd-app').append(browse);
+  });
+  const card = page.locator('#station');
+  await card.waitFor({state:'hidden'});
+  assert.equal(await card.getAttribute('data-ytms-discovery-reason'),'YouTube featured');
+  assert.equal(await page.locator('#plain').isVisible(),true);
+  await page.locator('#yt-master-filter-toggle').click();
+  const reason = card.locator('.ytms-filter-reasons').getByRole('button',{name:/YouTube featured/});
+  await reason.waitFor();
+  const media = await card.locator('yt-lockup-view-model').boundingBox();
+  const label = await reason.boundingBox();
+  assert.equal(media.width,280);
+  assert.ok(label.y >= media.y + media.height && label.x + label.width <= media.x + media.width);
+  await reason.click();
+  assert.equal(await control.isChecked(),true);
+  await card.locator('.ytBadgeShapeText').evaluate(node => { node.textContent = 'STATION'; });
+  await reason.waitFor({state:'detached'});
+  assert.equal(await card.getAttribute('data-ytms-discovery-reason'),null);
+});

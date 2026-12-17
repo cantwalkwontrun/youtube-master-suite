@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.93
+// @version      1.94
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -544,7 +544,7 @@
       const state = primaryActionState();
       const reload = !pendingConfirmation && !externalConflict && !state.dirty && state.pendingReload;
       if (!reload) clearReloadConfirmation();
-      const button = $('save-preview'), label = pendingConfirmation ? 'Retry save' : reload ? 'Reload now' : 'Save', action = reload ? 'reload' : 'save';
+      const button = $('save-preview'), label = pendingConfirmation ? 'Retry save' : reload ? 'Reload page' : 'Save', action = reload ? 'reload' : 'save';
       const disabled = externalConflict || (!pendingConfirmation && (state.invalid || state.inaccessible || (!state.dirty && !state.pendingReload)));
       if (button.textContent !== label) button.textContent = label;
       if (button.dataset.action !== action) button.dataset.action = action;
@@ -852,11 +852,16 @@
             : state.pendingReload ? 'Saved. Please reload this page.' : 'Saved. No reload needed.';
         return;
       }
+      const requestedReload = $('save-preview').dataset.action === 'reload';
+      const previousSaved = saved;
       if (!reconcileStoredPreferences()) return;
       const state = updatePrimaryAction();
       if ($('save-preview').disabled) return;
       if (!state.dirty) {
-        if (state.pendingReload) showReloadConfirmation();
+        // Never turn a Save click or a newly discovered external change into a reload.
+        if (!requestedReload || previousSaved !== saved || !state.pendingReload) return;
+        if (independentSavingCategories().length || independentDraftCategories().length) showReloadConfirmation();
+        else location.reload();
         return;
       }
       const confirmed = { ...draft }, baseline = saved;

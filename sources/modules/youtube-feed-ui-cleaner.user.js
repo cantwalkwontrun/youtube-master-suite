@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.50
+// @version      2.51
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -409,6 +409,10 @@
       display: none !important;
     }
 
+    :root[${FILTER_REVEAL_ATTRIBUTE}="1"] ${eligibleCard}:has(> .ytms-filter-reasons) {
+      flex-wrap: wrap !important;
+    }
+
     #${FILTER_TOGGLE_ID} {
       position: fixed !important;
       bottom: 16px !important;
@@ -727,6 +731,7 @@
     ['Channel age','channelAge'], ['Channel hidden','channelAge'], ['Mix','hideMixes'],
     ['Members only','hideMembersOnly'], ['Podcast','hidePodcasts'], ['Live','hideLiveVideos'],
     ['Upcoming','hideUpcomingStreams'], ['Pay to watch','hidePayToWatchCards'], ['Watched','hideWatchedVideos'],
+    ['YouTube featured','hideFeedFeatured'],
     ['AI-labelled video','hideFeedAiContent'], ['Playlist','hideFeedPlaylists'], ['Stream archive','hideFeedVods'],
     ['Auto-dubbed','hideFeedDubbed'], ['Film or television','filmVisibility'],
     ['Collaboration','hideFeedCollaborations'], ['Low view count','hideFeedLowViews'],
@@ -736,10 +741,10 @@
     ['data-ytppl-pay-to-watch-hidden', 'Pay to watch'], ['data-ytppl-watched-hidden', 'Watched'],
   ];
   const explanationCss = `
-    :host { display:block; width:100%; min-width:0; grid-column:1 / -1; align-self:stretch; }
-    div { display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; padding:6px 2px;
-      font:500 12px/18px Roboto,Arial,sans-serif; color:var(--yt-spec-text-secondary,#777); }
-    button,span { font:inherit; color:var(--yt-spec-text-primary,#fff);
+    :host { display:block; width:100%; flex:none; order:999; min-width:0; grid-column:1 / -1; align-self:stretch; }
+    div { display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; padding:8px 0 4px;
+      font:500 12px/18px Roboto,Arial,sans-serif; color:var(--yt-spec-text-secondary,#aaa); }
+    button,span { max-width:100%; overflow-wrap:anywhere; font:inherit; color:var(--yt-spec-text-primary,#fff);
       background:var(--yt-spec-badge-chip-background,#333); border:0; border-radius:14px;
       padding:4px 10px; min-height:26px; box-sizing:border-box; }
     button { cursor:pointer; }

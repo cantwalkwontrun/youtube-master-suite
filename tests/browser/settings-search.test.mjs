@@ -250,7 +250,7 @@ test('typing or clearing search never dirties settings or removes a saved status
   await search.fill('');
   assert.equal(await status.isVisible(), true);
   assert.equal(await status.textContent(), before);
-  assert.equal(await save.textContent(), 'Reload now');
+  assert.equal(await save.textContent(), 'Reload page');
 });
 
 test('search results work by keyboard and do not index saved channel names', async t => {
