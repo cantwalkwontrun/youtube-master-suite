@@ -170,7 +170,7 @@ for (const suite of [false, true]) test('an unresolved native append cannot be r
   await choose(page, D); await choose(page, D);
   assert.deepEqual(await page.evaluate(() => uniqueFixture.adds), [D]); assert.deepEqual(await ids(page), [A, B, C]);
 });
-for (const suite of [false, true]) test(`an unchanged known queue accepts an explicit native Add retry after the confirmation window (${suite ? 'Suite' : 'source'})`, async t => {
+for (const suite of [false, true]) for (const mode of ['tail','next']) test(`an unchanged known queue accepts an explicit retry after rejected ${mode} (${suite ? 'Suite' : 'source'})`, async t => {
   const page = await open(t, { suite });
   await page.evaluate(() => {
     uniqueFixture.refuseAppend = true;
@@ -178,7 +178,7 @@ for (const suite of [false, true]) test(`an unchanged known queue accepts an exp
     uniqueFixture.timeShift = 0;
     Date.now = () => now() + uniqueFixture.timeShift;
   });
-  await choose(page, D);
+  await choose(page, D, mode);
   await choose(page, D);
   assert.deepEqual(await page.evaluate(() => uniqueFixture.adds), [D]);
   await page.evaluate(() => { uniqueFixture.timeShift = 9000; uniqueFixture.refuseAppend = false; });
@@ -419,4 +419,76 @@ for (const suite of [false, true]) test('an ambiguous creation before any visibl
   });
   await choose(page, D); await choose(page, D);
   assert.deepEqual(await page.evaluate(() => uniqueFixture.adds), [D]);
+});
+
+for (const change of ['selected', 'list']) test('source duplicate removal stops when handler lookup changes ' + change, async t => {
+  const page = await open(t);
+  await page.evaluate(change => {
+    const f = uniqueFixture;
+    f.entries.push({ ...f.entries[0], playlistSetVideoId: 'dup' });
+    Object.defineProperty(document.querySelector('ytd-app'), 'resolveCommand', { configurable: true, get() {
+      if (!f.changed) {
+        f.changed = true;
+        if (change === 'selected') { f.index = 3; f.currentSet = 'dup'; }
+        else f.nativeListId = f.panelListId = 'TLPQother';
+        f.render();
+      }
+      return f.dispatch;
+    } });
+    f.render();
+  }, change);
+  await page.waitForFunction(() => uniqueFixture.changed);
+  assert.deepEqual(await page.evaluate(() => uniqueFixture.removals), []);
+});
+test('source queue creation cannot adopt another player with the same anchor', async t => {
+  const page = await open(t, { noQueue: true });
+  await page.evaluate(() => { uniqueFixture.popup.polymerController.resolveCommand = () => true; });
+  await choose(page, D, 'next');
+  await page.evaluate(ids => {
+    const f = uniqueFixture, previous = document.querySelector('#movie_player'), player = previous.cloneNode(true);
+    for (const key of ['getPlaylistId','getVideoData','getPlaylist','getPlaylistIndex']) player[key] = previous[key];
+    previous.replaceWith(player);
+    f.noQueue = false; f.panelListId = f.nativeListId = 'TLPQother';
+    document.querySelector('#secondary').append(f.panel);
+    f.entries = ids.map((videoId,i) => ({ videoId, playlistSetVideoId: 'set-' + i }));
+    f.render();
+  }, [A,B,D,C]);
+  await page.waitForFunction(() => document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('could not be verified'));
+  assert.deepEqual(await page.evaluate(() => uniqueFixture.moves), []);
+});
+test('source navigation recovers an ignored drop on the unchanged queue', async t => {
+  const page = await open(t);
+  await page.evaluate(() => { const f = uniqueFixture; f.owner.handleDrop = () => f.moves.push('ignored'); });
+  await choose(page, C, 'next');
+  await page.waitForFunction(() => uniqueFixture.moves.length);
+  await page.evaluate(() => { dispatchEvent(new Event('yt-navigate-start')); dispatchEvent(new Event('yt-navigate-finish')); });
+  assert.deepEqual(await page.evaluate(() => [...uniqueFixture.panel.querySelector('#items').children].map(row => row.data.videoId)), [A,B,C]);
+});
+
+for (const empty of [true, false]) test('source miniplayer remembers the confirmed queue when the panel disappears, empty array ' + empty, async t => {
+  const page = await open(t, { mini: true, missingListId: true });
+  await choose(page, C, 'next');
+  await page.waitForFunction(() => document.querySelector('[data-yt-master-queue-status]')?.textContent === 'Playing next in queue');
+  await page.evaluate(empty => {
+    uniqueFixture.panel.remove();
+    const player = document.getElementById('movie_player');
+    player.getPlaylist = () => empty ? [] : null;
+    player.getPlaylistIndex = () => -1;
+  }, empty);
+  await choose(page, B, 'next');
+  await page.waitForFunction(() => document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('still updating'));
+  assert.deepEqual(await ids(page), [A,C,B]);
+  assert.deepEqual(await page.evaluate(() => uniqueFixture.adds), []);
+});
+test('source navigation finish checks duplicates stamped during the transition', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    dispatchEvent(new Event('yt-navigate-start'));
+    const f = uniqueFixture;
+    f.entries.push({ ...f.entries[1], playlistSetVideoId: 'dup' });
+    f.render();
+    dispatchEvent(new Event('yt-navigate-finish'));
+  });
+  await page.waitForFunction(() => uniqueFixture.removals.length);
+  assert.deepEqual(await page.evaluate(() => uniqueFixture.removals), ['dup']);
 });

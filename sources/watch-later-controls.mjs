@@ -391,9 +391,14 @@ export function installWatchLaterControls({
     if (!header || header.closest('ytd-miniplayer,ytd-watch-flexy')) return null;
     const matches = [...header.querySelectorAll('button')].filter(button => {
       const host = button.closest('ytd-button-renderer,yt-button-view-model,button-view-model') || button;
-      const label = [button, host].flatMap(node => [node.getAttribute('aria-label'), node.getAttribute('title'),
-        node.getAttribute('data-tooltip-text'), node.id, node.className, text(node)]).join(' ');
-      return /\bdownload\b/i.test(label);
+      const record = labelledDownloadActions.get(button);
+      const native = (node, name, saved) => {
+        const value = node.getAttribute(name);
+        return node === saved?.element && value === saved.applied ? saved.previous : value;
+      };
+      const label = [button, host].flatMap(node => [native(node,'aria-label',record?.aria), native(node,'title',record?.title),
+        node.getAttribute('data-tooltip-text'), text(node)]).join(' ');
+      return /\bdownload\b/i.test(label) && !/\b(?:remove|cancel|delete|stop)\b/i.test(label);
     });
     return matches.length === 1 ? matches[0] : null;
   }
@@ -679,16 +684,20 @@ export function installWatchLaterControls({
       secondaryObserver: null, secondaryResizeObserver: null,
     };
     ui.addEventListener('submit', event => event.preventDefault());
-    input.addEventListener('input', () => scheduleSearch());
-    input.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || !input.value) return;
+    ui.addEventListener('input', event => {
+      if (!event.target.matches('input')) return;
+      record.input = event.target;
+      scheduleSearch();
+    });
+    ui.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !record.input.value) return;
       event.preventDefault();
-      input.value = '';
+      record.input.value = '';
       scheduleSearch();
     });
     clear.addEventListener('click', () => {
-      input.value = '';
-      input.focus({ preventScroll: true });
+      record.input.value = '';
+      record.input.focus({ preventScroll: true });
       scheduleSearch();
     });
     if (typeof MutationObserver === 'function') {

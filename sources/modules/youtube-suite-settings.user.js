@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.94
+// @version      1.95
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -324,8 +324,10 @@
     function finishChannelEdit(wasSaved, previous = {}) {
       const fromContext = channelEntry === 'context';
       channelEntry = 'settings';
-      if ((!wasSaved && !previous.hadEditor && !previous.hadDraft) ||
-          (fromContext && !primaryActionState().dirty && !externalConflict)) {
+      const canClose = !savingPreferences && !primaryActionState().dirty && !externalConflict &&
+        !pendingConfirmation && !javascriptPanel.hasDraft() && !javascriptPanel.isSaving() &&
+        !extraControls.draftCategories().length && !extraControls.savingCategories().length && !supportPanel?.isSaving();
+      if (canClose && ((!wasSaved && !previous.hadEditor && !previous.hadDraft) || fromContext)) {
         dialog.close();
         return;
       }
@@ -700,6 +702,7 @@
       panelSession = true;
       clearReloadConfirmation();
       saved = settings.read(); draft = { ...saved };
+      if (pendingConfirmation && !matchesMain(saved, pendingConfirmation)) pendingConfirmation = null;
       externalConflict = false;
       supportPanel?.reset();
       extraControls.open();
@@ -730,6 +733,8 @@
       else if (event.key === 'Escape' && pickerTarget) { event.preventDefault(); closePicker(); }
       else if (event.key === 'Escape' && !$('reload-confirmation').hidden) {
         event.preventDefault(); clearReloadConfirmation(true);
+      } else if (event.isTrusted && event.key === 'Escape' && searchInput.value && searchResults.contains(event.target)) {
+        event.preventDefault(); selectTab(currentTab); searchInput.focus();
       }
     });
     dialog.addEventListener('cancel', event => {
@@ -817,8 +822,15 @@
       clearReloadConfirmation();
       location.reload();
     });
+    // The same control changes purpose after saving. Require a fresh gesture.
+    let firstClickWasSave = false;
+    $('save-preview').addEventListener('keydown', event => {
+      if (event.repeat && event.key === 'Enter') event.preventDefault();
+    });
     $('save-preview').addEventListener('click', async event => {
       if (!event.isTrusted || !panelSession || !dialog.open || savingPreferences) return;
+      if (event.detail === 1) firstClickWasSave = event.currentTarget.dataset.action === 'save';
+      if (event.detail > 1 && firstClickWasSave && event.currentTarget.dataset.action === 'reload') return;
       if (pendingConfirmation) {
         // Finish the protected receipt before comparing drafts. Never replay
         // the main write, and keep edits made since the failed confirmation.
@@ -834,7 +846,7 @@
           saved = current;
           if (draft.corner === expected.corner && draft.corner !== current.corner) {
             draft.corner = current.corner;
-            if (panelSession && dialog.open) populate();
+            if (panelSession && dialog.open) populate(['corner']);
           }
           externalConflict = false;
         } else if (!matchesMain(current, expected)) {
@@ -1061,7 +1073,8 @@
         next:key === 'menuLayout' ? menuEditor.isValid() ? menuSummaryText(draft) : 'Invalid submenu name'
           : invalidColour ? 'Invalid colour' : reviewValue(key, draft[key]),
       }));
-      const signature = JSON.stringify(rows);
+      const menuDetailsText = menuEditor.isValid() && rows.some(row => row.key === 'menuLayout') ? menuEditDetails() : '';
+      const signature = JSON.stringify([rows, menuDetailsText]);
       if (signature === reviewSignature) return;
       reviewSignature = signature;
       const fragment = document.createDocumentFragment();
@@ -1074,7 +1087,7 @@
         const details = document.createElement('div'), name = document.createElement('strong'), values = document.createElement('span');
         name.textContent = title;
         values.textContent = previous === next && key === 'menuLayout' ? previous + ' → Layout edited' : previous + ' → ' + next;
-        if (key === 'menuLayout' && menuEditor.isValid()) values.textContent += menuEditDetails();
+        if (key === 'menuLayout') values.textContent += menuDetailsText;
         details.append(name, values);
         const undo = document.createElement('button'); undo.type = 'button'; undo.className = 'text-button outlined-button';
         undo.textContent = key === 'menuLayout' ? 'Undo all menu edits' : 'Undo';
@@ -1371,10 +1384,14 @@
       playerTooltip = player.appendChild(tooltip);
       playerButton.setAttribute('aria-describedby', TOOLTIP_ID);
       // Observe only the visible tooltip's owner chain, never the page subtree.
+      const registrations = [];
+      const visibility = { attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'aria-disabled', 'disabled'] };
       for (let node = playerButton; node; node = node.parentElement) {
-        tooltipVisibilityObserver.observe(node, { attributes: true, attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'aria-disabled', 'disabled'] });
+        registrations.push([node, visibility]);
         if (node === player) break;
       }
+      if (tooltipVisibilityObserver.replaceRegistrations) tooltipVisibilityObserver.replaceRegistrations(registrations);
+      else for (const [node, options] of registrations) tooltipVisibilityObserver.observe(node, options);
       document.addEventListener('pointermove', dismissPlayerTooltipOnPointerMove, true);
       document.addEventListener('pointerout', dismissPlayerTooltipOnPointerOut, true);
       document.addEventListener('pointerdown', hidePlayerTooltip, true);

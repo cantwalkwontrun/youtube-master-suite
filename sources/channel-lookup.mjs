@@ -235,10 +235,11 @@ export function createChannelLookup({ fetch, origin = 'https://www.youtube.com',
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); },timeout);
     active.add(controller);
+    let response;
     try {
       // These public-page flags avoid YouTube's cookie-consent redirect. Never
       // follow a redirect: a renamed or unavailable handle can be opened manually.
-      const response = await abortable(fetch(candidate.url + '?cbrd=1&ucbcb=1',{ method:'GET',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:controller.signal }),controller.signal);
+      response = await abortable(fetch(candidate.url + '?cbrd=1&ucbcb=1',{ method:'GET',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:controller.signal }),controller.signal);
       const bound = response && finalUrl(response.url,candidate);
       const type = response?.headers?.get?.('content-type') || '';
       if (!response?.ok || !bound || !/^text\/html(?:\s*;|\s*$)/i.test(type)) return failed('unavailable','The public channel page is unavailable or redirected to an unsupported page.');
@@ -254,7 +255,12 @@ export function createChannelLookup({ fetch, origin = 'https://www.youtube.com',
       if (controller.signal.aborted || generation !== requestGeneration) return failed(timedOut ? 'timeout' : 'cancelled',timedOut ? 'Channel lookup timed out. Please try again.' : 'Channel lookup cancelled.');
       return failed(error?.message === 'size' ? 'too-large' : 'unavailable',error?.message === 'size'
         ? 'The channel page exceeded the lookup size limit. Open the channel directly instead.' : 'The public channel page could not be read. Please try again.');
-    } finally { clearTimeout(timer); active.delete(controller); signal?.removeEventListener('abort',externalAbort); }
+    } finally {
+      clearTimeout(timer); active.delete(controller); signal?.removeEventListener('abort',externalAbort);
+      try {
+        if (!response?.bodyUsed) response?.body?.cancel?.()?.catch?.(() => {});
+      } catch { /* Already closed or locked. */ }
+    }
   }
 
   function isVerified(candidate, channel) {

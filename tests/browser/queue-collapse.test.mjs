@@ -26,7 +26,7 @@ async function open(t, { compiled = false, theme = 'dark', list = 'TLPQfixture',
     #movie_player,video{width:320px;height:180px} .outside{margin:12px}
   </style></head><body><ytd-app><ytd-watch-flexy><div id="movie_player"><video></video></div><div id="secondary">
   <ytd-playlist-panel-renderer class="panel"><div id="container"><div class="header ytd-playlist-panel-renderer"><div class="heading">
-    <h2>Queue</h2><button id="queue-actions" aria-label="Queue actions">⋮</button><yt-icon-button id="close-button"><button aria-label="Close queue"><span id="trailing-icon"><span><div>×</div></span></span></button></yt-icon-button>
+    <h2>Queue</h2><button id="queue-actions" aria-label="Queue actions">â‹®</button><yt-icon-button id="close-button"><button aria-label="Close queue"><span id="trailing-icon"><span><div>Ã—</div></span></span></button></yt-icon-button>
   </div><span>1 / 3</span></div><div id="items" class="playlist-items"><ytd-playlist-panel-video-renderer id="row-a">A</ytd-playlist-panel-video-renderer><ytd-playlist-panel-video-renderer id="row-b">B</ytd-playlist-panel-video-renderer><ytd-playlist-panel-video-renderer id="row-c">C</ytd-playlist-panel-video-renderer></div></div></ytd-playlist-panel-renderer>
   </div></ytd-watch-flexy><ytd-miniplayer></ytd-miniplayer><button class="outside">Outside</button></ytd-app></body></html>`;
   await context.route('**/*', route => route.request().isNavigationRequest()
@@ -382,4 +382,36 @@ for(const options of [{list:'PLordinary'},{mini:true}]) test('preserve bottom sp
   const page=await open(t,options);
   await page.addStyleTag({content:'.panel .playlist-items { padding-bottom:4px }'});
   assert.equal(await page.locator('.panel .playlist-items').evaluate(list=>getComputedStyle(list).paddingBottom),'4px');
+});
+
+test('nested list replacement preserves collapse until the native button takes over', async t => {
+  const page = await open(t, { compiled: false });
+  const control = page.locator('[data-ytms-queue-collapse-button]');
+  await page.evaluate(() => {
+    const list = document.querySelector('.playlist-items'), wrapper = document.createElement('div');
+    list.before(wrapper); wrapper.append(list);
+  });
+  await control.click();
+  await page.evaluate(() => {
+    const list = document.querySelector('.playlist-items'), replacement = list.cloneNode(true);
+    replacement.removeAttribute('data-ytms-queue-collapse-list');
+    list.replaceWith(replacement);
+  });
+  await page.locator('.playlist-items').waitFor({ state: 'hidden' });
+  assert.equal(await control.getAttribute('aria-expanded'), 'false');
+  await control.click();
+  await page.locator('.playlist-items').waitFor({ state: 'visible' });
+  await control.click();
+  await page.evaluate(() => {
+    const button = document.querySelector('#close-button button');
+    button.setAttribute('aria-label', 'Expand');
+    document.querySelector('.playlist-items').hidden = true;
+    button.addEventListener('click', () => {
+      document.querySelector('.playlist-items').hidden = false;
+      button.setAttribute('aria-label','Collapse');
+    });
+  });
+  await page.locator('#close-button button').click();
+  await page.locator('.playlist-items').waitFor({ state: 'visible' });
+  assert.equal(await control.count(), 0);
 });

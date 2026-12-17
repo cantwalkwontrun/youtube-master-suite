@@ -370,3 +370,11 @@ test("the integrated Suite runs only consent rejection on consent.youtube.com", 
   assert.equal(await page.locator("#ytms-settings-button, #ytms-player-settings-button, #ytms-settings-dialog, #ytppl-video-mirror-button").count(), 0);
   assert.equal(await page.locator("style").count(), 1, "Only the fixture stylesheet may exist");
 });
+
+test("disabled fieldset leaves the rejection attempt available", async t => {
+  const page = await openFixture(t, lightbox('<fieldset disabled>' + buttons + '</fieldset>'));
+  assert.equal(await start(page, { timeoutMs: 1500, intervalMs: 20 }), "waiting");
+  await page.locator("fieldset").evaluate(fieldset => { fieldset.disabled = false; });
+  await waitForStatus(page, "rejection-requested");
+  assertStopped(await snapshot(page), "rejection-requested", { reject: 1 });
+});

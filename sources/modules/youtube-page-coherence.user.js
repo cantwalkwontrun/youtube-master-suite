@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Page Coherence Guard
 // @namespace    cantwalkwontrun.youtube.page-coherence
-// @version      1.20
+// @version      1.21
 // @description  Detects incomplete YouTube queue navigation, publishes identity diagnostics, and rechecks restored foreground pages without hiding native page content.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -312,6 +312,23 @@
     };
   };
 
+  // The guard sets visibility and opacity on the comments host itself.
+  // Native ancestor hiding still applies, even while that guard is active.
+  const activeCommentsSurface = (comments, watch) => {
+    if (!comments.isConnected || comments.closest("ytd-watch-flexy") !== watch ||
+        comments.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
+    for (let node = comments; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === "none" || style.contentVisibility === "hidden") return false;
+      if (node === comments && node.hasAttribute("data-iow-stale-video")) continue;
+      if (style.visibility === "hidden" || style.visibility === "collapse" || style.opacity === "0") return false;
+    }
+    return true;
+  };
+
+  const activeComments = watch => watch && Array.from(watch.querySelectorAll("ytd-comments"))
+    .find(comments => activeCommentsSurface(comments, watch));
+
   const getCommentVideoIds = (comments) => {
     if (!comments) return [];
 
@@ -348,7 +365,9 @@
     const urlVideoId = getVideoIdFromUrl(location.href);
     const playerVideoId = playerData.video_id || "";
     const activeFlexy = getActiveWatchFlexy(player);
-    const comments = activeFlexy?.querySelector("ytd-comments");
+    // Off-watch snapshots still report retained provenance for diagnostics.
+    // Only a visible comments owner may drive recovery on a watch route.
+    const comments = isWatchPath() ? activeComments(activeFlexy) : activeFlexy?.querySelector("ytd-comments");
     const commentVideoIds = getCommentVideoIds(comments);
     const flexyIdentity = getFlexyVideoIdentity(
       activeFlexy,
@@ -551,7 +570,7 @@
           completedControllerVideoId === snapshot.urlVideoId) &&
         (!staleCompletedComments ||
           !commentIdsExcludeCurrentVideo(
-            getCommentVideoIds(flexy.querySelector("ytd-comments")),
+            getCommentVideoIds(activeComments(flexy)),
             snapshot.urlVideoId,
           ))
           ? "completed"

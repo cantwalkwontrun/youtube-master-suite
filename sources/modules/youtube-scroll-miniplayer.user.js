@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Scroll Miniplayer
 // @namespace    cantwalkwontrun.youtube.scroll-miniplayer
-// @version      5.49
+// @version      5.50
 // @description  Floats the active YouTube player with compact queue context, YouTube-style controls, and synchronised corner selection across open windows.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -326,6 +326,11 @@
     };
   }
 
+  function isWatchPlayerCandidate(player) {
+    return player && !player.closest("ytd-video-preview, ytd-reel-video-renderer, ytd-reel-player-overlay-renderer, " + NATIVE_MINIPLAYER_SELECTOR) &&
+      isRenderedWatchRoot(player, false);
+  }
+
   function getWatchHostPlayer(excludedPlayer = null, watchRoot = getWatchRoot()) {
     if (!watchRoot?.isConnected) return null;
 
@@ -333,7 +338,7 @@
       ...watchRoot.querySelectorAll(MOVIE_PLAYER_SELECTOR),
       ...watchRoot.querySelectorAll(HTML5_PLAYER_SELECTOR),
     ].filter(
-      (player) => player.isConnected && player !== excludedPlayer,
+      (player) => player !== excludedPlayer && isWatchPlayerCandidate(player),
     );
     const uniqueCandidates = Array.from(new Set(candidates));
     const urlVideoId = getVideoIdFromUrl(location.href);
@@ -353,8 +358,7 @@
     return (
       hostedPlayer ||
       (floatedPlayer && document.documentElement.contains(floatedPlayer) ? floatedPlayer : null) ||
-      document.getElementById(MOVIE_PLAYER_ID) ||
-      document.querySelector(HTML5_PLAYER_SELECTOR)
+      [document.getElementById(MOVIE_PLAYER_ID), document.querySelector(HTML5_PLAYER_SELECTOR)].find(isWatchPlayerCandidate) || null
     );
   }
 
@@ -967,7 +971,10 @@
 
     const replacement = getWatchHostPlayer(floatedPlayer);
     const replacementVideo = replacement?.querySelector(VIDEO_SELECTOR);
-    if (!replacement || !replacementVideo?.isConnected) return null;
+    if (!replacementVideo?.isConnected || !replacement.closest("ytd-player, #player, #player-container, #player-full-bleed-container") ||
+        !isRenderedWatchRoot(replacement) || replacementVideo.error) return null;
+    const original = floatedPlayer.querySelector(VIDEO_SELECTOR);
+    if (original && !original.paused && !original.ended && replacementVideo.readyState < 1) return null;
 
     const urlVideoId = getVideoIdFromUrl(location.href);
     if (!urlVideoId) return null;
@@ -1734,7 +1741,7 @@
     const wasActive = body.classList.contains(ACTIVE_CLASS);
     const wasExiting = body.classList.contains(EXITING_CLASS);
 
-    if (active === wasActive && !wasExiting) {
+    if (active === wasActive && !wasExiting && (!active || floatedPlayer?.parentElement === body)) {
       if (!active && floatedPlayer) restorePlayer();
       return;
     }
@@ -2152,6 +2159,11 @@
   }
 
   document.addEventListener("fullscreenchange", handleFullscreenChange, true);
+
+  document.addEventListener("playing", (event) => {
+    if (!navigationInProgress && isEligiblePath() && !isBodyFloating() &&
+        event.target === getPlayerVideo() && !event.target.closest(NATIVE_MINIPLAYER_SELECTOR)) scheduleScrollSync();
+  }, true);
 
   document.addEventListener("ended", (event) => {
     const video = event.target;

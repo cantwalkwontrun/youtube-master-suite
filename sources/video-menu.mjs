@@ -27,6 +27,11 @@ export function installVideoMenu(suite) {
   const controller = element => element?.polymerController || element?.getPolymerController?.() || element;
   let trigger = null;
   let active = null;
+  suite.ownsVideoMenuAction = (popup, target) => {
+    const row = target?.closest?.('[data-ytms-menu-action]');
+    return active?.popup === popup && active.ownedRows.has(row) && !row.hidden &&
+      row.parentElement === active.parent && validCurrent(active);
+  };
   let waiting = null;
   let firstFrame = 0;
   let secondFrame = 0;
@@ -343,7 +348,16 @@ export function installVideoMenu(suite) {
   function focusTarget(current, target) {
     if (!target || active !== current || current.redirectingFocus) return;
     current.redirectingFocus = true;
-    try { if (document.activeElement !== target) target.focus({ preventScroll: true }); }
+    try {
+      if (document.activeElement !== target) target.focus({ preventScroll: true });
+      if (current.keyboard) for (let node = target.parentElement; node && node !== document.body; node = node.parentElement) {
+        if (node.scrollHeight > node.clientHeight && /auto|scroll/.test(window.getComputedStyle(node).overflowY)) {
+          const box = target.getBoundingClientRect(), view = node.getBoundingClientRect();
+          node.scrollTop += Math.min(0, box.top - view.top) || Math.max(0, box.bottom - view.bottom);
+        }
+        if (node.matches('tp-yt-iron-dropdown')) break;
+      }
+    }
     finally { current.redirectingFocus = false; }
   }
 
@@ -468,7 +482,7 @@ export function installVideoMenu(suite) {
     }
     for (const group of current.groups.values()) {
       group.row.hidden = !group.enabled || group.parent !== current.page;
-      group.row.setAttribute('aria-expanded',String(current.page === group.id || current.stack.includes(group.id)));
+      group.row.setAttribute('aria-expanded',String(current.page === group.id || current.stack.some(frame => frame.page === group.id)));
     }
     for (const row of current.creatorRows) row.hidden = current.page !== creatorPage;
     if (current.lookupStatus) current.lookupStatus.hidden = current.page !== creatorPage;
@@ -482,13 +496,15 @@ export function installVideoMenu(suite) {
     // Keyboard submenu entry must retain the same card and native model
     // ownership as pointer entry while YouTube recycles an open popup.
     if (!current || !validCurrent(current)) return;
-    current.stack.push(current.page); setPage(page);
+    current.stack.push({ page: current.page, opener: current.groups.get(page)?.row || current.age }); setPage(page);
   }
 
   function goBack() {
     const current = active;
     if (!current) return;
-    setPage(current.stack.pop() || 'root');
+    const frame = current.stack.pop();
+    setPage(frame?.page || 'root', !current.keyboard || !frame?.opener);
+    if (current.keyboard && frame?.opener) focusTarget(current, focusable(frame.opener));
   }
 
   function reset() {
@@ -607,7 +623,7 @@ export function installVideoMenu(suite) {
     cancelLookup(current);
     const request = new AbortController(); current.lookupController = request;
     for (const row of current.creatorRows) if (row.dataset.ytmsHandleUrl) { row.disabled = true; row.setAttribute('aria-busy','true'); }
-    current.lookupStatus.textContent = 'Looking up '+candidate.handle+'…'; refit();
+    current.lookupStatus.textContent = 'Looking up '+candidate.handle+'Ã¢â‚¬Â¦'; refit();
     try {
       if (typeof suite.channelLookup?.lookup !== 'function') throw new Error('Channel lookup is unavailable. Use Channels settings to add the ID manually.');
       const result = await suite.channelLookup.lookup(candidate,{signal:request.signal});
@@ -692,10 +708,10 @@ export function installVideoMenu(suite) {
       if (identity.status === 'conflict') {
         age.setAttribute('aria-disabled','true'); note.textContent = 'Channel information disagrees; reopen the video menu or use Channels settings.';
       } else if (identity.status === 'multiple') {
-        age.setAttribute('aria-haspopup','menu'); note.textContent = 'Choose which creator’s channel to filter.';
+        age.setAttribute('aria-haspopup','menu'); note.textContent = 'Choose which creatorÃ¢â‚¬â„¢s channel to filter.';
       } else if (!channel && identity.handles.length) {
         age.lastElementChild.firstChild.textContent = 'Look up channel ID';
-        note.textContent = 'Find the permanent ID from the creator’s public YouTube channel page.';
+        note.textContent = 'Find the permanent ID from the creatorÃ¢â‚¬â„¢s public YouTube channel page.';
       } else if (!channel) {
         age.setAttribute('aria-disabled','true'); note.textContent = 'Channel ID unavailable; add it manually in Channels settings.';
       }
@@ -982,7 +998,17 @@ export function installVideoMenu(suite) {
       if (identity.status === 'conflict') return;
       if (identity.status === 'unique' && identity.channels.length === 1) {
         openSelectedChannel(current,identity.channels[0].channelId);
-      } else if (creatorOptions(current)) {
+      } else {
+        if (!identity.channels.length && identity.handles.length === 1 &&
+            (current.identity.channels.length || current.identity.handles.length !== 1 ||
+             current.identity.handles[0].url !== identity.handles[0].url)) {
+          current.identity = identity;
+          current.age.lastElementChild.firstChild.textContent = 'Look up channel ID';
+          current.age.setAttribute('title', 'Find the permanent ID from the creatorÃ¢â‚¬â„¢s public YouTube channel page.');
+          refit();
+          return;
+        }
+        if (!creatorOptions(current)) return;
         enterPage(creatorPage);
         if (!identity.channels.length && identity.handles.length === 1) void lookupCreator(current,identity.handles[0]);
       }

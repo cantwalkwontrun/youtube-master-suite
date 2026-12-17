@@ -965,3 +965,58 @@ test('one revealed card retains every applicable discovery reason',async t=>{
   await hidden(page,'combined');
   assert.equal(await page.locator('#combined').getAttribute('data-ytms-discovery-reason'),'AI-labelled video, Collaboration, Low view count');
 });
+
+for (const viewsSeparateLine of [false, true]) test('hidden view counts and creator labels are excluded with separate lines ' + viewsSeparateLine, async t => {
+  const page = await open(t, { hideFeedVods:true, hideFeedLowViews:true, lowViewThreshold:1000, viewsSeparateLine });
+  await page.evaluate(() => {
+    addCard('creator').querySelector('#metadata-line').innerHTML =
+      '<span><a href="/@creator">10 views</a></span><span><a href="/@creator">Streamed 2 years ago</a></span>';
+    addCard('low').querySelector('#metadata-line').innerHTML =
+      '<span style="display:none">20K views</span><span>3 views</span>';
+  });
+  await hidden(page,'low');
+  await hidden(page,'creator',false);
+  assert.equal(await page.locator('#low #metadata-line span').first().evaluate(node => getComputedStyle(node).display),'none');
+});
+
+test('modern badges follow visibility and queue moves without invalidating film evidence on grid changes', async t => {
+  const page = await open(t, { hideFeedFeatured:true, hideFeedDubbed:true, filmVisibility:'free' });
+  await page.evaluate(() => {
+    for (const [id,badge] of [['featured','YouTube featured'],['dubbed','Auto-dubbed']]) {
+      addCard(id,{badge}).querySelector('.yt-badge-shape__text').className='ytBadgeShapeText';
+    }
+  });
+  await hidden(page,'featured');
+  await hidden(page,'dubbed');
+  await page.evaluate(() => {
+    filmClassifications=0;
+    document.querySelector('ytd-rich-grid-renderer').style.setProperty('--ytd-rich-grid-items-per-row','4');
+    document.querySelector('#featured img').classList.add('frame-1');
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(()=>filmClassifications),0);
+  await page.evaluate(() => {
+    document.querySelector('#featured .ytBadgeShapeText').style.display='none';
+    const queue=document.createElement('yt-playlist-panel-video-renderer');
+    document.querySelector('#contents').append(queue);
+    queue.append(document.getElementById('dubbed'));
+  });
+  await hidden(page,'featured',false);
+  await hidden(page,'dubbed',false);
+});
+
+test('view counts wrap in native flex rows without exposing CSS-hidden fields', async t => {
+  const page = await open(t,{viewsSeparateLine:true});
+  await page.evaluate(() => {
+    const row = addCard('views').querySelector('#metadata-line');
+    row.style.display='flex';
+    row.innerHTML='<span>3K views</span><span>Yesterday</span><span style="display:none">45 views</span>';
+  });
+  await settle(page);
+  const [first, second, hiddenHeight] = await page.locator('#views #metadata-line').evaluate(row => {
+    const [views, date, stale] = row.children;
+    return [views.offsetTop, date.offsetTop, stale.offsetHeight];
+  });
+  assert.ok(second > first);
+  assert.equal(hiddenHeight,0);
+});

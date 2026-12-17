@@ -2451,3 +2451,27 @@ test("Page Coherence skips diagnostic title reads in regular use", () => {
   assert.equal(reads, 0);
   assert.deepEqual(Object.keys(harness.context.__YT_MASTER_STATE__.events().at(-1)).sort(), ['identityStatus','type']);
 });
+
+test("Page Coherence ignores hidden stale comments before the native current thread", () => {
+  const { harness, watch, retainedComments, attempts } = createStalledCommentsNavigation({ finishNavigation:false });
+  retainedComments.comments.hidden = true;
+  watch.flexy.appendChild(createCommentsContainer({ permalinkVideoId: VIDEO_B }).comments);
+  harness.dispatchWindow("yt-navigate-finish");
+  harness.clock.tick(9000);
+  assert.equal(attempts(), 0);
+  assert.deepEqual(Array.from(harness.context.__YT_MASTER_STATE__.snapshot().commentVideoIds), [VIDEO_B]);
+});
+
+test("Comment Cleaner leaves current replies alone when an inactive thread is mounted", () => {
+  const { harness, watch } = initialiseCommentCleanerWatch();
+  const fresh = createCommentsContainer({ permalinkVideoId: VIDEO_A });
+  fresh.comments.appendChild(new FakeElement("ytd-comment-renderer"));
+  watch.flexy.appendChild(fresh.comments);
+  const stale = createCommentsContainer({ permalinkVideoId: VIDEO_B });
+  stale.comments.hidden = true;
+  watch.flexy.appendChild(stale.comments);
+  harness.emitMutations([{type:"childList", target:watch.flexy, addedNodes:[stale.comments], removedNodes:[]}]);
+  assert.equal(fresh.comments.hasAttribute("data-iow-stale-video"), false);
+  harness.clock.tick(9000);
+  assert.equal(harness.document.querySelector('[data-iow-stale-notice="1"]'), null);
+});

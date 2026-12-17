@@ -1293,6 +1293,22 @@ test("Extensions remains theme-adaptive, keyboard-accessible and contained in a 
   assert.equal(await page.locator('#ytms-section-extensions .extension-card').count(), 4);
 });
 
+test('very short settings windows scroll from the first control to Save without collapsing content', async t => {
+  const page = await openFixture(t);
+  await openPanel(page);
+  const dialog = page.locator('#ytms-settings-dialog');
+  for (const [width,height] of [[640,360],[480,320],[320,256]]) {
+    await page.setViewportSize({width,height});
+    await page.getByRole('tab',{name:'Feed', exact:true}).click();
+    assert.ok(await dialog.locator('.content').evaluate(node => node.clientHeight >= 160));
+    const save = page.locator('#ytms-save-preview');
+    await save.scrollIntoViewIfNeeded();
+    const box = await save.boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= height);
+    assert.ok(await dialog.evaluate(node => node.scrollTop > 0));
+  }
+});
+
 test("fixed panel stays inside a short viewport and scrolls content independently of its footer", async t => {
   const page = await openFixture(t, undefined, { width: 640, height: 400 });
   await openPanel(page);

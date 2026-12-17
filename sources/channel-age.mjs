@@ -147,7 +147,7 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
   }
 
   function records(card) {
-    const found = [];
+    const found = new Set(), expanded = new Set();
     const nodes = [card, ...Array.from(card?.querySelectorAll?.("ytd-rich-grid-media, yt-lockup-view-model, ytm-lockup-view-model") || []).slice(0, 4)];
     for (const node of nodes) {
       let controller, componentData;
@@ -161,15 +161,17 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
         let value;
         try { value = read(); } catch { continue; }
         if (!value || typeof value !== "object") continue;
-        found.push(value);
+        if (expanded.has(value)) continue;
+        expanded.add(value);
+        found.add(value);
         for (const readCandidate of [() => value.videoRenderer, () => value.compactVideoRenderer, () => value.gridVideoRenderer, () => value.content?.videoRenderer, () => value.content?.richItemRenderer?.content?.videoRenderer, () => value.lockupViewModel]) {
           let candidate;
           try { candidate = readCandidate(); } catch { continue; }
-          if (candidate && typeof candidate === "object") found.push(candidate);
+          if (candidate && typeof candidate === "object") found.add(candidate);
         }
       }
     }
-    return found.slice(0, 30);
+    return [...found].slice(0, 30);
   }
 
   function metadataParts(record) {
