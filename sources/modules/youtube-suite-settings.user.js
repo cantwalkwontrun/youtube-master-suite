@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.96
+// @version      1.97
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -277,6 +277,13 @@
       }
       return featureSections.get(key);
     }
+    const preferenceSwitches = new Map();
+    function registerSwitch(key, input) {
+      preferenceSwitches.set(key, input);
+      input.addEventListener('click', event => {
+        if (!event.isTrusted) event.preventDefault();
+      });
+    }
     for (const [group, rows] of Object.entries(GROUPS)) {
       for (const [key, labelText, choices, format] of rows) {
         const row = document.createElement('div'); row.className = 'row';
@@ -295,7 +302,9 @@
         if (featureByKey.has(key)) featureDestination(featureByKey.get(key)).append(row);
         else if (group === 'interface' && key.startsWith('menu')) menuDetails.append(row);
         else $(`section-${group}`).insertBefore(row, group === 'interface' ? menuDetails : null);
-        input.addEventListener('change', () => {
+        if (!choices) registerSwitch(key, input);
+        input.addEventListener('change', event => {
+          if (!choices && !event.isTrusted) { input.checked = draft[key]; return; }
           draft[key] = choices ? input.value : input.checked;
           resolveDraftOpposites([key]);
           syncFeatureDependencies(); updateColours();
@@ -695,7 +704,12 @@
     $('colour-mode').addEventListener('change', event => { closePicker(false); draft.colourMode = event.target.value; updateColours(); });
     $('palette').addEventListener('change', event => { draft.palette = event.target.value; updateColours(); });
     for (const key of ['compactComments', 'hideCommentControls']) {
-      $(key).addEventListener('change', event => { draft[key] = event.target.checked; updateColours(); });
+      registerSwitch(key, $(key));
+      $(key).addEventListener('change', event => {
+        if (!event.isTrusted) { event.target.checked = draft[key]; return; }
+        draft[key] = event.target.checked;
+        updateColours();
+      });
     }
     function openPanel() {
       if (dialog.open) return;
@@ -876,6 +890,16 @@
         else location.reload();
         return;
       }
+      const mismatched = [];
+      for (const [key, input] of preferenceSwitches) {
+        if (input.checked !== draft[key]) mismatched.push(key);
+      }
+      if (mismatched.length) {
+        populate(mismatched);
+        $('settings-status').hidden = false;
+        $('settings-status').textContent = 'A switch changed outside the editor. Check your draft and save again.';
+        return;
+      }
       const confirmed = { ...draft }, baseline = saved;
       savingPreferences = true;
       $('save-preview').setAttribute('aria-busy', 'true');
@@ -899,7 +923,14 @@
         externalConflict = false;
       }
       if (!dialog.open || baseline !== saved) return;
-      if (result.ok) { saved = result.values; draft = { ...saved }; }
+      if (result.ok) {
+        saved = result.values;
+        // The write can complete before its lock promise resolves. Keep edits
+        // made in that interval and accept normalisation of untouched fields.
+        for (const key of preferenceKeys) {
+          if (samePreference(key, draft[key], confirmed[key])) draft[key] = saved[key];
+        }
+      }
       const next = updatePrimaryAction();
       $('settings-status').hidden = false;
       $('settings-status').textContent = !result.ok ? result.error

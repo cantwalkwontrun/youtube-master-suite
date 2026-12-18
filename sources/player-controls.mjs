@@ -383,13 +383,16 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     // not class/ARIA animation churn or our own export-button insertion.
     const structureChanged = records.some(record => record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
       node.nodeType === 1 && (node.matches(nativeStructure) ||
-        node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure))));
+        node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure) ||
+        node.childElementCount && record.target.closest?.('#movie_player') && node.querySelector('video,.ytp-autonav-toggle-button'))));
     if (structureChanged) {
       const selected = selectedPlayer();
+      const video = selected?.querySelector('video');
+      const toggle = selected?.querySelector('.ytp-autonav-toggle-button');
       if (selected && records.some(record => record.type === 'childList' &&
           (record.target === selected || selected.contains?.(record.target)) &&
-          [...record.addedNodes].some(node => node === selected.querySelector('video') ||
-            node === selected.querySelector('.ytp-autonav-toggle-button')))) nativePreferenceEpoch++;
+          [...record.addedNodes].some(node => (video && node.contains(video)) ||
+            (toggle && node.contains(toggle))))) nativePreferenceEpoch++;
     }
     // Modern toolbars rebuild nested groups without replacing the controls row.
     // Transcript contents are read on demand and require no discovery.

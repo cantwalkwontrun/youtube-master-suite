@@ -47,14 +47,19 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     if (lists.length !== 1 || [...panel.querySelectorAll('ytd-playlist-panel-video-renderer,yt-playlist-panel-video-renderer')]
       .some(row => row.closest(panelSelector) === panel && !lists[0].contains(row))) return null;
     const old = records.get(panel);
-    const oldToggle = old?.native.matches('button,[role="button"]') ? old.native : old?.native.querySelector('button,[role="button"]');
-    if (old?.mode === 'custom' && /^(?:expand|collapse)\b/i.test(oldToggle?.getAttribute('aria-label') || ''))
-      old.native.removeAttribute(nativeMarker);
     // Current YouTube already provides a reversible native Collapse/Expand
     // button. Keep its handler, focus and ripple; change only its icon.
     const toggles = [...header.querySelectorAll('#trailing-icon')].map(icon => ({ icon, button: icon.closest('button,[role="button"]') }))
-      .filter(({ icon, button }) => button && icon.closest(panelSelector) === panel && !button.hasAttribute('aria-haspopup') &&
-        /^(?:collapse|expand)(?: (?:queue|playlist))?$/i.test((button.getAttribute('aria-label') || '').trim()) && painted(button));
+      .filter(({ icon, button }) => {
+        if (!button || icon.closest(panelSelector) !== panel || button.hasAttribute('aria-haspopup') ||
+            !/^(?:collapse|expand)(?: (?:queue|playlist))?$/i.test((button.getAttribute('aria-label') || '').trim())) return false;
+        // A reused close button may be hidden by our own custom control.
+        // Only release() should permanently unhide it during a handoff.
+        if (old?.mode !== 'custom' || !old.native.contains(button) || !old.native.hasAttribute(nativeMarker)) return painted(button);
+        old.native.removeAttribute(nativeMarker);
+        try { return painted(button); }
+        finally { old.native.setAttribute(nativeMarker, ''); }
+      });
     if (toggles.length > 1) return null;
     if (toggles.length === 1) return { panel, id, container, header, list:lists[0], mode:'native',
       native:toggles[0].button, button:toggles[0].button, icon:toggles[0].icon };

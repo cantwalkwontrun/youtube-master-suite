@@ -141,3 +141,13 @@ test('watched filtering ignores tracks and responds to numeric progress changes'
   await page.locator('#numeric [aria-valuenow]').evaluate(el=>el.setAttribute('aria-valuenow','8'));
   await page.locator('#numeric').waitFor({ state: 'visible' });
 });
+
+test('direct paid metadata and accessible labels exclude stale or creator text', async t => {
+  const page = await open(t, {kind:'player', config:{hidePayToWatchCards:true, enableTheaterMode:false},
+    markup:card('direct','<div id="metadata-line">Pay to watch</div>')+
+      card('accessible','<ytd-video-meta-block aria-label="Pay to watch"></ytd-video-meta-block>')+
+      card('stale','<div id="metadata-line" hidden>Pay to watch</div>')+
+      card('creator','<div id="metadata-line"><a href="/@fixture">Pay to watch</a></div>')});
+  for (const id of ['direct','accessible','stale','creator'])
+    assert.equal(await page.locator('#'+id).isVisible(), ['stale','creator'].includes(id), id);
+});

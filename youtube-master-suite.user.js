@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.196
+// @version      1.2.197
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.196";
+  const MASTER_VERSION = "1.2.197";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -3348,7 +3348,11 @@
     // Only recover the exact journal seen at startup.
     if (recoverInterrupted) initialProof = getValue(recoveryKey, null);
   } catch { /* The settings remain readable if coordination storage is unavailable. */ }
+  // Only the temporary marker can authorise rolling back a staged write.
+  // A completed UUID may already have newer protected data in another tab.
+  const pendingPrefix = 'pending:';
   function matchingProof(revision, value, previous, includeMissing = false) {
+    if (revision?.startsWith(pendingPrefix)) revision = revision.slice(pendingPrefix.length);
     if (!recoverInterrupted || (!includeMissing && !revision)) return null;
     const proof = getValue(recoveryKey, null);
     if (typeof proof !== 'string' || !proof) return null;
@@ -3370,6 +3374,7 @@
         let missingReviewed = false;
         const restoreRevision = (reapproved = false) => {
           if (coordination.getItem(key) !== next) return false;
+          if (next === revision) return true;
           if (replacedProof && staged && getValue(recoveryKey, null) === staged) setValue(recoveryKey, replacedProof);
           if (missingReviewed && !reapproved) {
             coordination.removeItem(key);
@@ -3401,6 +3406,26 @@
           revision = coordination.getItem(key);
           rawReceipt = getValue(key, null);
           before = getMainRecord();
+          if (protectWrite && recoverInterrupted && !review && revision?.startsWith(pendingPrefix)) {
+            const id = revision.slice(pendingPrefix.length);
+            const proof = JSON.parse(initialProof);
+            if (!id || !proof || proof.revision !== id || proof.previous !== rawReceipt ||
+                proof.receipt !== JSON.stringify({ revision: id, value: proof.value }) ||
+                getValue(recoveryKey, null) !== initialProof || getMainRecord() !== before ||
+                getValue(key, null) !== rawReceipt || coordination.getItem(key) !== revision) return conflict();
+            const previous = JSON.parse(rawReceipt);
+            if (proof.value === before) {
+              // The record landed. Resume confirmation through the normal proof checks.
+              coordination.setItem(key, id);
+              revision = id;
+            } else if (rawReceipt === null ? proof.original === before : previous?.value === before && previous.revision) {
+              // The record never landed. A first save has no committed UUID.
+              revision = previous?.revision ?? null;
+              if (revision === null) coordination.removeItem(key);
+              else coordination.setItem(key, revision);
+            } else return conflict();
+            if (coordination.getItem(key) !== revision) return conflict();
+          }
           // Validate a reviewed script under the lock before repairing any receipt.
           // An edit replaces the pending script without ever enabling its old contents.
           if (!review && !retry && recoverInterrupted && revision === null && initialProof &&
@@ -3464,20 +3489,6 @@
               revision = coordination.getItem(key);
             }
           }
-          // A process can stop between staging and writing the protected record.
-          // Recover only a fresh view of that exact reservation and previous value.
-          if (protectWrite && !review && revision && initialProof && committed?.value === before &&
-              committed.revision !== revision && getValue(recoveryKey, null) === initialProof) {
-            let proof;
-            try { proof = JSON.parse(initialProof); } catch { /* reject invalid proof below */ }
-            if (proof?.revision === revision && proof.previous === rawReceipt &&
-                proof.receipt === JSON.stringify({ revision, value: proof.value }) &&
-                getMainRecord() === before && getValue(key, null) === rawReceipt &&
-                coordination.getItem(key) === revision) {
-              coordination.setItem(key, committed.revision);
-              revision = coordination.getItem(key);
-            }
-          }
           recoveryReceipt = null;
           if (replacedProof) {
             if (getValue(recoveryKey, null) !== replacedProof || coordination.getItem(key) !== revision) return conflict();
@@ -3491,8 +3502,12 @@
 
           // Publish only an opaque revision before writing. A stale cache cannot
           // pass until both its private receipt and its actual record agree.
-          next = newRevision();
-          coordination.setItem(key, next);
+          const commitId = newRevision();
+          // Stage the proof before publishing a pending marker. Otherwise a
+          // crash before prepare() would leave a reservation with no proof.
+          const deferReservation = protectWrite && recoverInterrupted && !review;
+          next = deferReservation ? revision : commitId;
+          if (!deferReservation) coordination.setItem(key, next);
           if (coordination.getItem(key) !== next) return conflict();
           let prepared = false, preparedValue;
           const prepare = value => {
@@ -3500,11 +3515,17 @@
             if (value === before) return; // Includes rollback to the original.
             if (coordination.getItem(key) !== next || getMainRecord() !== before ||
                 getValue(key, null) !== rawReceipt) throw Error('Settings changed before writing');
-            const receipt = JSON.stringify({ revision: next, value });
-            staged = JSON.stringify({ revision: next, value, previous: rawReceipt, receipt });
+            const receipt = JSON.stringify({ revision: commitId, value });
+            staged = JSON.stringify({ revision: commitId, value, previous: rawReceipt, receipt,
+              ...(rawReceipt === null && !review ? { original: before } : {}) });
             setValue(recoveryKey, staged);
             if (getValue(recoveryKey, null) !== staged || coordination.getItem(key) !== next ||
                 getMainRecord() !== before || getValue(key, null) !== rawReceipt) throw Error('Cannot protect changes');
+            if (deferReservation) {
+              next = pendingPrefix + commitId;
+              coordination.setItem(key, next);
+              if (coordination.getItem(key) !== next) throw Error('Cannot reserve changes');
+            }
             preparedValue = value;
             prepared = true;
           };
@@ -3516,8 +3537,15 @@
             // A storage adapter can catch a failed preparation and return a
             // failure result while another writer has changed the record.
             if (protectWrite && (!prepared || preparedValue !== after)) return conflict();
+            if (next !== commitId) {
+              if (coordination.getItem(key) !== next || getValue(recoveryKey, null) !== staged ||
+                  getValue(key, null) !== rawReceipt || getMainRecord() !== after) return conflict();
+              coordination.setItem(key, commitId);
+              next = commitId;
+            }
             const receipt = JSON.stringify({ revision: next, value: after });
-            pendingReceipt = { revision: next, value: after, previous: rawReceipt, receipt };
+            // Keep the exact staged proof, including the original value for first-save retries.
+            pendingReceipt = staged ? JSON.parse(staged) : { revision: next, value: after, previous: rawReceipt, receipt };
             if (!confirmReceipt(after, receipt)) return rememberFailure();
             pendingReceipt = null;
           }
@@ -9382,13 +9410,16 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     // not class/ARIA animation churn or our own export-button insertion.
     const structureChanged = records.some(record => record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
       node.nodeType === 1 && (node.matches(nativeStructure) ||
-        node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure))));
+        node.matches('ytd-app,ytd-watch-flexy,ytd-player,#player-container') && node.querySelector(nativeStructure) ||
+        node.childElementCount && record.target.closest?.('#movie_player') && node.querySelector('video,.ytp-autonav-toggle-button'))));
     if (structureChanged) {
       const selected = selectedPlayer();
+      const video = selected?.querySelector('video');
+      const toggle = selected?.querySelector('.ytp-autonav-toggle-button');
       if (selected && records.some(record => record.type === 'childList' &&
           (record.target === selected || selected.contains?.(record.target)) &&
-          [...record.addedNodes].some(node => node === selected.querySelector('video') ||
-            node === selected.querySelector('.ytp-autonav-toggle-button')))) nativePreferenceEpoch++;
+          [...record.addedNodes].some(node => (video && node.contains(video)) ||
+            (toggle && node.contains(toggle))))) nativePreferenceEpoch++;
     }
     // Modern toolbars rebuild nested groups without replacing the controls row.
     // Transcript contents are read on demand and require no discovery.
@@ -12031,14 +12062,19 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     if (lists.length !== 1 || [...panel.querySelectorAll('ytd-playlist-panel-video-renderer,yt-playlist-panel-video-renderer')]
       .some(row => row.closest(panelSelector) === panel && !lists[0].contains(row))) return null;
     const old = records.get(panel);
-    const oldToggle = old?.native.matches('button,[role="button"]') ? old.native : old?.native.querySelector('button,[role="button"]');
-    if (old?.mode === 'custom' && /^(?:expand|collapse)\b/i.test(oldToggle?.getAttribute('aria-label') || ''))
-      old.native.removeAttribute(nativeMarker);
     // Current YouTube already provides a reversible native Collapse/Expand
     // button. Keep its handler, focus and ripple; change only its icon.
     const toggles = [...header.querySelectorAll('#trailing-icon')].map(icon => ({ icon, button: icon.closest('button,[role="button"]') }))
-      .filter(({ icon, button }) => button && icon.closest(panelSelector) === panel && !button.hasAttribute('aria-haspopup') &&
-        /^(?:collapse|expand)(?: (?:queue|playlist))?$/i.test((button.getAttribute('aria-label') || '').trim()) && painted(button));
+      .filter(({ icon, button }) => {
+        if (!button || icon.closest(panelSelector) !== panel || button.hasAttribute('aria-haspopup') ||
+            !/^(?:collapse|expand)(?: (?:queue|playlist))?$/i.test((button.getAttribute('aria-label') || '').trim())) return false;
+        // A reused close button may be hidden by our own custom control.
+        // Only release() should permanently unhide it during a handoff.
+        if (old?.mode !== 'custom' || !old.native.contains(button) || !old.native.hasAttribute(nativeMarker)) return painted(button);
+        old.native.removeAttribute(nativeMarker);
+        try { return painted(button); }
+        finally { old.native.setAttribute(nativeMarker, ''); }
+      });
     if (toggles.length > 1) return null;
     if (toggles.length === 1) return { panel, id, container, header, list:lists[0], mode:'native',
       native:toggles[0].button, button:toggles[0].button, icon:toggles[0].icon };
@@ -17572,7 +17608,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.160",
+    "Player Preferences Lite v1.161",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -17742,7 +17778,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           "yt-lockup-metadata-view-model-wiz",
         ].join(",");
         const PAY_TO_WATCH_TEXT_SELECTOR = [
-          STREAM_METADATA_SELECTOR,
+          STREAM_METADATA_SELECTOR, "#metadata-line", "ytd-video-meta-block",
           ".ytBadgeShapeBadgeText",
           ".ytBadgeShapeText",
           ".yt-badge-shape__text",
@@ -18626,7 +18662,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
           return Array.from(candidates).some((el) => {
             if (!isCardEvidence(el, card)) return false;
-            const text = getElementText(el);
+            const text = el.id === "metadata-line" || el.localName === "ytd-video-meta-block"
+              ? Array.from(el.childNodes).filter(node => node.nodeType === Node.TEXT_NODE)
+                  .map(node => node.textContent).join(" ").trim()
+              : getElementText(el);
             const label = el.getAttribute("aria-label") || "";
             return /^Pay to watch$/i.test(text) || /^Pay to watch$/i.test(label.trim());
           });
@@ -29704,7 +29743,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.96",
+    "Suite Settings v1.97",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -29980,6 +30019,13 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             }
             return featureSections.get(key);
           }
+          const preferenceSwitches = new Map();
+          function registerSwitch(key, input) {
+            preferenceSwitches.set(key, input);
+            input.addEventListener('click', event => {
+              if (!event.isTrusted) event.preventDefault();
+            });
+          }
           for (const [group, rows] of Object.entries(GROUPS)) {
             for (const [key, labelText, choices, format] of rows) {
               const row = document.createElement('div'); row.className = 'row';
@@ -29998,7 +30044,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               if (featureByKey.has(key)) featureDestination(featureByKey.get(key)).append(row);
               else if (group === 'interface' && key.startsWith('menu')) menuDetails.append(row);
               else $(`section-${group}`).insertBefore(row, group === 'interface' ? menuDetails : null);
-              input.addEventListener('change', () => {
+              if (!choices) registerSwitch(key, input);
+              input.addEventListener('change', event => {
+                if (!choices && !event.isTrusted) { input.checked = draft[key]; return; }
                 draft[key] = choices ? input.value : input.checked;
                 resolveDraftOpposites([key]);
                 syncFeatureDependencies(); updateColours();
@@ -30398,7 +30446,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           $('colour-mode').addEventListener('change', event => { closePicker(false); draft.colourMode = event.target.value; updateColours(); });
           $('palette').addEventListener('change', event => { draft.palette = event.target.value; updateColours(); });
           for (const key of ['compactComments', 'hideCommentControls']) {
-            $(key).addEventListener('change', event => { draft[key] = event.target.checked; updateColours(); });
+            registerSwitch(key, $(key));
+            $(key).addEventListener('change', event => {
+              if (!event.isTrusted) { event.target.checked = draft[key]; return; }
+              draft[key] = event.target.checked;
+              updateColours();
+            });
           }
           function openPanel() {
             if (dialog.open) return;
@@ -30579,6 +30632,16 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               else location.reload();
               return;
             }
+            const mismatched = [];
+            for (const [key, input] of preferenceSwitches) {
+              if (input.checked !== draft[key]) mismatched.push(key);
+            }
+            if (mismatched.length) {
+              populate(mismatched);
+              $('settings-status').hidden = false;
+              $('settings-status').textContent = 'A switch changed outside the editor. Check your draft and save again.';
+              return;
+            }
             const confirmed = { ...draft }, baseline = saved;
             savingPreferences = true;
             $('save-preview').setAttribute('aria-busy', 'true');
@@ -30602,7 +30665,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               externalConflict = false;
             }
             if (!dialog.open || baseline !== saved) return;
-            if (result.ok) { saved = result.values; draft = { ...saved }; }
+            if (result.ok) {
+              saved = result.values;
+              // The write can complete before its lock promise resolves. Keep edits
+              // made in that interval and accept normalisation of untouched fields.
+              for (const key of preferenceKeys) {
+                if (samePreference(key, draft[key], confirmed[key])) draft[key] = saved[key];
+              }
+            }
             const next = updatePrimaryAction();
             $('settings-status').hidden = false;
             $('settings-status').textContent = !result.ok ? result.error
