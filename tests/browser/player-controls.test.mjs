@@ -591,3 +591,24 @@ for (const mode of ['transparent', 'blurred']) test(`modern native control backp
   for(const selector of ['.ytp-volume-popover','#native-tooltip-reference']) assert.deepEqual(await page.locator(selector).evaluate(el=>({background:getComputedStyle(el).backgroundColor,blur:getComputedStyle(el).backdropFilter})),{background:'rgba(0, 0, 0, 0.3)',blur:'blur(16px)'});
   assert.equal(await page.locator('.sponsorBlockPreviewBar').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(0, 255, 0)');
 });
+
+test('nested autoplay toggle retries native preferences after late API readiness', async t => {
+  const page = await open(t, {originalAudio:true,disableAutoplay:true,disableStableVolume:true}, `() => {
+    const player = document.getElementById('movie_player');
+    document.querySelector('.ytp-autonav-toggle-button').remove();
+    audit.api = {};
+    for (const key of ['getAvailableAudioTracks','setAutonav','getDrcUserPreference']) {
+      audit.api[key] = player[key]; delete player[key];
+    }
+  }`);
+  assert.deepEqual(await page.evaluate(() => audit.calls), []);
+  await page.evaluate(() => {
+    const player = document.getElementById('movie_player');
+    Object.assign(player, audit.api);
+    const row = document.createElement('div'); row.className = 'ytp-right-controls';
+    row.innerHTML = '<div class="ytp-autonav-toggle-button" aria-checked="true"></div>';
+    player.querySelector('.ytp-right-controls').replaceWith(row);
+  });
+  await page.waitForFunction(() => audit.calls.length >= 3);
+  assert.deepEqual(await page.evaluate(() => audit.calls), [['audio',true],['autoplay',false,true],['drc',0]]);
+});

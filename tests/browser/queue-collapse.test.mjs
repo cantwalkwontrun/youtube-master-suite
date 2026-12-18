@@ -415,3 +415,17 @@ test('nested list replacement preserves collapse until the native button takes o
   await page.locator('.playlist-items').waitFor({ state: 'visible' });
   assert.equal(await control.count(), 0);
 });
+
+test('ambiguous collapse labels never expose two queue controls', async t => {
+  const page = await open(t, { compiled:false });
+  const native = page.locator('#close-button button');
+  const custom = page.locator('[data-ytms-queue-collapse-button]');
+  await custom.waitFor();
+  await native.evaluate(node => node.setAttribute('aria-label', 'Collapse playlist panel'));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await native.isVisible(), false);
+  assert.equal(await custom.isVisible(), true);
+  await native.evaluate(node => node.setAttribute('aria-label', 'Collapse playlist'));
+  await native.waitFor();
+  assert.equal(await custom.count(), 0);
+});

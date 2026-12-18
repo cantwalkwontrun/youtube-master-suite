@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.160
+// @version      1.161
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -173,7 +173,7 @@
     "yt-lockup-metadata-view-model-wiz",
   ].join(",");
   const PAY_TO_WATCH_TEXT_SELECTOR = [
-    STREAM_METADATA_SELECTOR,
+    STREAM_METADATA_SELECTOR, "#metadata-line", "ytd-video-meta-block",
     ".ytBadgeShapeBadgeText",
     ".ytBadgeShapeText",
     ".yt-badge-shape__text",
@@ -1057,7 +1057,10 @@
 
     return Array.from(candidates).some((el) => {
       if (!isCardEvidence(el, card)) return false;
-      const text = getElementText(el);
+      const text = el.id === "metadata-line" || el.localName === "ytd-video-meta-block"
+        ? Array.from(el.childNodes).filter(node => node.nodeType === Node.TEXT_NODE)
+            .map(node => node.textContent).join(" ").trim()
+        : getElementText(el);
       const label = el.getAttribute("aria-label") || "";
       return /^Pay to watch$/i.test(text) || /^Pay to watch$/i.test(label.trim());
     });

@@ -2024,3 +2024,44 @@ test('dual receipt failure leaves original settings recoverable after reload', a
   await page.waitForFunction(()=>document.querySelector('#ytms-save-preview').textContent==='Reload page',null,{timeout:5000});
   assert.equal(JSON.parse(await read()).values.menuShowHype,true);
 });
+
+test('post-write edits remain a savable draft until confirmed separately', async t => {
+  const page = await openFixture(t, {hideCommentControls:true,compactComments:true});
+  await openPanel(page);
+  await page.evaluate(() => {
+    const request = navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request = async (...args) => {
+      const result = await request(...args);
+      if (args[0] === 'yt-master-suite.settings-write.v1' && !window.finishSave)
+        await new Promise(resolve => { window.finishSave = resolve; });
+      return result;
+    };
+  });
+  await page.locator('#ytms-compactComments').uncheck();
+  await page.locator('#ytms-save-preview').click();
+  await page.waitForFunction(() => !!window.finishSave);
+  await page.locator('#ytms-hideCommentControls').uncheck();
+  await page.evaluate(() => window.finishSave());
+  await page.locator('#ytms-save-preview[aria-busy=true]').waitFor({state:'detached'});
+  assert.equal(await page.locator('#ytms-save-preview').getAttribute('data-action'), 'save');
+  assert.equal(await page.evaluate(key => JSON.parse(fixtureGMStorage.getItem(key)).values.hideCommentControls, KEY), true);
+  await saveFixtureSettings(page);
+  assert.equal(await page.evaluate(key => JSON.parse(fixtureGMStorage.getItem(key)).values.hideCommentControls, KEY), false);
+});
+
+test('synthetic checkbox changes cannot piggyback on a real Save', async t => {
+  const page = await openFixture(t,{hideCommentControls:true, hideShorts:true});
+  await openPanel(page);
+  await page.evaluate(() => {
+    for (const id of ['hideCommentControls','hideShorts']) {
+      const box = document.getElementById('ytms-'+id);
+      box.click();
+      box.checked = false; box.dispatchEvent(new Event('change',{bubbles:true})); box.checked = true;
+    }
+  });
+  await page.locator('#ytms-compactComments').uncheck();
+  await saveFixtureSettings(page);
+  const values = await page.evaluate(key => JSON.parse(fixtureGMStorage.getItem(key)).values,KEY);
+  assert.equal(values.hideShorts, true);
+  assert.equal(values.hideCommentControls, true);
+});
