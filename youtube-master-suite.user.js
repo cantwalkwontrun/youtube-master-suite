@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.197
+// @version      1.2.198
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
-// @updateURL    none
-// @downloadURL  none
+// @updateURL    https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js
+// @downloadURL  https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js
 // @match        https://www.youtube.com/*
 // @match        https://consent.youtube.com/*
 // @run-at       document-start
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.197";
+  const MASTER_VERSION = "1.2.198";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -1285,6 +1285,14 @@
     "label": "Disable autoplay",
     "description": "Turn off native autoplay on each new video. This does not skip or remove queue entries.",
     "default": false
+  },
+  {
+    "key": "stopWatchedAutoplay",
+    "tab": "player",
+    "section": "Playback",
+    "label": "Stop autoplay for watched videos",
+    "description": "Cancel Up next when the recommended video meets your Feed watched threshold or has already finished in this tab. Queues and playlists are unchanged.",
+    "default": true
   },
   {
     "key": "disableAmbientMode",
@@ -2717,6 +2725,7 @@
       ...Object.fromEntries(["hideShareButton", "hideThanksButton", "hideJoinButton", "hideInlineSaveButton", "hideStatementBanners", "hideBrandVideoShelf", "hideHashtags", "collapseDescriptionBlankRows", "hideStructuredDescription"].map(name => [name, values[name]])),
       hideShorts: values.hideShorts, hideWatchedVideos: values.hideWatchedVideos,
       hideLiveVideos: values.hideLiveVideos, hideUpcomingStreams: values.hideUpcomingStreams,
+      stopWatchedAutoplay: values.stopWatchedAutoplay,
       watchedVideoThresholdPercent: Number(values.watchedThreshold),
       useReadableYellowCaptions: values.yellowCaptions, enableVideoMirrorButton: values.mirrorButton,
       enableLiveChatButton: values.liveChatButton,
@@ -17608,7 +17617,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.161",
+    "Player Preferences Lite v1.162",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -17629,6 +17638,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           hideLiveVideos: false,
           hidePayToWatchCards: true,
           hideWatchedVideos: true,
+          stopWatchedAutoplay: true,
           watchedVideoThresholdPercent: 90,
           hideRelatedVideos: true,
           hideAskButton: true,
@@ -18767,13 +18777,84 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function isWatchedVideoCard(card) {
-          if (!card || isExcludedSurface(card, true)) return false;
+          return !!card && !isExcludedSurface(card, true) && meetsWatchedThreshold(card);
+        }
+
+        function meetsWatchedThreshold(card) {
           const threshold = clamp(CONFIG.watchedVideoThresholdPercent, 1, 100);
           return Array.from(card.querySelectorAll(WATCHED_PROGRESS_SELECTOR)).some(progressEl => {
             if (progressEl.parentElement?.closest(WATCHED_PROGRESS_SELECTOR)) return false;
             const progress = getWatchedProgressPercent(progressEl, card);
             return progress !== null && progress >= threshold;
           });
+        }
+
+        function installWatchedAutoplayGuard() {
+          // Only remember completions in this document. Never fetch or persist history.
+          const completed = new Set();
+          let timer;
+          const stop = () => clearTimeout(timer);
+          const watchId = link => {
+            try {
+              const url = new URL(link.href, location.href);
+              const id = url.searchParams.get("v");
+              return url.origin === location.origin && url.pathname === "/watch" &&
+                !url.searchParams.has("list") && /^[\w-]{11}$/.test(id || "") ? id : "";
+            } catch { return ""; }
+          };
+          function watched(owner, id) {
+            if (completed.has(id)) return true;
+            for (const link of owner.querySelectorAll('#related a[href*="/watch"]')) {
+              if (watchId(link) !== id) continue;
+              const card = link.closest(WATCHED_VIDEO_SCAN_SELECTOR);
+              if (card && !card.closest("[hidden], [inert]") && meetsWatchedThreshold(card)) return true;
+            }
+            return false;
+          }
+
+          document.addEventListener("ended", event => {
+            const video = event.target;
+            if (!video.matches?.("video.html5-main-video") || location.pathname !== "/watch") return;
+            const current = getVideoMirrorRouteId();
+            const player = video.closest("#movie_player");
+            if (!player || player.closest("ytd-miniplayer") || player.matches(".ad-showing, .ad-interrupting")) return;
+            stop();
+            let attempt = 0;
+            function check() {
+              if (dynamicNavigationPending || videoMirrorPageSuspended || !video.ended ||
+                  location.pathname !== "/watch" || getVideoMirrorRouteId() !== current ||
+                  new URLSearchParams(location.search).has("list") || player.matches(".ad-showing, .ad-interrupting")) return;
+              const target = getVideoMirrorTarget(current);
+              if (target?.video !== video) return;
+              try {
+                if (player.getPlaylist?.()?.length || player.getVideoData?.()?.list ||
+                    target.owner.querySelector("ytd-playlist-panel-renderer:not([hidden]) ytd-playlist-panel-video-renderer")) return;
+              } catch { return; }
+              if (!attempt) {
+                completed.add(current);
+                if (completed.size > 100) completed.delete(completed.values().next().value);
+              }
+              const cancel = player.querySelector(".ytp-autonav-endscreen-upnext-cancel-button, .ytp-upnext-cancel-button");
+              if (cancel && !cancel.disabled && !cancel.closest('[hidden], [aria-hidden="true"]') &&
+                  cancel.getClientRects().length && getComputedStyle(cancel).visibility === "visible") {
+                const links = player.querySelectorAll("a.ytp-next-button[href], a.ytp-autonav-endscreen-upnext-button[href], a.ytp-upnext-autoplay-icon[href]");
+                const ids = new Set(Array.from(links, watchId));
+                if (ids.size === 1) {
+                  const id = [...ids][0];
+                  if (id && watched(target.owner, id)) {
+                    cancel.click();
+                    return;
+                  }
+                }
+              }
+              // YouTube may mount the countdown after ended. No steady playback polling.
+              const delay = [50, 150, 350, 750, 1200][attempt++];
+              if (delay) timer = setTimeout(check, delay);
+            }
+            check();
+          }, true);
+          suite.addWindowListener("yt-navigate-start", stop, true);
+          suite.addWindowListener("pagehide", stop, true);
         }
 
         function hideWatchedVideos(root = document) {
@@ -23517,6 +23598,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         document.addEventListener("fullscreenchange", hideVideoMirrorTooltip, true);
         document.addEventListener("fullscreenchange", scheduleVideoMirrorSync, true);
         if (CONFIG.enableLiveChatButton) document.addEventListener("fullscreenchange", handleLiveChatFullscreenChange, true);
+        if (CONFIG.stopWatchedAutoplay) installWatchedAutoplayGuard();
         document.addEventListener("loadedmetadata", handleVideoMirrorMetadata, true);
         document.addEventListener("keydown", handleVideoMirrorKeyDown);
         document.addEventListener("mousedown", handleMouseDown, true);

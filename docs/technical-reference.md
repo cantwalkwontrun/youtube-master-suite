@@ -411,8 +411,7 @@ CI runs build integrity, safeguard self-tests, behavioural tests, separate
 Firefox regression checks, JavaScript syntax checks and a clean-build check.
 Release-tag pushes do not repeat the already-tested `main` run.
 
-Publishing does not update installed scripts: `@updateURL` and `@downloadURL`
-are `none`. Never put authentication tokens in userscript metadata.
+Both `@updateURL` and `@downloadURL` point to the latest public GitHub release asset. Publish a higher version with `youtube-master-suite.user.js` attached for automatic updates. Each browser profile controls its own update schedule. Never put authentication tokens in userscript metadata.
 
 The Suite code uses the [MIT licence](../LICENSE). Retain the bundled
 [artwork notices](../assets/recommended-extensions.NOTICE.txt) and

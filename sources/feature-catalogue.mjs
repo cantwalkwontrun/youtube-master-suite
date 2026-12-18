@@ -26,6 +26,14 @@ export function createFeatureCatalogue() {
     "default": false
   },
   {
+    "key": "stopWatchedAutoplay",
+    "tab": "player",
+    "section": "Playback",
+    "label": "Stop autoplay for watched videos",
+    "description": "Cancel Up next when the recommended video meets your Feed watched threshold or has already finished in this tab. Queues and playlists are unchanged.",
+    "default": true
+  },
+  {
     "key": "disableAmbientMode",
     "tab": "player",
     "section": "Player appearance",

@@ -469,3 +469,38 @@ test("late and replaced fullscreen quick actions stay hidden with fullscreen com
   await page.evaluate(() => fixture.stampQuickActions());
   await assertQuickActionsScope(page);
 });
+
+for (const scenario of ["threshold", "below", "unrelated", "playlist", "queue", "disabled", "delayed", "completed", "navigation", "ad"]) {
+  test("watched autoplay guard " + scenario, async t => {
+    const page = await openFixture(t, { watchedThreshold: "75", ...(scenario === "disabled" ? {stopWatchedAutoplay:false} : {}) });
+    await page.evaluate(mode => {
+      if (mode !== "playlist") history.replaceState({}, "", "/watch?v=aaaaaaaaaaa");
+      const player = document.querySelector("#movie_player");
+      const video = player.querySelector("video");
+      Object.defineProperty(video, "ended", {get: () => true});
+      player.getPlaylist = () => mode === "queue" ? ["aaaaaaaaaaa","bbbbbbbbbbb"] : null;
+      if (mode === "ad") player.classList.add("ad-showing");
+      window.cancelled = 0;
+      const id = mode === "unrelated" ? "ccccccccccc" : "bbbbbbbbbbb";
+      document.querySelector("#secondary").insertAdjacentHTML("beforeend",
+        '<div id="related"><yt-lockup-view-model><a href="/watch?v='+id+'">Video</a><yt-thumbnail-overlay-progress-bar-view-model><div class="ytThumbnailOverlayProgressBarProgress" style="width:'+(mode === "below" ? 74 : 75)+'%"></div></yt-thumbnail-overlay-progress-bar-view-model></yt-lockup-view-model></div>');
+      player.insertAdjacentHTML("beforeend", '<a class="ytp-next-button" href="/watch?v=bbbbbbbbbbb"></a>');
+      function show() {
+        const button = document.createElement("button");
+        button.className = "ytp-autonav-endscreen-upnext-cancel-button";
+        button.onclick = () => window.cancelled++;
+        player.append(button);
+      }
+      if (mode === "completed") {
+        document.querySelector("#related").remove();
+        player.querySelector(".ytp-next-button").href = "/watch?v=aaaaaaaaaaa";
+      }
+      if (["delayed","navigation"].includes(mode)) setTimeout(show, 75);
+      else show();
+      video.dispatchEvent(new Event("ended"));
+      if (mode === "navigation") window.dispatchEvent(new Event("yt-navigate-start"));
+    }, scenario);
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => window.cancelled), ["threshold","delayed","completed"].includes(scenario) ? 1 : 0);
+  });
+}

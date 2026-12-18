@@ -101,8 +101,8 @@ function runSelfTests() {
 // @description Synthetic installed-source fixture
 // @author cantwalkwontrun
 // @license MIT
-// @updateURL none
-// @downloadURL none
+// @updateURL https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js
+// @downloadURL https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js
 // @match https://www.youtube.com/*
 // @match https://consent.youtube.com/*
 // @run-at document-start
