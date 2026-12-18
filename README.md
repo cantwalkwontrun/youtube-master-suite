@@ -179,7 +179,9 @@ and channel filters. Keep a separate local copy of custom code if you need one.
 
 ## Updates
 
-**Updates are manual.** In **Credits → Script updates**, the latest stable GitHub
+From v1.2.198, Tampermonkey can check the latest stable GitHub release and install newer versions automatically. Enable automatic updates in each browser profile. Checks contact GitHub on Tampermonkey’s schedule. Older copies with updates disabled need a one-time manual upgrade. Reload open YouTube tabs when convenient.
+
+For manual checks, in **Credits → Script updates**, the latest stable GitHub
 release is selected by default. Choose **Check for updates** without entering a
 URL. To use a different public GitHub Releases page or an HTTPS
 `release-manifest.json` URL, edit the field and choose **Save release source**.
@@ -188,12 +190,7 @@ is available, **Install update** opens its userscript
 in Tampermonkey. Complete installation there and reload YouTube when convenient.
 You can also download the script from this repository's **Releases** page.
 
-Checks read release metadata only and run when requested. The chosen release
-source stays in the current browser profile. Publishing a release does not update
-an installed copy automatically.
-
-Use release assets rather than development copies from `main`. Install and
-update the script separately in each browser profile where you use it.
+The Suite’s manual check reads release metadata only when requested. Its chosen source stays in this browser profile and does not change Tampermonkey’s automatic update URL.
 
 ## Companion extensions
 

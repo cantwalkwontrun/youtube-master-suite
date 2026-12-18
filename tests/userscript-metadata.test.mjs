@@ -10,8 +10,8 @@ const source = `// ==UserScript==
 // @description Synthetic metadata fixture
 // @author cantwalkwontrun
 // @license MIT
-// @updateURL none
-// @downloadURL none
+// @updateURL https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js
+// @downloadURL https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js
 // @match https://www.youtube.com/*
 // @match https://consent.youtube.com/*
 // @run-at document-start
@@ -44,8 +44,8 @@ for (const [before, after] of [
   ["@sandbox raw", "@sandbox JavaScript"], ["@sandbox raw", "@sandbox DOM"],
   ["@namespace youtube.master-suite", "@namespace changed.identity"],
   ["@name YouTube Master Suite", "@name Another Script"],
-  ["@downloadURL none", "@downloadURL https://example.invalid/update.user.js"],
-  ["@updateURL none", "@updateURL https://example.invalid/update.meta.js"],
+  ["@downloadURL https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js", "@downloadURL https://example.invalid/update.user.js"],
+  ["@updateURL https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js", "@updateURL https://example.invalid/update.meta.js"],
   ["// @noframes\n", ""], ["@noframes", "@noframes false"],
   ["// @match https://consent.youtube.com/*\n", ""],
 ]) test(`rejects changed permission or identity: ${before.trim()}`, () => {

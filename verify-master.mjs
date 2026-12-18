@@ -359,8 +359,8 @@ const workflowSource = readFileSync(
 // Private GitHub raw URLs are not a reliable unauthenticated update channel.
 // Keep updates manual and validate the published script identity.
 verifyMasterMetadata(userscript);
-assert.equal(metadata(userscript, "updateURL"), "none");
-assert.equal(metadata(userscript, "downloadURL"), "none");
+assert.equal(metadata(userscript, "updateURL"), "https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js");
+assert.equal(metadata(userscript, "downloadURL"), "https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js");
 assert.equal(metadata(userscript, "name"), "YouTube Master Suite");
 assert.equal(metadata(userscript, "namespace"), "youtube.master-suite");
 assert.equal(metadata(userscript, "author"), "cantwalkwontrun");

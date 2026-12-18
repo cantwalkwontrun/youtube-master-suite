@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.161
-// @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
+// @version      1.162
+// @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
 // @updateURL    none
@@ -24,6 +24,7 @@
     hideLiveVideos: false,
     hidePayToWatchCards: true,
     hideWatchedVideos: true,
+    stopWatchedAutoplay: true,
     watchedVideoThresholdPercent: 90,
     hideRelatedVideos: true,
     hideAskButton: true,
@@ -1162,13 +1163,84 @@
   }
 
   function isWatchedVideoCard(card) {
-    if (!card || isExcludedSurface(card, true)) return false;
+    return !!card && !isExcludedSurface(card, true) && meetsWatchedThreshold(card);
+  }
+
+  function meetsWatchedThreshold(card) {
     const threshold = clamp(CONFIG.watchedVideoThresholdPercent, 1, 100);
     return Array.from(card.querySelectorAll(WATCHED_PROGRESS_SELECTOR)).some(progressEl => {
       if (progressEl.parentElement?.closest(WATCHED_PROGRESS_SELECTOR)) return false;
       const progress = getWatchedProgressPercent(progressEl, card);
       return progress !== null && progress >= threshold;
     });
+  }
+
+  function installWatchedAutoplayGuard() {
+    // Only remember completions in this document. Never fetch or persist history.
+    const completed = new Set();
+    let timer;
+    const stop = () => clearTimeout(timer);
+    const watchId = link => {
+      try {
+        const url = new URL(link.href, location.href);
+        const id = url.searchParams.get("v");
+        return url.origin === location.origin && url.pathname === "/watch" &&
+          !url.searchParams.has("list") && /^[\w-]{11}$/.test(id || "") ? id : "";
+      } catch { return ""; }
+    };
+    function watched(owner, id) {
+      if (completed.has(id)) return true;
+      for (const link of owner.querySelectorAll('#related a[href*="/watch"]')) {
+        if (watchId(link) !== id) continue;
+        const card = link.closest(WATCHED_VIDEO_SCAN_SELECTOR);
+        if (card && !card.closest("[hidden], [inert]") && meetsWatchedThreshold(card)) return true;
+      }
+      return false;
+    }
+
+    document.addEventListener("ended", event => {
+      const video = event.target;
+      if (!video.matches?.("video.html5-main-video") || location.pathname !== "/watch") return;
+      const current = getVideoMirrorRouteId();
+      const player = video.closest("#movie_player");
+      if (!player || player.closest("ytd-miniplayer") || player.matches(".ad-showing, .ad-interrupting")) return;
+      stop();
+      let attempt = 0;
+      function check() {
+        if (dynamicNavigationPending || videoMirrorPageSuspended || !video.ended ||
+            location.pathname !== "/watch" || getVideoMirrorRouteId() !== current ||
+            new URLSearchParams(location.search).has("list") || player.matches(".ad-showing, .ad-interrupting")) return;
+        const target = getVideoMirrorTarget(current);
+        if (target?.video !== video) return;
+        try {
+          if (player.getPlaylist?.()?.length || player.getVideoData?.()?.list ||
+              target.owner.querySelector("ytd-playlist-panel-renderer:not([hidden]) ytd-playlist-panel-video-renderer")) return;
+        } catch { return; }
+        if (!attempt) {
+          completed.add(current);
+          if (completed.size > 100) completed.delete(completed.values().next().value);
+        }
+        const cancel = player.querySelector(".ytp-autonav-endscreen-upnext-cancel-button, .ytp-upnext-cancel-button");
+        if (cancel && !cancel.disabled && !cancel.closest('[hidden], [aria-hidden="true"]') &&
+            cancel.getClientRects().length && getComputedStyle(cancel).visibility === "visible") {
+          const links = player.querySelectorAll("a.ytp-next-button[href], a.ytp-autonav-endscreen-upnext-button[href], a.ytp-upnext-autoplay-icon[href]");
+          const ids = new Set(Array.from(links, watchId));
+          if (ids.size === 1) {
+            const id = [...ids][0];
+            if (id && watched(target.owner, id)) {
+              cancel.click();
+              return;
+            }
+          }
+        }
+        // YouTube may mount the countdown after ended. No steady playback polling.
+        const delay = [50, 150, 350, 750, 1200][attempt++];
+        if (delay) timer = setTimeout(check, delay);
+      }
+      check();
+    }, true);
+    window.addEventListener("yt-navigate-start", stop, true);
+    window.addEventListener("pagehide", stop, true);
   }
 
   function hideWatchedVideos(root = document) {
@@ -5929,6 +6001,7 @@
   document.addEventListener("fullscreenchange", hideVideoMirrorTooltip, true);
   document.addEventListener("fullscreenchange", scheduleVideoMirrorSync, true);
   if (CONFIG.enableLiveChatButton) document.addEventListener("fullscreenchange", handleLiveChatFullscreenChange, true);
+  if (CONFIG.stopWatchedAutoplay) installWatchedAutoplayGuard();
   document.addEventListener("loadedmetadata", handleVideoMirrorMetadata, true);
   document.addEventListener("keydown", handleVideoMirrorKeyDown);
   document.addEventListener("mousedown", handleMouseDown, true);
