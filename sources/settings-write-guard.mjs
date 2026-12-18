@@ -221,7 +221,8 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
               next = commitId;
             }
             const receipt = JSON.stringify({ revision: next, value: after });
-            pendingReceipt = { revision: next, value: after, previous: rawReceipt, receipt };
+            // Keep the exact staged proof, including the original value for first-save retries.
+            pendingReceipt = staged ? JSON.parse(staged) : { revision: next, value: after, previous: rawReceipt, receipt };
             if (!confirmReceipt(after, receipt)) return rememberFailure();
             pendingReceipt = null;
           }
