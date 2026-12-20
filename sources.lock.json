@@ -33,8 +33,8 @@
     },
     "suiteSettings": {
       "path": "sources/modules/youtube-suite-settings.user.js",
-      "version": "1.97",
-      "sha256": "7dc74917d2ca2f819a9f3b0e64e8015916ae7f35465d8595f01098cca60dbf0c"
+      "version": "1.98",
+      "sha256": "54723b5f03edc64a4f1eeaae64b2df88d14f1cf5b49ef32d57184b2ded608b60"
     },
     "watchLayoutCleaner": {
       "path": "sources/modules/youtube-watch-layout-cleaner.user.js",

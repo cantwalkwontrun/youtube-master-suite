@@ -111,7 +111,9 @@ The **Channels** tab lists saved rules with **Edit** and **Remove** buttons in a
 Actions column. Search by name or channel ID, or sort the view without changing
 the saved order. Each rule can also be disabled without deleting it.
 
-Use **Import or export channels** to save just the channel list and its limits.
+Under **Import or export channels**, choose **Save as JSON** to download a file or
+use the copy icon to put the same JSON on your clipboard. Both include all saved
+filters, even disabled ones, and exclude unsaved edits and other settings.
 Import previews changes first: **Merge** keeps unlisted channels; **Replace**
 replaces the list after confirmation. Other settings are left unchanged.
 

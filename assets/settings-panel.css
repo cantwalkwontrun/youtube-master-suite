@@ -342,6 +342,15 @@
 #ytms-age-dialog .ytms-channel-transfer { margin: 10px 0 14px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; }
 #ytms-age-dialog .ytms-channel-transfer > summary { padding: 10px 0; cursor: pointer; font-size: 13px; font-weight: 600; }
 #ytms-age-dialog .ytms-channel-transfer .ytms-age-toolbar-field { margin: 12px 0; }
+#ytms-age-dialog .ytms-channel-export-actions { display: grid; grid-template-columns: max-content 38px; gap: 6px; max-width: 100%; }
+#ytms-age-dialog #ytms-export-channels { flex: 0 1 auto; min-width: 0; white-space: nowrap; }
+#ytms-age-dialog #ytms-channel-transfer-status:empty { display: none; }
+#ytms-age-dialog #ytms-copy-channels { display: grid; place-items: center; position: relative; flex: 0 0 38px; min-height: 38px; padding: 0; }
+#ytms-age-dialog #ytms-copy-channels::before, #ytms-age-dialog #ytms-copy-channels::after {
+  content: ""; grid-area: 1 / 1; width: 11px; height: 14px; border: 1.6px solid currentColor; border-radius: 2px;
+}
+#ytms-age-dialog #ytms-copy-channels::before { transform: translate(-2px, 2px); clip-path: polygon(0 0, 3px 0, 3px calc(100% - 3px), 100% calc(100% - 3px), 100% 100%, 0 100%); }
+#ytms-age-dialog #ytms-copy-channels::after { transform: translate(2px, -2px); }
 #ytms-age-dialog .ytms-channel-transfer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 #ytms-age-dialog .ytms-channel-transfer-actions .ytms-age-button { white-space: normal; overflow-wrap: anywhere; }
 #ytms-age-dialog .ytms-channel-import-preview { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }
