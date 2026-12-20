@@ -378,7 +378,7 @@ for (const sheet of [false, true]) {
     await page.locator('[data-ytms-video-menu="1"]').waitFor();
     assert.equal(lookupRequests,0,'Opening a handle-only menu must not fetch a channel page');
     await page.getByRole('menuitem',{name:'Channel tools',exact:true}).click();
-    await page.getByRole('menuitem',{name:/^Look up channel ID/}).click();
+    await page.getByRole('menuitem',{name:/^Filter channel uploads\s*Looks up the channel ID on YouTube\.$/}).click();
     await page.locator('#ytms-age-dialog').waitFor();
     assert.equal(lookupRequests,1);
     assert.equal(await page.evaluate(()=>window.lookupScriptExecuted),undefined,'Fetched channel HTML must remain inert');

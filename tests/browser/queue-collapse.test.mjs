@@ -383,3 +383,49 @@ for(const options of [{list:'PLordinary'},{mini:true}]) test('preserve bottom sp
   await page.addStyleTag({content:'.panel .playlist-items { padding-bottom:4px }'});
   assert.equal(await page.locator('.panel .playlist-items').evaluate(list=>getComputedStyle(list).paddingBottom),'4px');
 });
+
+test('nested list replacement preserves collapse until the native button takes over', async t => {
+  const page = await open(t, { compiled: false });
+  const control = page.locator('[data-ytms-queue-collapse-button]');
+  await page.evaluate(() => {
+    const list = document.querySelector('.playlist-items'), wrapper = document.createElement('div');
+    list.before(wrapper); wrapper.append(list);
+  });
+  await control.click();
+  await page.evaluate(() => {
+    const list = document.querySelector('.playlist-items'), replacement = list.cloneNode(true);
+    replacement.removeAttribute('data-ytms-queue-collapse-list');
+    list.replaceWith(replacement);
+  });
+  await page.locator('.playlist-items').waitFor({ state: 'hidden' });
+  assert.equal(await control.getAttribute('aria-expanded'), 'false');
+  await control.click();
+  await page.locator('.playlist-items').waitFor({ state: 'visible' });
+  await control.click();
+  await page.evaluate(() => {
+    const button = document.querySelector('#close-button button');
+    button.setAttribute('aria-label', 'Expand');
+    document.querySelector('.playlist-items').hidden = true;
+    button.addEventListener('click', () => {
+      document.querySelector('.playlist-items').hidden = false;
+      button.setAttribute('aria-label','Collapse');
+    });
+  });
+  await page.locator('#close-button button').click();
+  await page.locator('.playlist-items').waitFor({ state: 'visible' });
+  assert.equal(await control.count(), 0);
+});
+
+test('ambiguous collapse labels never expose two queue controls', async t => {
+  const page = await open(t, { compiled:false });
+  const native = page.locator('#close-button button');
+  const custom = page.locator('[data-ytms-queue-collapse-button]');
+  await custom.waitFor();
+  await native.evaluate(node => node.setAttribute('aria-label', 'Collapse playlist panel'));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await native.isVisible(), false);
+  assert.equal(await custom.isVisible(), true);
+  await native.evaluate(node => node.setAttribute('aria-label', 'Collapse playlist'));
+  await native.waitFor();
+  assert.equal(await custom.count(), 0);
+});

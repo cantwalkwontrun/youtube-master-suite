@@ -3,7 +3,7 @@
 import { classifyCatalogueFilm } from './catalogue-film.mjs';
 export function installDiscoveryControls({ document, window, preferences = {}, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
   const p = preferences, root = document.documentElement;
-  const keys = ['homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
+  const keys = ['homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
   if (!root || (!['free','paid','none'].includes(p.filmVisibility) && !keys.some(key => p[key] === true) && !['dark','light'].includes(p.interfaceTheme) && !/^[2-6]$/.test(p.feedColumns || '') && !/^[3-6]$/.test(p.shortsColumns || '') && !['small','medium','large'].includes(p.searchThumbnailSize))) return () => {};
   const attr = 'data-ytms-discovery-hidden', uiAttr = 'data-ytms-discovery-ui-hidden', reasonAttr = 'data-ytms-discovery-reason';
   const owned = new Set(), filteredCards = new Set(), pendingCards = new Set(), badgeNodes = new Set(), viewNodes = new Set(), headings = new Set(), restoredNavigation = new Set(), cardHeadings = new WeakMap(), cardDecorations = new WeakMap(), decorationOwners = new WeakMap(), rootOwned = new Map(), logoRecords = new Map(), attemptedRoutes = new Set();
@@ -15,7 +15,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   // Modern rich items contain a lockup renderer for the same video. Treat the
   // native outer card as its one owner, including metadata-only recycling.
   const canonicalCard = element => element?.closest?.(outerCardSelector) || element?.closest?.('yt-lockup-view-model') || null;
-  const excluded = 'ytd-miniplayer,ytd-playlist-panel-renderer,yt-playlist-panel-renderer,ytd-playlist-video-list-renderer,ytd-popup-container,ytd-engagement-panel-section-list-renderer';
+  const excluded = 'ytd-miniplayer,ytd-miniplayer-ui,ytd-miniplayer-bar-renderer,.html5-video-player,ytd-playlist-panel-video-renderer,yt-playlist-panel-video-renderer,tp-yt-iron-dropdown,ytd-menu-popup-renderer,ytd-playlist-panel-renderer,yt-playlist-panel-renderer,ytd-playlist-video-list-renderer,ytd-popup-container,ytd-engagement-panel-section-list-renderer';
   const feedSurface = 'ytd-browse ytd-rich-grid-renderer,ytd-search ytd-section-list-renderer,ytd-two-column-search-results-renderer';
   let frame = 0, disposed = false, suspended = false, pageSuspended = false, observerActive = false, scanAllCards = true, observedRoute = null;
   const listeners = [];
@@ -44,7 +44,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   const style = document.createElement('style'); style.id = 'ytms-discovery-controls-style';
   const rules = [];
   const add = (enabled, selector, css = 'display:none!important') => { if (enabled) rules.push(`${selector}{${css}}`); };
-  add(true, `:root:not([data-ytms-discovery-route="channel"]):not([data-yt-master-show-filtered="1"]) [${attr}="1"]`);
+  add(true, `:root[data-ytms-discovery-route="home"]:not([data-yt-master-show-filtered="1"]) :where(${feedSurface}) [${attr}="1"]:not(:where(${excluded}) *)`);
   // Temporary card reveal must not override independent sidebar/AI settings.
   add(true, `[${uiAttr}="1"]`);
   add(p.hideAllComments, ':is(ytd-watch-flexy,ytd-watch-grid) :is(ytd-comments,[data-iow-stale-notice="1"])');
@@ -74,7 +74,10 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   add(p.disableVideoPreviews, 'ytd-browse ytd-video-preview,ytd-search ytd-video-preview');
   add(p.hideSearchPrompts, 'ytd-search ytd-search-refinement-card-renderer,ytd-search ytd-search-refinement-card-list-renderer,ytd-search ytd-inline-survey-renderer,ytd-search yt-search-refinement-card-view-model');
   add(true, '[data-ytms-discovery-badge-hidden="1"]');
-  add(true, '[data-ytms-discovery-view-line="1"]', 'display:block!important;flex-basis:100%!important;width:100%!important');
+  // Wrap native flex rows or break inline text without overriding display:none.
+  add(p.viewsSeparateLine, ':has(> [data-ytms-discovery-view-line="1"])', 'flex-wrap:wrap!important');
+  add(p.viewsSeparateLine, '[data-ytms-discovery-view-line="1"]', 'flex-basis:100%!important;width:100%!important');
+  add(p.viewsSeparateLine, '[data-ytms-discovery-view-line="1"]::after', 'content:"\\A";white-space:pre');
   add(p.hidePremiumUpsells, 'ytd-mealbar-promo-renderer,yt-premium-spotlight-banner-renderer,ytd-statement-banner-renderer:has(a[href^="/premium"]),ytd-guide-entry-renderer:has(a[href^="/premium"])');
   add(p.hideOpenApp, 'ytm-bottom-sheet-renderer:has(a[href^="vnd.youtube:"]),ytm-open-app-button-renderer,ytd-app-install-promo-renderer');
   add(p.hideSubscriptionsChannels, '[data-ytms-discovery-route="subscriptions"] ytd-channel-list-sub-menu-renderer');
@@ -154,21 +157,32 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
     return value.replace(/\s+/g, ' ').trim();
   }
   const metadataSelector = '#metadata-line span,.yt-content-metadata-view-model__metadata-text,.ytContentMetadataViewModelMetadataText';
+  const badgeSelector = 'ytd-badge-supported-renderer,yt-badge-view-model,.ytBadgeShapeText,.ytBadgeShapeBadgeText,.yt-badge-shape__text';
+  function nativeField(node, card) {
+    return canonicalCard(node) === card && !node.closest('a[href],#channel-name,ytd-channel-name,.yt-lockup-metadata-view-model__title,.ytms-discovery-channel-heading') &&
+      !node.querySelector('a[href],#channel-name,ytd-channel-name');
+  }
   function filterReason(card) {
-    if (!eligibleFeed() || card.closest(excluded) || !card.closest(feedSurface)) return '';
+    if (card.closest(excluded) || !card.closest(feedSurface)) return '';
     const reasons = [];
-    if (p.hideFeedAiContent) {
-      const badges = card.querySelectorAll('ytd-badge-supported-renderer,yt-badge-view-model,.ytBadgeShapeBadgeText,.yt-badge-shape__text');
+    if (p.hideFeedAiContent || p.hideFeedFeatured) {
+      let ai = false, featured = false;
+      const badges = card.querySelectorAll(badgeSelector);
       for (const badge of badges) {
-        if (canonicalCard(badge) !== card || badge.closest('[hidden],a#video-title,.yt-lockup-metadata-view-model__title,.ytms-discovery-channel-heading')) continue;
-        if (/^(?:AI|Made with AI|AI-generated|Altered or synthetic content)$/i.test(badgeText(badge))) { reasons.push('AI-labelled video'); break; }
+        if (!nativeField(badge, card)) continue;
+        const label = badgeText(badge);
+        if (p.hideFeedFeatured && /^YouTube featured$/i.test(label)) featured = true;
+        if (p.hideFeedAiContent && /^(?:AI|Made with AI|AI-generated|Altered or synthetic content)$/i.test(label)) ai = true;
+        if ((!p.hideFeedFeatured || featured) && (!p.hideFeedAiContent || ai)) break;
       }
+      if (ai) reasons.push('AI-labelled video');
+      if (featured) reasons.push('YouTube featured');
     }
-    const badges = p.hideFeedDubbed ? [...card.querySelectorAll('ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost')].filter(node => !node.closest('[hidden]')).map(badgeText) : [];
+    const badges = p.hideFeedDubbed ? [...card.querySelectorAll(badgeSelector + ',ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytThumbnailOverlayBadgeViewModelHost')].filter(node => nativeField(node, card)).map(badgeText) : [];
     // One value per native field. A nested span can repeat the outer text,
     // or carry a stale hidden label while the renderer is being reused.
     const metadata = p.hideFeedVods || p.hideFeedLowViews ? [...card.querySelectorAll(metadataSelector)]
-      .filter(node => canonicalCard(node) === card && !node.parentElement.closest(metadataSelector)).map(badgeText) : [];
+      .filter(node => nativeField(node, card) && !node.parentElement.closest(metadataSelector)).map(badgeText) : [];
     const nativeLinks = p.hideFeedPlaylists ? [...card.querySelectorAll('a#thumbnail,a#video-title,a.yt-lockup-view-model__content-image,a.yt-lockup-metadata-view-model__title')] : [];
     if (p.hideFeedPlaylists && (card.matches('ytd-playlist-renderer') || nativeLinks.some(a => { try { const u = new window.URL(a.href); return u.origin === window.location.origin && u.pathname === '/playlist' && u.searchParams.has('list'); } catch { return false; } }))) reasons.push('Playlist');
     if (p.hideFeedVods && metadata.some(x => /^Streamed\s.+\sago$/i.test(x))) reasons.push('Stream archive');
@@ -248,7 +262,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
       if (/^(?:New|4K|8K|HD|HDR|CC|360°|VR180)$/i.test(text(badge))) { want(badge, badgeAttribute); }
     }
     if (p.hideViewsIcon || p.viewsSeparateLine) for (const meta of card.querySelectorAll('#metadata-line > span,.yt-content-metadata-view-model__metadata-text,.ytContentMetadataViewModelMetadataText')) {
-      if (parseViews(text(meta)) === null) continue;
+      if (!nativeField(meta, card) || parseViews(text(meta)) === null) continue;
       if (p.viewsSeparateLine) { want(meta, viewAttribute); }
       if (p.hideViewsIcon) for (const icon of meta.querySelectorAll('svg,yt-icon,.ytIconHost')) { want(icon, badgeAttribute); }
     }
@@ -283,7 +297,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   function navigationAnchor(kind) {
     let anchor;
     if (kind === 'subscriptions') anchor = [...document.querySelectorAll('ytd-guide-renderer a[href],ytd-mini-guide-renderer a[href]')].find(a => !a.closest('[inert]') && a.getAttribute('href') === '/feed/subscriptions');
-    else anchor = [...document.querySelectorAll('ytd-browse yt-tab-shape a[href],ytd-browse tp-yt-paper-tab a[href]')].find(a => { try { const u = new window.URL(a.href); return u.origin === window.location.origin && u.pathname.replace(/\/$/,'') === route().replace(/\/$/,'')+'/videos'; } catch { return false; } });
+    else anchor = [...document.querySelectorAll('ytd-browse yt-tab-shape a[href],ytd-browse tp-yt-paper-tab a[href]')].find(a => { if (a.closest('[inert],[hidden],[aria-disabled="true"]')) return false; try { const u = new window.URL(a.href); return u.origin === window.location.origin && u.pathname.replace(/\/$/,'') === route().replace(/\/$/,'')+'/videos'; } catch { return false; } });
     return anchor && !anchor.closest('[inert]') ? anchor : null;
   }
   function nativeNavigate(kind) {
@@ -342,13 +356,13 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
           }
         }
         decorateCard(card);
-        const reason = kind === 'channel' ? '' : filterReason(card);
+        const reason = kind === 'home' ? filterReason(card) : '';
         if (reason) { filteredCards.add(card); if (card.getAttribute(attr) !== '1') card.setAttribute(attr,'1'); if (card.getAttribute(reasonAttr) !== reason) card.setAttribute(reasonAttr,reason); }
         else { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
       }
       if (scanAllCards || removalsPending) {
         removalsPending = false;
-        for (const card of filteredCards) if (!card.isConnected) { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
+        for (const card of filteredCards) if (!card.isConnected || card.closest(excluded) || !card.closest(feedSurface)) { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
         for (const node of badgeNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-badge-hidden'); badgeNodes.delete(node); }
         for (const node of viewNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-view-line'); viewNodes.delete(node); }
         for (const node of headings) if (!node.isConnected) { node.remove(); headings.delete(node); }
@@ -386,10 +400,10 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   }
   function schedule(full = true) { if (full !== false) { scanAllCards = true; filmResults = new WeakMap(); } if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile); }
   const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
-  const otherFilters = ['hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','listChannelHeaders'].some(key=>p[key]) || decorateChannel;
+  const otherFilters = ['hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','listChannelHeaders'].some(key=>p[key]) || decorateChannel;
   const filters = watchFilm || otherFilters;
   const filmOnly = watchFilm && !otherFilters;
-  const filmBadges = 'ytd-badge-supported-renderer,.badge-style-type-ypc,.badge-style-type-ypc-green,.badge-style-type-ypc-transparent,.badge,.badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
+  const filmBadges = badgeSelector + ',.badge-style-type-ypc,.badge-style-type-ypc-green,.badge-style-type-ypc-transparent,.badge,.badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
   const filmStructure = cardSelector + ',ytd-rich-grid-media,' + filmBadges;
   const searchAiSurfaces = ['yt-ai-search-input-view-model','yt-ai-search-result-section-renderer','yt-ai-search-ghost-card-view-model','ytd-shelf-renderer'].map(selector => 'ytd-search '+selector).join(',');
   function affectsFilm(record, element, inBadge) {
@@ -398,7 +412,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
     if (record.type === 'attributes') {
       // Class changes can turn a former native badge into a plain span.
       if (record.attributeName === 'class') return Boolean(element.firstElementChild && element.querySelector(filmBadges)) ||
-        /(?:^|\s)(?:badge(?:-label|-style-type-ypc(?:-green|-transparent)?)?|ytBadgeShapeBadgeText|yt-badge-shape__text|ytThumbnailOverlayBadgeViewModelHost)(?:\s|$)/.test(record.oldValue || '');
+        /(?:^|\s)(?:badge(?:-label|-style-type-ypc(?:-green|-transparent)?)?|ytBadgeShapeText|ytBadgeShapeBadgeText|yt-badge-shape__text|ytThumbnailOverlayBadgeViewModelHost)(?:\s|$)/.test(record.oldValue || '');
       return record.attributeName === 'href' && element.matches('a#thumbnail,a#video-title,a.yt-lockup-view-model__content-image,a.yt-lockup-metadata-view-model__title');
     }
     if (element.matches(cardSelector + ',ytd-rich-grid-media')) return true;
@@ -415,6 +429,13 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
       if (isUnrelatedFeedDecorationMutation(m)) continue;
       const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
       if (!el) continue;
+      if (m.attributeName === 'class' && el.matches('img.cbCustomThumbnail') &&
+          !el.closest(filmBadges + ',' + metadataSelector) && !/badge/i.test(m.oldValue || '')) continue;
+      if (m.attributeName === 'style' && el.matches('ytd-rich-grid-renderer')) {
+        const withoutColumns = css => (css || '').split(';').map(rule => rule.trim())
+          .filter(rule => rule && !/^--ytd-rich-grid-(?:items|posts)-per-row\s*:/.test(rule)).join(';');
+        if (withoutColumns(m.oldValue) === withoutColumns(el.getAttribute('style'))) continue;
+      }
       let surfaceStyle = false;
       if (feedIsEligible && (m.attributeName === 'class' || m.attributeName === 'style') && !checkedSurfaces.has(el)) {
         checkedSurfaces.add(el);
@@ -484,7 +505,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   });
   function syncObservation() {
     const needed = !disposed && !suspended && (filters && eligibleFeed() || p.logoToSubscriptions || p.restoreSubscriptionsLink || p.homeRedirect && routeKind() === 'home' || p.channelDefaultVideos && channelBase() || p.hideSearchAI && routeKind() === 'search' || p.hideAIChapters || p.hideSidebarSubscriptions || ['dark','light'].includes(p.interfaceTheme));
-    if (needed && !observerActive) { observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:['free','paid','none'].includes(p.filmVisibility),attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
+    if (needed && !observerActive) { observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
     else if (!needed && observerActive) { observer.disconnect(); observerActive = false; }
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };

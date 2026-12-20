@@ -15,7 +15,7 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
   const closeButton = button('ytms-age-close', '×', 'ytms-age-close');
   closeButton.setAttribute('aria-label', 'Close channel upload filters');
   const intro = element('p', { id: 'ytms-age-intro', class: 'ytms-age-note', hidden: embedded },
-    'Hide older uploads or block all uploads from selected channels in feeds and search. Watched-video filtering remains separate. Queues, saved playlists, Watch History and directly opened videos are left unchanged.');
+    'Hide older uploads or block all uploads from selected channels on Home only. Watched-video filtering remains separate. Queues, saved playlists, Watch History and directly opened videos are left unchanged.');
   const instructions = element('p', { class: 'ytms-age-note', hidden: embedded },
     'Use a UC channel ID or a youtube.com/channel/ URL, not a handle. Each age limit moves forwards automatically; uncertain dates stay visible unless the whole channel is blocked. These Suite filters are separate from YouTube’s Don’t recommend channel choices.');
   const listId = embedded ? 'ytms-channel-filter-list' : 'ytms-age-list';
@@ -35,9 +35,10 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
   const count = element('p', { id: 'ytms-channel-count', class: 'ytms-age-note', role: 'status' });
   const transferAvailable = ['exportChannels', 'previewChannels', 'restoreChannels']
     .every(name => typeof options.channelBackup?.[name] === 'function');
-  const exportChannels = button('ytms-export-channels', 'Export channels', 'ytms-age-button ytms-age-outlined');
-  const fullBackup = button('ytms-open-full-backup', 'Full settings backup', 'ytms-age-button ytms-age-outlined');
-  fullBackup.hidden = typeof options.openFullBackup !== 'function';
+  const exportChannels = button('ytms-export-channels', 'Save as JSON', 'ytms-age-button ytms-age-outlined');
+  const copyChannels = button('ytms-copy-channels', '', 'ytms-age-button ytms-age-outlined');
+  copyChannels.setAttribute('aria-label', 'Copy channel filters to clipboard');
+  copyChannels.setAttribute('title', 'Copy channel filters to clipboard');
   const importFile = element('input', { id: 'ytms-import-channels', type: 'file', accept: '.json,application/json' });
   const importMode = element('select', { id: 'ytms-channel-import-mode' },
     element('option', { value: 'merge' }, 'Merge with saved channels'),
@@ -46,11 +47,12 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
   const transferStatus = element('p', { id: 'ytms-channel-transfer-status', class: 'ytms-age-note', role: 'status' });
   const transfer = element('details', { id: 'ytms-channel-transfer', class: 'ytms-channel-transfer', hidden: !transferAvailable },
     element('summary', {}, 'Import or export channels'),
-    element('p', { class: 'ytms-age-note' }, 'Export all saved channel filters, including disabled rules, names, IDs, upload-age limits and whole-channel blocks. Search results do not limit the export. Other settings and unsaved edits are not included. Keep the file private.'),
-    element('div', { class: 'ytms-channel-transfer-actions' }, exportChannels, fullBackup),
+    element('p', { class: 'ytms-age-note' }, 'Save or copy all saved channel filters as JSON, including disabled rules and channels outside the search results. Unsaved edits and other settings are excluded. Keep this data private.'),
+    element('div', { class: 'ytms-channel-transfer-actions' },
+      element('div', { class: 'ytms-channel-export-actions', role: 'group', 'aria-label': 'Export saved channel filters' }, exportChannels, copyChannels)), transferStatus,
     element('label', { class: 'ytms-age-toolbar-field', for: importFile.id }, element('span', {}, 'Choose a channel export to preview'), importFile),
     element('label', { class: 'ytms-age-toolbar-field', for: importMode.id }, element('span', {}, 'Import mode'), importMode),
-    importPreview, transferStatus);
+    importPreview);
   const columns = element('div', { id: 'ytms-channel-filter-columns', class: 'channel-filter-columns', 'aria-hidden': 'true' },
     ...['Channel', 'Allowed upload age', 'Status', 'Actions'].map(text => element('span', {}, text)));
   const list = element('div', { id: listId, role: 'list', 'aria-label': embedded ? 'Saved channel upload filters' : 'Channel upload filters' });
@@ -101,7 +103,9 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
   function showStatus(message, error = false) {
     status.textContent = message; status.classList.toggle('ytms-age-error', error); status.hidden = false;
   }
+  let transferRevision = 0;
   function setTransferStatus(message, error = false) {
+    transferRevision++;
     transferStatus.textContent = message; transferStatus.classList.toggle('ytms-transfer-error', error);
   }
   function clearDownload() {
@@ -231,22 +235,38 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
     }
   });
   importMode.addEventListener('change', prepareImportPreview);
-  fullBackup.addEventListener('click', event => { if (event.isTrusted && isActive()) options.openFullBackup?.(); });
-  exportChannels.addEventListener('click', event => {
+  function channelExport(event) {
     if (!event.isTrusted || !isActive() || !loaded) return;
     let result;
     try { result = options.channelBackup.exportChannels(); }
     catch { result = { ok: false, error: 'The channel export could not be created.' }; }
     if (!result?.ok) { setTransferStatus(result?.error || 'The channel export could not be created.', true); return; }
+    return result.text;
+  }
+  copyChannels.addEventListener('click', async event => {
+    const text = channelExport(event);
+    if (!text) return;
+    setTransferStatus('Copying saved channel filters…');
+    const revision = transferRevision;
+    try {
+      await document.defaultView.navigator.clipboard.writeText(text);
+      if (revision === transferRevision && isActive()) setTransferStatus('Saved channel filters copied to clipboard.');
+    } catch {
+      if (revision === transferRevision && isActive()) setTransferStatus('Could not copy to the clipboard. Use Save as JSON instead.', true);
+    }
+  });
+  exportChannels.addEventListener('click', event => {
+    const text = channelExport(event);
+    if (!text) return;
     try {
       clearDownload();
       const view = document.defaultView;
-      downloadUrl = view.URL.createObjectURL(new view.Blob([result.text], { type: 'application/json;charset=utf-8' }));
+      downloadUrl = view.URL.createObjectURL(new view.Blob([text], { type: 'application/json;charset=utf-8' }));
       const link = element('a', { href: downloadUrl, download: 'youtube-master-suite-channels.json', hidden: true });
       dialog.append(link);
       try { link.click(); } finally { link.remove(); }
       downloadTimer = view.setTimeout(clearDownload, 30000);
-      setTransferStatus('Channel export download requested. It contains saved channels only; unsaved edits and other settings are not included.');
+      setTransferStatus('Download requested for saved filters. Check your browser downloads for youtube-master-suite-channels.json.');
     } catch { clearDownload(); setTransferStatus('The channel export could not be downloaded. Browser file access may be restricted.', true); }
   });
   function rowsForView() {

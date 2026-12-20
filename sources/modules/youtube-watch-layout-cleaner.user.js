@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Watch Layout Cleaner
 // @namespace    cantwalkwontrun.youtube.watch-layout-cleaner
-// @version      1.130
+// @version      1.132
 // @description  Expands YouTube watch pages, keeps the right rail fixed at SponsorBlock-friendly width, preserves its visible popup, and widens metadata/comments.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -91,6 +91,9 @@
     "selected",
     "style",
     "visibility",
+    "is-two-columns",
+    "is-two-columns_",
+    "data-ytms-discovery-ui-hidden",
     "data-ytppl-live-chat-panel",
   ];
   const DISCOVERY_MUTATION_ATTRIBUTES = [
@@ -284,7 +287,7 @@ ${buildQueueCompatibilityCss()}
   }
 
   function isWatchPath() {
-    return location.pathname === "/watch" || location.pathname.startsWith("/live/");
+    return /^\/(?:watch(?:\/[^/]+)?|live\/[^/]+)\/?$/.test(location.pathname);
   }
 
   function ensureStyle() {
@@ -546,8 +549,8 @@ ${buildQueueCompatibilityCss()}
       return false;
     }
 
-    const bounds = surface.getBoundingClientRect();
-    return bounds.width > 0 && bounds.height > 0;
+    // The collapsed parent forces even a visible percentage-width child to zero width.
+    return surface.getBoundingClientRect().height > 0;
   }
 
   function reconcileSecondaryRailState() {
@@ -630,6 +633,7 @@ ${buildQueueCompatibilityCss()}
       watchFlexy
         .querySelectorAll(RAIL_MUTATION_TARGET_SELECTOR)
         .forEach((target) => targets.add(target));
+      targets.add(watchFlexy);
       const secondary = watchFlexy.querySelector("#secondary");
       targets.add(secondary || watchFlexy);
       if (secondary?.parentElement) {
@@ -689,6 +693,7 @@ ${buildQueueCompatibilityCss()}
       return (
         SURFACE_STATE_MUTATION_ATTRIBUTES.includes(mutation.attributeName) &&
         (element.matches(RAIL_MUTATION_TARGET_SELECTOR) ||
+          element.querySelector(RAIL_MUTATION_TARGET_SELECTOR) ||
           isDiscoveryMutationTarget(element))
       );
     }
@@ -733,9 +738,10 @@ ${buildQueueCompatibilityCss()}
         target,
         isSecondaryRailAnchor
           ? {
+              attributes: true, attributeFilter: SURFACE_STATE_MUTATION_ATTRIBUTES,
               childList: true,
             }
-          : isDiscoveryTarget
+          : isDiscoveryTarget && (!target.matches("ytd-watch-flexy") || !target.querySelector("#secondary"))
           ? {
               attributeFilter: DISCOVERY_MUTATION_ATTRIBUTES,
               attributes: true,
@@ -1106,7 +1112,10 @@ ${buildQueueCompatibilityCss()}
       const mini = player?.closest("ytd-miniplayer");
       if (!mini) return null;
       const ids = player.getPlaylist?.();
-      if (Array.isArray(ids) && !ids.length) return null; // A standalone video has no existing queue.
+      if (Array.isArray(ids) && !ids.length) {
+        const recent = confirmedMiniOrders.get(player);
+        return recent?.mini === mini && confirmedAnchor(recent, anchor) ? { unavailable: true } : null;
+      }
       // Some miniplayers report null for a standalone video after leaving a
       // playlist. Only accept that state when all other queue indicators agree.
       const listId = player.getPlaylistId?.();
@@ -1508,6 +1517,15 @@ ${buildQueueCompatibilityCss()}
       operation.removal = { ...captureOrderProof(queue, player, expectedEntries, player.getPlaylist?.()), beforeEntries: entries,
         removedEntryId: duplicate.playlistSetVideoId };
       const dispatch = queueDispatcher(queue.panel);
+      const observed = {};
+      const fresh = queueState(operation.anchor, null, observed, true);
+      if (!fresh?.videos || observed.player !== player || !matchesQueueBinding(queue, fresh) ||
+          fresh.playerListId !== queue.playerListId || fresh.currentIndex !== queue.currentIndex ||
+          !sameEntries(entries, queueEntries(fresh.videos)) || !reorderRows(fresh) ||
+          pending !== operation || operation.generation !== operationGeneration) {
+        if (pending === operation) finish('The queue changed. No duplicate was removed.');
+        return false;
+      }
       if (!dispatch || pending !== operation) return false;
       if (operation.mode === 'normalise' && operation.idleSignature) {
         idleAttempts.set(queue.panel, { owner: queue.owner, player, signature: operation.idleSignature });
@@ -1771,6 +1789,10 @@ ${buildQueueCompatibilityCss()}
           return;
         }
         if (!queue || queue.unavailable || queue.awaitingPanel) return;
+        if (operation.creationPlayer && (player !== operation.creationPlayer ||
+            queue.videos.length !== 2 || queue.currentIndex !== 0 || queue.videos[1].videoId !== operation.videoId)) {
+          finish("The new queue could not be verified. Nothing was moved."); return;
+        }
         if (watchBinding && (queue.panel !== watchBinding.panel || queue.owner !== watchBinding.owner)) {
           finish("The queue changed; no item was moved."); return;
         }
@@ -2155,6 +2177,7 @@ ${buildQueueCompatibilityCss()}
       const generation = ++operationGeneration;
       if (anchor) {
         const operation = pending = { anchor, videoId: entry.videoId, mode, listId: restore?.listId || queue?.listId, mini: queue?.mini, watchBinding: queue?.watchBinding, generation, restore,
+          creationPlayer: !queue && !restore ? originalPlayer : null,
           deadline: uniqueVideos ? Date.now() + 8000 : undefined,
           observer: observeQueue(), moveQueued: false, frame: 0, timer: 0 };
         if (uniqueVideos && queue?.videos) operation.uniquenessProof = captureOrderProof(queue, activePlayer(anchor), queueEntries(queue.videos), playlist);
@@ -2223,7 +2246,8 @@ ${buildQueueCompatibilityCss()}
           finish('The queue is busy. Nothing was added.'); return;
         }
         if (operationGeneration !== generation || (anchor && pending?.generation !== generation)) return;
-        if (!reserveAppend(reservationPlayer, reservationListId, entry.videoId)) {
+        if (!reserveNativeTail(reservationPlayer, fresh, reservationListId, entry.videoId, playlist,
+            () => operationGeneration === generation && (!anchor || pending?.generation === generation && activePlayer(anchor) === originalPlayer))) {
           finish('An earlier queue addition is still unconfirmed. Nothing was added.'); return;
         }
         // Keep the original native creation command and metadata. Do not retry:
@@ -2570,11 +2594,14 @@ ${buildQueueCompatibilityCss()}
       }
     }
 
+    let interruptedMove = null;
     function reset(event) {
       if (event?.type === 'yt-navigate-start') navigating = true;
       if (event?.type === 'pagehide') pageSuspended = true;
       pendingMenuWrites = new WeakMap();
       ++operationGeneration;
+      interruptedMove = event?.type === 'yt-navigate-start' && pending?.move
+        ? { ...pending, generation: operationGeneration } : null;
       finish();
       // A completed queue may be adopted by the same player during SPA
       // navigation. Keep its weak proof, which still requires exact native
@@ -2617,7 +2644,13 @@ ${buildQueueCompatibilityCss()}
       if (!document.hidden) { if (pending) scheduleMove(); else scheduleUniqueQueue(); }
     });
     ["yt-navigate-start", "pagehide"].forEach(type => window.addEventListener(type, reset, true));
-    window.addEventListener('yt-navigate-finish', () => { navigating = false; }, true);
+    window.addEventListener('yt-navigate-finish', () => {
+      navigating = false;
+      const previous = interruptedMove;
+      interruptedMove = null;
+      if (previous && !pageSuspended) recoverMove(previous);
+      queueMicrotask(scheduleUniqueQueue);
+    }, true);
     window.addEventListener('pageshow', event => {
       // A late initial pageshow is not a completed SPA navigation. Only an
       // actual page suspension/restoration may release that interrupted lock.
@@ -2831,10 +2864,12 @@ ${buildQueueCompatibilityCss()}
           else refresh(); // Native Suite layout hints are not viewport changes.
         });
         current.observer = new MutationObserver(refresh);
-        current.observer.observe(current.title, { childList: true, subtree: true, characterData: true, attributes: true,
-          attributeFilter: ['title', 'class', 'style', 'hidden', 'inert', 'aria-hidden'] });
-        for (let node = current.title.parentElement; node; node = node.parentElement) current.observer.observe(node, {
-          attributes: true, attributeFilter: ['title', 'class', 'style', 'hidden', 'inert', 'aria-hidden'] });
+        const attributeFilter = ['title', 'class', 'style', 'hidden', 'inert', 'aria-hidden'];
+        const registrations = [[current.title, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter }]];
+        for (let node = current.title.parentElement; node; node = node.parentElement)
+          registrations.push([node, { attributes: true, attributeFilter }]);
+        if (typeof current.observer.replaceRegistrations === 'function') current.observer.replaceRegistrations(registrations);
+        else for (const [node, options] of registrations) current.observer.observe(node, options);
         if (focus) show(current); else current.timer = setTimeout(() => show(current), 500);
       }
       function clear(record) {

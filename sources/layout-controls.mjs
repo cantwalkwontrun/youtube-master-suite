@@ -72,7 +72,7 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
       width: 100% !important; max-width: none !important; min-width: 0 !important;
       box-sizing: border-box !important;
     }
-    ytd-watch-flexy[${belowAttribute}="1"] #secondary { margin-inline-start: 0 !important; }
+    ytd-watch-flexy[${belowAttribute}="1"] #secondary { flex-basis: auto !important; margin-inline-start: 0 !important; }
   `);
   style.textContent = rules.join('\n');
   (document.head || document.documentElement).appendChild(style);
@@ -81,7 +81,7 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
   const needsObservation = flags.relatedBelowPlayer || flags.theatreHideHeader || flags.hideChatFullscreen;
   const needsReconciliation = needsObservation || flags.fullWindowTheatre;
   const marked = new Set();
-  const onWatchRoute = () => window.location.pathname === '/watch' || window.location.pathname.startsWith('/live/');
+  const onWatchRoute = () => /^\/(?:watch(?:\/[^/]+)?|live\/[^/]+)\/?$/.test(window.location.pathname);
   function marker(element, name, value) {
     if (element.getAttribute(name) === value) return;
     if (value === null) element.removeAttribute(name); else element.setAttribute(name, value);

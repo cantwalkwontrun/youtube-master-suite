@@ -118,3 +118,36 @@ for(const [key,configKey,nativeMarkup,opacityOnly] of [
     assert.equal(await page.locator('#unrelated').isVisible(),true);
   }
 });
+
+test('paid and scheduled evidence excludes titles, channel links and hidden metadata', async t => {
+  const field = text => '<span class="ytContentMetadataViewModelMetadataText">' + text + '</span>';
+  const page = await open(t, {kind:'player', config:{hideUpcomingStreams:true,hidePayToWatchCards:true},
+    markup:card('title','<yt-lockup-metadata-view-model>Should you pay to watch YouTube?</yt-lockup-metadata-view-model>')+
+      card('creator',field('<a href="/@Creator">Premiere Pro</a>'))+
+      card('stale','<badge-shape hidden>Pay to watch</badge-shape>')+
+      card('active','<badge-shape>UPCOMING</badge-shape><div style="display:none">'+field('Streamed 1 day ago')+'</div>')});
+  for (const id of ['title','creator','stale']) assert.equal(await page.locator('#'+id).isVisible(),true,id);
+  assert.equal(await page.locator('#active').isVisible(),false);
+});
+
+test('watched filtering ignores tracks and responds to numeric progress changes', async t => {
+  const bar = attrs => '<yt-thumbnail-overlay-progress-bar-view-model class="ytThumbnailOverlayProgressBarViewModelHost" style="width:100%">'+
+    '<div class="ytThumbnailOverlayProgressBarViewModelTrack" style="width:100%"><div class="ytThumbnailOverlayProgressBarViewModelProgress" '+attrs+'></div></div></yt-thumbnail-overlay-progress-bar-view-model>';
+  const page = await open(t, {kind:'player',config:{hideWatchedVideos:true,watchedVideoThresholdPercent:90},
+    markup:card('low',bar('style="width:8%"'))+card('scaled',bar('style="width:100%;transform:scaleX(0.08)"'))+
+      card('numeric',bar('aria-valuenow="95" aria-valuemax="100"'))});
+  for (const id of ['low','scaled']) assert.equal(await page.locator('#'+id).isVisible(),true,id);
+  assert.equal(await page.locator('#numeric').isVisible(),false);
+  await page.locator('#numeric [aria-valuenow]').evaluate(el=>el.setAttribute('aria-valuenow','8'));
+  await page.locator('#numeric').waitFor({ state: 'visible' });
+});
+
+test('direct paid metadata and accessible labels exclude stale or creator text', async t => {
+  const page = await open(t, {kind:'player', config:{hidePayToWatchCards:true, enableTheaterMode:false},
+    markup:card('direct','<div id="metadata-line">Pay to watch</div>')+
+      card('accessible','<ytd-video-meta-block aria-label="Pay to watch"></ytd-video-meta-block>')+
+      card('stale','<div id="metadata-line" hidden>Pay to watch</div>')+
+      card('creator','<div id="metadata-line"><a href="/@fixture">Pay to watch</a></div>')});
+  for (const id of ['direct','accessible','stale','creator'])
+    assert.equal(await page.locator('#'+id).isVisible(), ['stale','creator'].includes(id), id);
+});

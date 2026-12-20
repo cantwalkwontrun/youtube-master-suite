@@ -147,7 +147,7 @@ test('a channel editor with delayed GM record and receipt delivery cannot overwr
 test('Channels explains the limited overlap with BlockTube without claiming its rules are transferred', async t => {
   const page = await openFixture(t, [], undefined, true);
   await openChannels(page);
-  assert.equal(await page.getByText(/Channel filtering overlaps with BlockTube on supported feeds/).count(), 1);
+  assert.equal(await page.getByText(/Channel filtering overlaps with BlockTube on Home/).count(), 1);
   assert.equal(await page.getByText(/its existing rules are not transferred/).count(), 1);
 });
 
@@ -914,14 +914,14 @@ test('returning from Channels restores main footer visibility without revealing 
   assert.equal(await page.locator('#ytms-save-preview').isDisabled(), true);
 });
 
-test('Reload now warns inline about an unsaved channel draft and dismissal preserves it', async t => {
+test('Reload page warns inline about an unsaved channel draft and dismissal preserves it', async t => {
   const page = await openFixture(t, [], { width: 1280, height: 900 }, true);
   await openChannels(page);
   await addRule(page);
   await page.getByRole('tab', { name: 'Feed', exact: true }).click();
   await page.locator('#ytms-hideShorts').uncheck();
   await saveFixtureSettings(page);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
   let nativeDialogs = 0;
   page.on('dialog', async dialog => { nativeDialogs++; await dialog.dismiss(); });
   await saveFixtureSettings(page);
@@ -1015,10 +1015,39 @@ test('channel-only export downloads all saved rule fields without preferences, c
   for await (const chunk of stream) chunks.push(chunk);
   const exported = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   assert.deepEqual(exported, channelFile(rules));
+  assert.equal(await page.locator('#ytms-export-channels').innerText(), 'Save as JSON');
+  assert.equal(await page.locator('#ytms-channel-transfer button').count(), 2);
+  const copy = page.getByRole('button', {name:'Copy channel filters to clipboard'});
+  await page.evaluate(() => {
+    window.channelCopies = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable:true, value:{
+      writeText: async text => { window.channelCopies.push(text); }
+    }});
+  });
+  await copy.evaluate(node => node.click());
+  assert.deepEqual(await page.evaluate(() => window.channelCopies), []);
+  await copy.press('Enter');
+  const saveBox = await page.locator('#ytms-export-channels').boundingBox();
+  const copyBox = await copy.boundingBox();
+  assert.equal(copyBox.y, saveBox.y);
+  assert.equal(copyBox.height, saveBox.height);
+  assert.ok(copyBox.x >= saveBox.x + saveBox.width);
+  assert.deepEqual(await page.evaluate(() => window.channelCopies), [Buffer.concat(chunks).toString('utf8')]);
+  assert.match(await page.locator('#ytms-channel-transfer-status').textContent(), /copied to clipboard/i);
   assert.deepEqual(Object.keys(exported), ['format', 'version', 'language', 'channelFilters']);
   assert.deepEqual(await channelTransferRaw(page), before);
   assert.match(await page.locator('#ytms-channel-transfer-status').textContent(), /saved|unsaved/i);
   assert.equal(await field(page, 'Channel name', 2).inputValue(), 'Unsaved channel');
+});
+
+test('channel export offers a file if clipboard access fails', async t => {
+  const page = await transferFixture(t);
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {value:{
+    writeText: async () => { throw new Error('Denied'); }
+  }}));
+  await page.locator('#ytms-copy-channels').click();
+  assert.match(await page.locator('#ytms-channel-transfer-status').textContent(), /Save as JSON/);
+  assert.ok(await page.locator('#ytms-export-channels').isEnabled());
 });
 
 test('channel import previews a merge by default, preserves unlisted channels and never changes settings or corner', async t => {

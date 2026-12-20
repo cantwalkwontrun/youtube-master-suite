@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.157
-// @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, autoplay, or background playback controls.
+// @version      1.162
+// @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
 // @updateURL    none
@@ -24,6 +24,7 @@
     hideLiveVideos: false,
     hidePayToWatchCards: true,
     hideWatchedVideos: true,
+    stopWatchedAutoplay: true,
     watchedVideoThresholdPercent: 90,
     hideRelatedVideos: true,
     hideAskButton: true,
@@ -154,6 +155,7 @@
   const UPCOMING_STREAM_BADGE_SELECTOR = [
     ".yt-badge-shape__text",
     ".ytBadgeShapeBadgeText",
+    ".ytBadgeShapeText",
     "badge-shape",
     "yt-badge-shape",
     "ytd-thumbnail-overlay-time-status-renderer",
@@ -172,10 +174,9 @@
     "yt-lockup-metadata-view-model-wiz",
   ].join(",");
   const PAY_TO_WATCH_TEXT_SELECTOR = [
-    "yt-lockup-metadata-view-model",
-    "yt-lockup-metadata-view-model-wiz",
-    "ytd-video-meta-block",
-    "#metadata-line",
+    STREAM_METADATA_SELECTOR, "#metadata-line", "ytd-video-meta-block",
+    ".ytBadgeShapeBadgeText",
+    ".ytBadgeShapeText",
     ".yt-badge-shape__text",
     "badge-shape",
     "yt-badge-shape",
@@ -196,7 +197,6 @@
     "yt-progress-bar-line",
     ".ytThumbnailOverlayProgressBarProgress",
     ".ytThumbnailOverlayProgressBarViewModelProgress",
-    "[class*='ThumbnailOverlayProgressBar'][class*='Progress']",
   ].join(",");
   const WATCHED_PROGRESS_SELECTOR = [
     "ytd-thumbnail-overlay-resume-playback-renderer",
@@ -219,10 +219,16 @@
     "ytd-miniplayer",
     "ytd-miniplayer-ui",
     "ytd-miniplayer-bar-renderer",
+    "yt-playlist-panel-renderer",
+    "yt-playlist-panel-video-renderer",
     "ytd-playlist-panel-renderer",
     "ytd-playlist-panel-video-renderer",
     "ytd-playlist-panel-renderer #items",
     "ytd-engagement-panel-section-list-renderer",
+  ].join(",");
+  const EXCLUDED_FEED_SURFACE_SELECTOR = [
+    EXCLUDED_SURFACE_SELECTOR, ".html5-video-player", "ytd-popup-container", "tp-yt-iron-dropdown",
+    "ytd-menu-popup-renderer", "yt-sheet-view-model", "ytd-playlist-video-list-renderer",
   ].join(",");
   const CARD_HIDE_ATTRIBUTES = Object.freeze({
     ytpplUpcomingHidden: "data-ytppl-upcoming-hidden",
@@ -293,6 +299,8 @@
   const DYNAMIC_MUTATION_OPTIONS = Object.freeze({
     attributeFilter: Object.freeze([
       "aria-label",
+      "aria-hidden",
+      "aria-valuenow", "aria-valuemax", "value", "max",
       "class",
       "hidden",
       "href",
@@ -503,6 +511,8 @@
   let liveChatHeader = null;
   let liveChatOpenTimer = 0;
   let liveChatOpeningFrame = null;
+  let liveChatFocusRequest = null;
+  let chatSourceObserver = null;
   let liveChatNeedsExpand = false;
   let liveChatOpenFailed = false;
   let liveChatNavigationPending = false;
@@ -520,6 +530,7 @@
   function isWatchPath() {
     return (
       location.pathname === WATCH_PATHS[0] ||
+      /^\/watch\/[\w-]{11}\/?$/.test(location.pathname) ||
       location.pathname.startsWith(WATCH_PATHS[1])
     );
   }
@@ -532,30 +543,14 @@
     return location.pathname === "/feed/history";
   }
 
-  function getFeedFilterProfileName() {
-    if (location.pathname === "/" || location.pathname === "/feed/recommended") {
-      return "home";
-    }
-    if (location.pathname === "/feed/subscriptions") {
-      return "subscriptions";
-    }
-    if (location.pathname === "/results") {
-      return "search";
-    }
-    if (isHistoryPath()) {
-      return "history";
-    }
-    return "default";
-  }
-
   function isFeedFilterEnabled(setting) {
     const profiles = CONFIG.feedFilterProfiles || {};
-    const profile = profiles[getFeedFilterProfileName()] || profiles.default;
-    return profile?.[setting] !== false;
+    const profile = profiles.home || profiles.default;
+    return isStreamFilterRoute() && profile?.[setting] !== false;
   }
 
-  function isExcludedSurface(target) {
-    return Boolean(closestElement(target, EXCLUDED_SURFACE_SELECTOR));
+  function isExcludedSurface(target, feed = false) {
+    return Boolean(closestElement(target, feed ? EXCLUDED_FEED_SURFACE_SELECTOR : EXCLUDED_SURFACE_SELECTOR));
   }
 
   function closestElement(target, selector) {
@@ -694,15 +689,19 @@
   }
 
   function trackScriptedReturnToShorts(event) {
-    if (event.userInitiated) return;
+    if (event.userInitiated || event.navigationType === "traverse") {
+      try { window.sessionStorage.removeItem(SHORTS_NAVIGATION_KEY); } catch { /* Storage disabled. */ }
+      return;
+    }
     const shortId = getShortsIdFromUrl(event.destination.url);
-    if (!shortId || shortId !== getShortsWatchId()) return;
+    if (!shortId) return;
     clearTimeout(shortsWatchConfirmation);
     try {
       const storage = window.sessionStorage;
       const previous = getRecentShortsNavigation(storage, Date.now());
-      if (previous?.id !== shortId || !previous.watchEntry) return;
-      delete previous.watchEntry;
+      if (!previous) return;
+      previous.scripted = true;
+      if (previous.id === shortId) delete previous.watchEntry;
       storage.setItem(SHORTS_NAVIGATION_KEY, JSON.stringify(previous));
     } catch {
       // The stored attempt still limits same-entry redirects.
@@ -764,7 +763,13 @@
       const now = Date.now();
       const previous = getRecentShortsNavigation(storage, now);
       const entry = window.navigation?.currentEntry?.key;
-      const freshVisit = entry && previous?.watchEntry && entry !== previous.watchEntry;
+      // Scripted redirects can alternate IDs and create a new history entry
+      // each time. Bound the chain even when Navigation API is unavailable.
+      const freshVisit = entry && previous?.watchEntry && entry !== previous.watchEntry && !previous.scripted;
+      const recent = !freshVisit && previous && now - previous.at < 5000 && Array.isArray(previous.recent)
+        ? previous.recent : [];
+      if (recent.length >= 4 || recent.includes(shortId) &&
+          (previous.id !== shortId || previous.alternate)) return;
       // A redirect to a different Short in the same history entry has not
       // started another visit. Stop before opening a new pair of watch routes.
       if (previous && previous.id !== shortId && entry &&
@@ -773,7 +778,7 @@
       if (returning && previous.alternate) return;
 
       const target = getWatchUrlForShort(shortId, location.href, returning);
-      const attempt = JSON.stringify({ id: shortId, at: now, alternate: returning, entry });
+      const attempt = JSON.stringify({ id: shortId, at: now, alternate: returning, entry, recent: [...recent, shortId] });
       storage.setItem(SHORTS_NAVIGATION_KEY, attempt);
       if (storage.getItem(SHORTS_NAVIGATION_KEY) === attempt) location.replace(target);
     } catch {
@@ -818,10 +823,10 @@
   }
 
   function handleShortsClick(event) {
-    if (!CONFIG.convertShortsToWatch) {
-      return;
+    if (!CONFIG.convertShortsToWatch) return;
+    if (event.isTrusted && closestElement(event.target, "a[href]")) {
+      try { window.sessionStorage.removeItem(SHORTS_NAVIGATION_KEY); } catch { /* Storage disabled. */ }
     }
-
     const link = closestElement(event.target, SHORTS_LINK_SELECTOR);
     if (!link || isExcludedSurface(link)) {
       return;
@@ -855,15 +860,33 @@
   }
 
   function isStreamFilterRoute() {
-    return location.pathname === "/" || location.pathname === "/feed/recommended" ||
-      location.pathname === "/feed/subscriptions" || location.pathname === "/feed/explore" ||
-      location.pathname === "/feed/trending" || location.pathname === "/results" ||
-      /^\/(?:channel\/UC[A-Za-z0-9_-]{22}|@[^/]+|c\/[^/]+|user\/[^/]+)(?:\/(?:videos|streams|featured))?\/?$/.test(location.pathname);
+    return location.pathname === "/" || location.pathname === "/feed/recommended";
+  }
+
+  function visibleCardField(field, card) {
+    // The card itself may already be hidden by a filter. Only inspect its contents.
+    for (let node = field; node && node !== card; node = node.parentElement) {
+      if (node.hidden || node.inert || node.getAttribute("aria-hidden") === "true") return false;
+      const style = getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
+          style.contentVisibility === "hidden" || style.opacity === "0") return false;
+    }
+    return true;
+  }
+
+  function isCardEvidence(field, card) {
+    const excluded = 'a[href*="/@"], a[href*="/channel/"], a[href*="/user/"], a[href*="/c/"], #channel-name, ytd-channel-name, #video-title, h3, [class*="__title"], [class*="MetadataViewModelTitle"]';
+    if (field.closest(excluded) || field.querySelector(excluded) || !visibleCardField(field, card)) return false;
+    // A visible badge wrapper can contain a stale hidden label. Ignore
+    // decorative SVG descendants with no text.
+    for (const child of field.querySelectorAll("*")) {
+      if (child.textContent.trim() && !visibleCardField(child, field)) return false;
+    }
+    return true;
   }
 
   function getStreamCardState(card) {
-    if (!card || !isStreamFilterRoute() || isExcludedSurface(card) ||
-        card.closest("ytd-popup-container, tp-yt-iron-dropdown, ytd-menu-popup-renderer, yt-sheet-view-model, ytd-playlist-video-list-renderer")) return "";
+    if (!card || !isStreamFilterRoute() || isExcludedSurface(card, true)) return "";
     const badgeState = value => {
       const text = String(value || "").replace(/\s+/g, " ").trim();
       if (/^(?:LIVE|LIVE NOW|BADGE_STYLE_TYPE_LIVE_NOW|THUMBNAIL_BADGE_STYLE_LIVE)$/i.test(text)) return "live";
@@ -872,23 +895,25 @@
     };
     const domStates = new Set();
     for (const badge of Array.from(card.querySelectorAll(UPCOMING_STREAM_BADGE_SELECTOR)).slice(0, 24)) {
+      if (!isCardEvidence(badge, card)) continue;
       for (const value of [badge.getAttribute("overlay-style"), getElementText(badge), badge.getAttribute("aria-label")]) {
         const state = badgeState(value);
         if (state) domStates.add(state);
       }
     }
-    const metadata = Array.from(card.querySelectorAll(STREAM_METADATA_SELECTOR)).slice(0, 16).map(getElementText);
+    const metadata = Array.from(card.querySelectorAll(STREAM_METADATA_SELECTOR)).slice(0, 16)
+      .filter(field => isCardEvidence(field, card)).map(getElementText);
     const archived = text => /^(?:Streamed|Premiered)\s+(?:\d|yesterday\b|on\b)/i.test(text);
     // Explicit completed-stream metadata keeps recycled stale LIVE badges open.
     if (metadata.some(archived)) return "";
     // Fresh native badges take precedence over a recycled renderer's old model.
     if (domStates.size) return domStates.size === 1 ? [...domStates][0] : "";
-    const scheduled = text => /^Scheduled for\b/i.test(text) || /^Premieres?\s+(?:in\b|on\b|[A-Z][a-z]{2,8}\b|\d)/i.test(text) ||
+    const scheduled = text => /^Scheduled for\b/i.test(text) || /^Premieres?\s+(?:in\b|on\b|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b|\d)/i.test(text) ||
       (/\bNotify me\b/i.test(text) && /\b(?:waiting|scheduled)\b/i.test(text));
     if (metadata.some(scheduled)) return "upcoming";
     if (metadata.some(text => /^\d[\d.,]*\s*[KM]?\s+waiting$/i.test(text)) &&
         Array.from(card.querySelectorAll('button, [role="button"]')).slice(0, 12).some(button =>
-          /^Notify me$/i.test(getElementText(button)) || /^Notify me$/i.test(button.getAttribute('aria-label') || ''))) return "upcoming";
+          visibleCardField(button, card) && (/^Notify me$/i.test(getElementText(button)) || /^Notify me$/i.test(button.getAttribute('aria-label') || '')))) return "upcoming";
     const textOf = value => typeof value === "string" ? value : value?.simpleText || value?.content ||
       (Array.isArray(value?.runs) ? value.runs.slice(0, 8).map(run => run?.text || "").join("") : "");
     const models = new Set();
@@ -918,6 +943,7 @@
         model.metadata?.contentMetadataViewModel?.metadataRows;
       for (const row of Array.isArray(rows) ? rows.slice(0, 4) : []) {
         for (const part of Array.isArray(row?.metadataParts) ? row.metadataParts.slice(0, 5) : []) {
+          if (part?.text?.commandRuns?.length || part?.navigationEndpoint) continue;
           archivedModel ||= archived(textOf(part?.text));
           if (scheduled(textOf(part?.text))) modelStates.add("upcoming");
         }
@@ -1031,14 +1057,18 @@
       .forEach((el) => candidates.add(el));
 
     return Array.from(candidates).some((el) => {
-      const text = getElementText(el);
+      if (!isCardEvidence(el, card)) return false;
+      const text = el.id === "metadata-line" || el.localName === "ytd-video-meta-block"
+        ? Array.from(el.childNodes).filter(node => node.nodeType === Node.TEXT_NODE)
+            .map(node => node.textContent).join(" ").trim()
+        : getElementText(el);
       const label = el.getAttribute("aria-label") || "";
-      return /\bPay to watch\b/i.test(text) || /\bPay to watch\b/i.test(label);
+      return /^Pay to watch$/i.test(text) || /^Pay to watch$/i.test(label.trim());
     });
   }
 
   function isPayToWatchCard(card) {
-    if (!card || isExcludedSurface(card)) {
+    if (!card || isExcludedSurface(card, true)) {
       return false;
     }
     return hasPayToWatchText(card);
@@ -1089,21 +1119,6 @@
     return clamp((number / maximum) * 100, 0, 100);
   }
 
-  function getInlineWidthPercent(el) {
-    const width = parsePercentFromText(el.style && el.style.width);
-    if (width !== null) {
-      return width;
-    }
-
-    const style = el.getAttribute("style");
-    const styleWidth = parsePercentFromText(style);
-    if (styleWidth !== null) {
-      return styleWidth;
-    }
-
-    return parseScaleXPercent((el.style && el.style.transform) || style);
-  }
-
   function getAttributeProgressPercent(el) {
     const value = parseProgressValue(
       el.getAttribute("aria-valuenow"),
@@ -1116,80 +1131,116 @@
     return parseProgressValue(el.getAttribute("value"), el.getAttribute("max"));
   }
 
-  function getMeasuredWidthPercent(el) {
-    const parent = el.parentElement;
-    if (!parent) {
-      return null;
+  const measuredFills = new WeakMap();
+  function getWatchedProgressPercent(progressEl, card) {
+    const candidates = [progressEl, ...progressEl.querySelectorAll(WATCHED_PROGRESS_VALUE_SELECTOR)]
+      .filter(node => visibleCardField(node, card));
+    for (const node of candidates) {
+      const value = getAttributeProgressPercent(node);
+      if (value !== null) return value;
     }
-
-    const rect = el.getBoundingClientRect();
-    const parentRect = parent.getBoundingClientRect();
-    if (!rect.width || !parentRect.width) {
-      return null;
+    for (const node of candidates) {
+      const label = parsePercentFromText([node.getAttribute("aria-label"), node.getAttribute("title")].join(" "));
+      if (label !== null) return label;
     }
-
-    return clamp((rect.width / parentRect.width) * 100, 0, 100);
-  }
-
-  function getWatchedProgressPercent(progressEl) {
-    const candidates = [];
-    if (progressEl.matches(WATCHED_PROGRESS_VALUE_SELECTOR)) {
-      candidates.push(progressEl);
+    const fill = candidates.find(node => node.matches(WATCHED_PROGRESS_VALUE_SELECTOR) &&
+      !node.querySelector(WATCHED_PROGRESS_VALUE_SELECTOR));
+    if (!fill) return null;
+    const scale = parseScaleXPercent(fill.style.transform);
+    const width = parsePercentFromText(fill.style.width);
+    if (width !== null) return width * (scale ?? 100) / 100;
+    const parentWidth = fill.parentElement?.getBoundingClientRect().width;
+    const key = [card.querySelector('a[href*="/watch"], a[href*="/shorts/"]')?.getAttribute("href"),
+      card.getAttribute("video-id"), fill.className, fill.getAttribute("style")].join("|");
+    if (parentWidth) {
+      // Bounding boxes include CSS transforms. Never multiply the scale twice.
+      const value = clamp(fill.getBoundingClientRect().width / parentWidth * 100, 0, 100);
+      measuredFills.set(fill, { key, value });
+      return value;
     }
-    candidates.push(
-      ...progressEl.querySelectorAll(WATCHED_PROGRESS_VALUE_SELECTOR),
-    );
-
-    for (const candidate of candidates) {
-      const attributeProgress = getAttributeProgressPercent(candidate);
-      if (attributeProgress !== null) {
-        return attributeProgress;
-      }
-
-      const width = getInlineWidthPercent(candidate);
-      if (width !== null) {
-        return width;
-      }
-
-      const label = [
-        candidate.getAttribute("aria-label"),
-        candidate.getAttribute("title"),
-      ].join(" ");
-      const labelledPercent = parsePercentFromText(label);
-      if (labelledPercent !== null) {
-        return labelledPercent;
-      }
-    }
-
-    const containerLabel = [
-      progressEl.getAttribute("aria-label"),
-      progressEl.getAttribute("title"),
-    ].join(" ");
-    const containerLabelledPercent = parsePercentFromText(containerLabel);
-    if (containerLabelledPercent !== null) {
-      return containerLabelledPercent;
-    }
-
-    const containerAttributeProgress = getAttributeProgressPercent(progressEl);
-    if (containerAttributeProgress !== null) {
-      return containerAttributeProgress;
-    }
-
-    return candidates.length ? getMeasuredWidthPercent(candidates[0]) : null;
+    const cached = measuredFills.get(fill);
+    return card.dataset.ytpplWatchedHidden && cached?.key === key ? cached.value : scale;
   }
 
   function isWatchedVideoCard(card) {
-    if (!card || isExcludedSurface(card)) {
+    return !!card && !isExcludedSurface(card, true) && meetsWatchedThreshold(card);
+  }
+
+  function meetsWatchedThreshold(card) {
+    const threshold = clamp(CONFIG.watchedVideoThresholdPercent, 1, 100);
+    return Array.from(card.querySelectorAll(WATCHED_PROGRESS_SELECTOR)).some(progressEl => {
+      if (progressEl.parentElement?.closest(WATCHED_PROGRESS_SELECTOR)) return false;
+      const progress = getWatchedProgressPercent(progressEl, card);
+      return progress !== null && progress >= threshold;
+    });
+  }
+
+  function installWatchedAutoplayGuard() {
+    // Only remember completions in this document. Never fetch or persist history.
+    const completed = new Set();
+    let timer;
+    const stop = () => clearTimeout(timer);
+    const watchId = link => {
+      try {
+        const url = new URL(link.href, location.href);
+        const id = url.searchParams.get("v");
+        return url.origin === location.origin && url.pathname === "/watch" &&
+          !url.searchParams.has("list") && /^[\w-]{11}$/.test(id || "") ? id : "";
+      } catch { return ""; }
+    };
+    function watched(owner, id) {
+      if (completed.has(id)) return true;
+      for (const link of owner.querySelectorAll('#related a[href*="/watch"]')) {
+        if (watchId(link) !== id) continue;
+        const card = link.closest(WATCHED_VIDEO_SCAN_SELECTOR);
+        if (card && !card.closest("[hidden], [inert]") && meetsWatchedThreshold(card)) return true;
+      }
       return false;
     }
 
-    const threshold = clamp(CONFIG.watchedVideoThresholdPercent, 1, 100);
-    return Array.from(card.querySelectorAll(WATCHED_PROGRESS_SELECTOR)).some(
-      (progressEl) => {
-        const progress = getWatchedProgressPercent(progressEl);
-        return progress !== null && progress >= threshold;
-      },
-    );
+    document.addEventListener("ended", event => {
+      const video = event.target;
+      if (!video.matches?.("video.html5-main-video") || location.pathname !== "/watch") return;
+      const current = getVideoMirrorRouteId();
+      const player = video.closest("#movie_player");
+      if (!player || player.closest("ytd-miniplayer") || player.matches(".ad-showing, .ad-interrupting")) return;
+      stop();
+      let attempt = 0;
+      function check() {
+        if (dynamicNavigationPending || videoMirrorPageSuspended || !video.ended ||
+            location.pathname !== "/watch" || getVideoMirrorRouteId() !== current ||
+            new URLSearchParams(location.search).has("list") || player.matches(".ad-showing, .ad-interrupting")) return;
+        const target = getVideoMirrorTarget(current);
+        if (target?.video !== video) return;
+        try {
+          if (player.getPlaylist?.()?.length || player.getVideoData?.()?.list ||
+              target.owner.querySelector("ytd-playlist-panel-renderer:not([hidden]) ytd-playlist-panel-video-renderer")) return;
+        } catch { return; }
+        if (!attempt) {
+          completed.add(current);
+          if (completed.size > 100) completed.delete(completed.values().next().value);
+        }
+        const cancel = player.querySelector(".ytp-autonav-endscreen-upnext-cancel-button, .ytp-upnext-cancel-button");
+        if (cancel && !cancel.disabled && !cancel.closest('[hidden], [aria-hidden="true"]') &&
+            cancel.getClientRects().length && getComputedStyle(cancel).visibility === "visible") {
+          const links = player.querySelectorAll("a.ytp-next-button[href], a.ytp-autonav-endscreen-upnext-button[href], a.ytp-upnext-autoplay-icon[href]");
+          const ids = new Set(Array.from(links, watchId));
+          if (ids.size === 1) {
+            const id = [...ids][0];
+            if (id && watched(target.owner, id)) {
+              cancel.click();
+              return;
+            }
+          }
+        }
+        // YouTube may mount the countdown after ended. No steady playback polling.
+        const delay = [50, 150, 350, 750, 1200][attempt++];
+        if (delay) timer = setTimeout(check, delay);
+      }
+      check();
+    }, true);
+    window.addEventListener("yt-navigate-start", stop, true);
+    window.addEventListener("pagehide", stop, true);
   }
 
   function hideWatchedVideos(root = document) {
@@ -1383,13 +1434,14 @@
     }
   }
 
+  function skipRydButton(button) {
+    // Comments reuse the watch button IDs and may paint their own icons later.
+    return !button || closestElement(button, EXCLUDED_SURFACE_SELECTOR) ||
+      closestElement(button, ".ytp-fullscreen-quick-actions, yt-player-quick-action-buttons, ytd-comments, ytd-comment-thread-renderer, ytd-comment-engagement-bar, ytd-comment-view-model, yt-comment-view-model, ytd-comment-renderer");
+  }
+
   function normaliseRydLikeButton(button) {
-    // Quick actions retain their native artwork even while their strip is hidden.
-    if (!button ||
-        closestElement(button, ".ytp-fullscreen-quick-actions, yt-player-quick-action-buttons") ||
-        closestElement(button, EXCLUDED_SURFACE_SELECTOR)) {
-      return;
-    }
+    if (skipRydButton(button)) return;
 
     const hasText =
       button.querySelector(RYD_TEXT_CONTAINER_SELECTOR) ||
@@ -1406,13 +1458,10 @@
   }
 
   function normaliseRydDislikeButton(button) {
-    if (!button ||
-        closestElement(button, ".ytp-fullscreen-quick-actions, yt-player-quick-action-buttons") ||
-        closestElement(button, EXCLUDED_SURFACE_SELECTOR)) {
-      return;
-    }
+    if (skipRydButton(button)) return;
 
-    const existingText = getNormalisedLabel(button.innerText);
+    const existingText = getNormalisedLabel(Array.from(button.childNodes)
+      .filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join(" "));
     let textContainer = button.querySelector(RYD_TEXT_CONTAINER_SELECTOR);
     if (textContainer && textContainer.matches("button")) {
       textContainer = null;
@@ -1424,7 +1473,7 @@
       RESTORED_DISLIKE_ICON_CLASS,
     );
 
-    if (!textContainer) {
+    if (!textContainer && existingText) {
       button.appendChild(createRydTextContainer(existingText));
       removeDirectTextNodes(button);
     }
@@ -2347,7 +2396,7 @@
     }
 
     return `
-        :root:not([data-ytms-channel-page]) :is(
+        :root:not([data-ytms-outside-home]) :is(
         grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2),
         ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
         ytd-rich-section-renderer:has(ytd-reel-shelf-renderer),
@@ -2363,9 +2412,9 @@
         ytm-shorts-lockup-view-model:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
         ytm-shorts-lockup-view-model-v2:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
         ytd-reel-shelf-renderer,
-        ytd-reel-item-renderer),
+        ytd-reel-item-renderer,
         ytd-guide-entry-renderer:has(a[title="Shorts"]),
-        ytd-mini-guide-entry-renderer:has(a[title="Shorts"]) {
+        ytd-mini-guide-entry-renderer:has(a[title="Shorts"])) {
           display: none !important;
         }
       `;
@@ -2376,7 +2425,7 @@
       `
         ${CARD_HIDE_ATTRIBUTE_SELECTORS.map(
           (selector) =>
-            `:root:not([data-ytms-channel-page]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}`,
+            `:root:not([data-ytms-outside-home]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}:not(:is(${EXCLUDED_FEED_SURFACE_SELECTOR}) *)`,
         ).join(",\n        ")} {
           display: none !important;
         }
@@ -2385,7 +2434,7 @@
 
     if (CONFIG.hideBrandVideoShelf) {
       rules.push(`
-        :root:not([data-ytms-channel-page]) :is(ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
+        :root:not([data-ytms-outside-home]) :is(ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
         ytd-brand-video-shelf-renderer) {
           display: none !important;
         }
@@ -3017,7 +3066,7 @@
         if (node.hidden || node.hasAttribute("inert") ||
             node.getAttribute("aria-hidden") === "true") return false;
         const style = getComputedStyle(node);
-        if (style.display === "none" || style.visibility === "hidden" ||
+        if (style.display === "none" || style.visibility === "hidden" || style.contentVisibility === "hidden" ||
             style.visibility === "collapse" || Number(style.opacity) === 0) return false;
       }
     } catch {
@@ -3070,7 +3119,7 @@
     return bounds.width > 0 && bounds.height > 0;
   }
 
-  function getVideoMirrorTarget(videoId = getVideoMirrorRouteId()) {
+  function getVideoMirrorTarget(videoId = getVideoMirrorRouteId(), allowPending = false) {
     if (!videoId) return null;
     let target = null;
     const placeholderOwner = document
@@ -3096,7 +3145,7 @@
         continue;
       }
       // Never carry the previous video's mirror into a pending SPA handoff.
-      if (playerVideoId !== videoId) continue;
+      if (playerVideoId !== videoId && (!allowPending || playerVideoId)) continue;
       const video = Array.from(player.querySelectorAll("video.html5-main-video"))
         .find(isVisibleVideoMirrorSurface);
       if (!video) continue;
@@ -3572,6 +3621,7 @@
   }
 
   function clearLiveChatPresentation() {
+    liveChatFocusRequest = null;
     clearLiveChatGeometry();
     // Never detach, replace or change the source of the native iframe. Even
     // moving its existing parent can discard its browsing context and draft.
@@ -3614,6 +3664,8 @@
   }
 
   function resetLiveChat() {
+    chatSourceObserver?.disconnect();
+    chatSourceObserver = null;
     if (liveChatSyncFrame) cancelAnimationFrame(liveChatSyncFrame);
     liveChatSyncFrame = 0;
     clearLiveChatElements();
@@ -3628,6 +3680,10 @@
     if (!target) { clearVideoControlsRecovery(); return null; }
     const owner = target.owner;
     if (!isRenderedWatchFlexy(owner) || owner.closest('[inert], [aria-hidden="true"]')) return null;
+    return getChatFrameTarget(owner, videoId, target);
+  }
+
+  function getChatFrameTarget(owner, videoId, target = null) {
     const frames = [...owner.querySelectorAll("ytd-live-chat-frame#chat")].filter(frame =>
       frame.closest("ytd-watch-flexy") === owner &&
       (frame.querySelector("iframe#chatframe") || frame.querySelector(LIVE_CHAT_COLLAPSE_BUTTON_SELECTOR)),
@@ -3645,14 +3701,23 @@
       }
       return { frame, iframe, valid };
     });
+    // Ambiguous sources can become unique without a structural mutation.
+    chatSourceObserver ||= new MutationObserver(() => {
+      scheduleLiveChatSync();
+      if (CONFIG.hideChat && liveChatOverride === null) scheduleLiveChatCollapseAttempts();
+    });
+    chatSourceObserver.disconnect();
+    for (const { iframe } of candidates) {
+      if (iframe) chatSourceObserver.observe(iframe, { attributes: true, attributeFilter: ["src"] });
+    }
     const matching = candidates.filter(candidate => candidate.valid);
     // Retained frames for previous videos must not hide the current control.
-    // Keep one rejected frame under observation so its native src can recover.
     const selected = matching.length === 1 ? matching[0] :
       candidates.length === 1 ? candidates[0] : null;
     if (!selected) return null;
     const { frame, iframe, valid } = selected;
     if (frame.hasAttribute("popover") && frame.getAttribute(LIVE_CHAT_PANEL_ATTRIBUTE) !== "1") return null;
+    if (!target) return valid ? selected : null;
     const controls = getVideoPlayerControls(target.player);
     const branch = [];
     for (let ancestor = frame.parentElement; ancestor; ancestor = ancestor.parentElement) {
@@ -3691,10 +3756,18 @@
     // A top-layer popover still cannot render inside a display:none ancestor.
     // Restore only this branch, hiding its siblings so queues and other panels
     // are not accidentally exposed by native fullscreen/empty-rail CSS.
+    const masked = new Set();
     let branch = liveChatFrame;
     for (let ancestor = branch.parentElement; ancestor && ancestor !== liveChatOwner;
       branch = ancestor, ancestor = ancestor.parentElement) {
       if (ancestor.inert) return false;
+      // Remove only our CSS override to inspect native visibility. This
+      // attribute is deliberately outside the observer's filter.
+      if (liveChatRevealedAncestors.has(ancestor) &&
+          !(liveChatRevealedAncestors.get(ancestor) === "true" && ancestor.getAttribute("aria-hidden") === "false")) {
+        ancestor.removeAttribute(LIVE_CHAT_ANCESTOR_ATTRIBUTE);
+        liveChatRevealedAncestors.delete(ancestor);
+      }
       const style = getComputedStyle(ancestor);
       if (!liveChatRevealedAncestors.has(ancestor) &&
           (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
@@ -3706,11 +3779,18 @@
       }
       if (liveChatRevealedAncestors.has(ancestor)) {
         for (const sibling of ancestor.children) {
-          if (sibling === branch || liveChatHiddenSiblings.has(sibling)) continue;
+          if (sibling === branch) continue;
+          masked.add(sibling);
+          if (liveChatHiddenSiblings.has(sibling)) continue;
           liveChatHiddenSiblings.add(sibling);
           sibling.setAttribute(LIVE_CHAT_SIBLING_ATTRIBUTE, "1");
         }
       }
+    }
+    for (const sibling of liveChatHiddenSiblings) {
+      if (masked.has(sibling)) continue;
+      if (sibling.getAttribute(LIVE_CHAT_SIBLING_ATTRIBUTE) === "1") sibling.removeAttribute(LIVE_CHAT_SIBLING_ATTRIBUTE);
+      liveChatHiddenSiblings.delete(sibling);
     }
     return branch === liveChatOwner || branch.parentElement === liveChatOwner;
   }
@@ -3878,10 +3958,8 @@
     liveChatNeedsExpand = true;
     clearLiveChatCollapseAttempts();
     setLiveChatVisibility();
+    liveChatFocusRequest = event.detail === 0 ? document.activeElement : null;
     syncLiveChat();
-    if (event.detail === 0 && liveChatFrame?.matches(":popover-open")) {
-      document.getElementById(LIVE_CHAT_CLOSE_ID)?.focus({ preventScroll: true });
-    }
   }
 
   function createLiveChatButton() {
@@ -3926,7 +4004,6 @@
       attributes: true, attributeFilter: ["collapsed", "hidden", "class", "style", "aria-hidden"],
       childList: true,
     }]];
-    if (liveChatObservedIframe) registrations.push([liveChatObservedIframe, { attributes: true, attributeFilter: ["src"] }]);
     for (let ancestor = liveChatFrame.parentElement; ancestor; ancestor = ancestor.parentElement) {
       registrations.push([ancestor, {
         attributes: true, attributeFilter: ["class", "style", "hidden", "aria-hidden", "inert", "data-ywlc-empty-secondary-rail"],
@@ -4003,9 +4080,13 @@
       } else {
         clearLiveChatOpening();
         liveChatNeedsExpand = false;
+        const focus = liveChatFocusRequest;
+        liveChatFocusRequest = null;
         if (!showLiveChatPopover()) {
           liveChatOpenFailed = true;
           closeLiveChat();
+        } else if (focus && document.activeElement === focus) {
+          liveChatHeader?.querySelector("#" + LIVE_CHAT_CLOSE_ID)?.focus({ preventScroll: true });
         }
       }
     } else clearLiveChatPresentation();
@@ -4091,7 +4172,7 @@
     const player = getPlayerFromTarget(event.target);
     if (!player || hasNestedFullscreenWheelSurface(event.target, player)) return;
 
-    const flexy = getWatchFlexy();
+    const flexy = player.closest("ytd-watch-flexy");
     const app = flexy?.closest("ytd-app[fullscreen]");
     if (!flexy?.contains(player) || !app) return;
 
@@ -4184,7 +4265,10 @@
       return;
     }
 
-    const chatFrame = document.querySelector(LIVE_CHAT_FRAME_SELECTOR);
+    const owner = getWatchFlexy();
+    const videoId = getVideoMirrorRouteId();
+    const chatFrame = videoId && isRenderedWatchFlexy(owner) &&
+      getChatFrameTarget(owner, videoId)?.frame;
     if (!chatFrame) {
       return;
     }
@@ -4417,6 +4501,7 @@
     preferredQualityRetryTimers.clear();
   }
 
+  let pendingManualQuality = null;
   function applyPreferredPlaybackQuality(videoId) {
     if (
       !CONFIG.preferredVideoQuality || CONFIG.preferredVideoQuality === "off" ||
@@ -4435,7 +4520,11 @@
       clearPreferredQualityAttempts();
       return false;
     }
-    if (isRenderedWatchFlexy(player.querySelector(".ytp-settings-menu"))) {
+    const pending = pendingManualQuality;
+    pendingManualQuality = null;
+    if ((pending && pending.id === videoId && pending.player === player &&
+         pending.video === target.video && pending.source === (target.video.currentSrc || target.video.src || "")) ||
+        isRenderedWatchFlexy(player.querySelector(".ytp-settings-menu"))) {
       clearPreferredQualityAttempts();
       return false;
     }
@@ -4504,7 +4593,16 @@
     if ((!preferredQualityRetryTimers.size && !preferredQualityPausedAttempts && !preferredQualityAwaitingMetadata) || !event.isTrusted ||
       (event.type === "keydown" && !["Enter", " "].includes(event.key))) return;
     const control = closestElement(event.target, ".ytp-settings-button, .ytp-settings-menu");
-    if (!control || control.closest("#movie_player") !== getVideoMirrorTarget()?.player) return;
+    if (!control || preferredQualityNavigationPending) return;
+    const id = getVideoMirrorRouteId();
+    const confirmed = getVideoMirrorTarget(id);
+    const target = confirmed || getVideoMirrorTarget(id, true);
+    if (!target || control.closest("#movie_player") !== target.player) return;
+    if (!confirmed) {
+      const { player, video } = target;
+      pendingManualQuality = { id, player, video, source: video.currentSrc || video.src || "" };
+      return;
+    }
     // Observe native settings interaction without cancelling or replaying it.
     // Keep this video's ID armed so later metadata cannot undo a manual choice.
     clearPreferredQualityAttempts();
@@ -4580,22 +4678,26 @@
     return video.volume;
   }
 
-  function setPlayerVolume(player, nextVolume) {
+  function setPlayerVolume(player, nextVolume, delta) {
     const video = getPlayerVideo(player);
     if (!video) {
       return null;
     }
 
-    const nextPercent = Math.round(clamp(nextVolume, 0, 1) * 100);
+    let nextPercent = Math.round(clamp(nextVolume, 0, 1) * 100);
+    let written = false;
 
     if (typeof player.setVolume === "function") {
       try {
         player.setVolume(nextPercent);
+        written = true;
       } catch {
         // Keep the media-element fallback usable during player transitions.
       }
     }
 
+    // A readable API may stay frozen after its setter disappears or throws.
+    if (!written) nextPercent = Math.round(clamp(video.volume + delta, 0, 1) * 100);
     video.volume = nextPercent / 100;
 
     if (nextPercent > 0) {
@@ -4641,7 +4743,7 @@
     const step = clamp(CONFIG.wheelVolumeStep, 1, 100) / 100;
     const nextVolume = clamp(getPlayerVolume(player, video) + direction * step, 0, 1);
 
-    const nextPercent = setPlayerVolume(player, nextVolume);
+    const nextPercent = setPlayerVolume(player, nextVolume, direction * step);
     if (nextPercent === null) {
       return;
     }
@@ -4848,8 +4950,9 @@
     if (rootIntersectsSurface(root, SHORTS_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
       rewriteShortsLinks(root);
     }
-    if (document.documentElement?.hasAttribute?.("data-ytms-channel-page")) {
-      // Release stale marks once on entry. New channel cards need no scans.
+    if (fullPageApply) document.documentElement?.toggleAttribute?.("data-ytms-outside-home", !isStreamFilterRoute());
+    if (document.documentElement?.hasAttribute?.("data-ytms-outside-home")) {
+      // Release stale marks once on entry. Cards outside Home need no scans.
       if (fullPageApply) {
         for (const card of document.querySelectorAll(CARD_HIDE_ATTRIBUTE_SELECTORS.join(","))) {
           for (const key of Object.keys(CARD_HIDE_ATTRIBUTES)) setCardHidden(card, key, false);
@@ -4924,6 +5027,7 @@
     liveChatNavigationPending = true;
     resetLiveChat();
     preferredQualityNavigationPending = true;
+    pendingManualQuality = null;
     clearTheaterModeAttempts();
     clearPreferredQualityAttempts(true);
     resetVideoMirror();
@@ -5897,6 +6001,7 @@
   document.addEventListener("fullscreenchange", hideVideoMirrorTooltip, true);
   document.addEventListener("fullscreenchange", scheduleVideoMirrorSync, true);
   if (CONFIG.enableLiveChatButton) document.addEventListener("fullscreenchange", handleLiveChatFullscreenChange, true);
+  if (CONFIG.stopWatchedAutoplay) installWatchedAutoplayGuard();
   document.addEventListener("loadedmetadata", handleVideoMirrorMetadata, true);
   document.addEventListener("keydown", handleVideoMirrorKeyDown);
   document.addEventListener("mousedown", handleMouseDown, true);

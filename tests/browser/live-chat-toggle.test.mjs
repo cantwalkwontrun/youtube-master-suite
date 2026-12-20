@@ -1473,3 +1473,41 @@ test("chat show, resize and hide preserve a genuinely advancing media clock", { 
   await advanceThrough(async () => { await page.setViewportSize({ width: 1100, height: 900 }); await settle(page); await assertOpen(page); });
   await advanceThrough(async () => { await page.locator(CLOSE).click(); await assertClosed(page); });
 });
+
+test("keyboard opening a collapsed chat transfers focus after native expansion", async t => {
+  const page = await openFixture(t, { collapsed: true });
+  await page.locator(BUTTON).focus();
+  await page.keyboard.press("Enter");
+  await assertOpen(page);
+  assert.equal(await page.locator(CLOSE).evaluate(button => button === document.activeElement), true);
+  await page.keyboard.press("Escape");
+  await assertClosed(page);
+});
+
+test("a source-only change in another chat frame can resolve or introduce ambiguity", async t => {
+  const page = await openFixture(t);
+  await page.evaluate(() => {
+    window.duplicateChat = liveChatFixture.frame.cloneNode(true);
+    liveChatFixture.frame.after(duplicateChat);
+  });
+  await page.locator(BUTTON).waitFor({ state: "detached" });
+  await page.evaluate(() => { duplicateChat.querySelector("iframe").src = "/live_chat?v=bbbbbbbbbbb"; });
+  await page.locator(BUTTON).click();
+  await page.waitForFunction(() => liveChatFixture.frame.matches(":popover-open"));
+  await page.evaluate(() => { duplicateChat.querySelector("iframe").src = liveChatFixture.iframe.src; });
+  await page.locator(BUTTON).waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => liveChatFixture.frame.matches(":popover-open")), false);
+});
+
+test("revealing the rail releases the queue mask while chat remains open", async t => {
+  const page = await openFixture(t, { hiddenAncestors: true });
+  await page.locator(BUTTON).click();
+  await assertOpen(page);
+  await page.evaluate(() => {
+    const rail = document.querySelector("#secondary");
+    rail.style.display = "block";
+    rail.querySelector("ytd-playlist-panel-renderer").prepend(document.createElement("ytd-playlist-panel-video-renderer"));
+  });
+  await page.waitForFunction(() => !document.querySelector("ytd-playlist-panel-renderer").hasAttribute("data-ytppl-live-chat-sibling-hidden"));
+  await assertOpen(page);
+});

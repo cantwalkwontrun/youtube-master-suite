@@ -24,7 +24,7 @@ export function verifyMasterMetadata(source) {
   }
   for (const [field, expected] of Object.entries({
     name: "YouTube Master Suite", namespace: "youtube.master-suite", author: "cantwalkwontrun",
-    license: "MIT", updateURL: "none", downloadURL: "none",
+    license: "MIT", updateURL: "https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js", downloadURL: "https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js",
     "run-at": "document-start", sandbox: "raw", noframes: "",
   })) assert.equal(single(field), expected, `Unexpected master @${field} metadata`);
   assert(single("description").length > 0, "The master description must not be empty");

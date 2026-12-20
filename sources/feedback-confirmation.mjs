@@ -40,7 +40,13 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
       Array.isArray(signals) && signals.some(action => action?.signalAction?.signal === 'TELL_US_WHY') ||
       [button.getAttribute('aria-label'), button.textContent].some(value => value?.trim().toLowerCase() === 'tell us why');
     const owner = card.closest(items);
+    let identity;
+    try {
+      identity = JSON.stringify([model(owner)?.videoId, binding?.videoId, command?.signalAction?.signal,
+        binding?.buttons?.slice(0,16).map(item => item?.buttonRenderer?.command?.undoFeedbackEndpoint?.undoToken)]);
+    } catch { return null; }
     return text && { card, parent: card.parentElement, binding, owner, ownerModel: model(owner),
+      identity,
       actions, label, text, original: text.data, row, button, isReason, command,
       name: button.getAttribute('aria-label'), caption: button.textContent };
   }
@@ -48,6 +54,7 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
   function sameCard(s) {
     const current = s.card.isConnected && cardSource(s.card, s.button);
     return current && current.command === s.command && current.isReason === s.isReason &&
+      current.identity === s.identity &&
       current.name === s.name && current.caption === s.caption &&
       s.card.parentElement === s.parent && model(s.card) === s.binding &&
       s.card.closest(items) === s.owner && model(s.owner) === s.ownerModel && s.label.parentElement === s.card &&

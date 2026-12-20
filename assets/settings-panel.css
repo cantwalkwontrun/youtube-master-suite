@@ -95,7 +95,7 @@
 #ytms-settings-dialog nav { display: flex; gap: 4px; overflow-x: auto; padding: 0 20px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
 #ytms-settings-dialog nav button { padding: 10px 3px; white-space: nowrap; color: var(--muted); border-bottom: 2px solid transparent; }
 #ytms-settings-dialog nav button[aria-selected="true"] { color: var(--text); border-color: var(--accent); }
-#ytms-settings-dialog .content { padding: 4px 24px 18px; overflow: auto; scrollbar-gutter: stable; min-height: 0; flex: 1; }
+#ytms-settings-dialog .content { padding: 4px 24px 18px; overflow: auto; scrollbar-gutter: stable; min-height: 60px; flex: 1; }
 #ytms-settings-dialog .content > [role="tabpanel"] { padding-top: 16px; }
 #ytms-settings-dialog .content > [role="tabpanel"] > .row:first-child { padding-top: 0; }
 #ytms-settings-dialog .row { display: flex; gap: 24px; justify-content: space-between; align-items: center; padding: 14px 0; border-bottom: 1px solid var(--line); }
@@ -109,6 +109,17 @@
 #ytms-settings-dialog .switch::after { content: ""; position: absolute; width: 16px; height: 16px; border-radius: 50%; top: 2px; left: 2px; background: white; }
 #ytms-settings-dialog .switch:checked { background: var(--accent); }
 #ytms-settings-dialog .switch:checked::after { left: 18px; }
+@media (forced-colors: active) {
+  #ytms-settings-dialog .switch { box-sizing: border-box; border: 1px solid ButtonText; background: Canvas; }
+  #ytms-settings-dialog .switch::after { top: 1px; left: 1px; background: ButtonText; forced-color-adjust: none; }
+  #ytms-settings-dialog .switch:checked::after { left: 17px; }
+  #ytms-settings-dialog .switch:disabled { border-color: GrayText; }
+  #ytms-settings-dialog .switch:disabled::after { background: GrayText; }
+}
+@media (max-height: 370px) {
+  #ytms-settings-dialog .panel { height: auto; min-height: 100%; }
+  #ytms-settings-dialog .content { flex: 1 0 auto; min-height: 160px; overflow: visible; }
+}
 #ytms-settings-dialog select,
 #ytms-settings-dialog .hex { background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; max-width: 190px; }
 #ytms-settings-dialog .hex { width: 108px; font-family: ui-monospace, monospace; text-transform: uppercase; }
@@ -331,6 +342,15 @@
 #ytms-age-dialog .ytms-channel-transfer { margin: 10px 0 14px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; }
 #ytms-age-dialog .ytms-channel-transfer > summary { padding: 10px 0; cursor: pointer; font-size: 13px; font-weight: 600; }
 #ytms-age-dialog .ytms-channel-transfer .ytms-age-toolbar-field { margin: 12px 0; }
+#ytms-age-dialog .ytms-channel-export-actions { display: grid; grid-template-columns: max-content 38px; gap: 6px; max-width: 100%; }
+#ytms-age-dialog #ytms-export-channels { flex: 0 1 auto; min-width: 0; white-space: nowrap; }
+#ytms-age-dialog #ytms-channel-transfer-status:empty { display: none; }
+#ytms-age-dialog #ytms-copy-channels { display: grid; place-items: center; position: relative; flex: 0 0 38px; min-height: 38px; padding: 0; }
+#ytms-age-dialog #ytms-copy-channels::before, #ytms-age-dialog #ytms-copy-channels::after {
+  content: ""; grid-area: 1 / 1; width: 11px; height: 14px; border: 1.6px solid currentColor; border-radius: 2px;
+}
+#ytms-age-dialog #ytms-copy-channels::before { transform: translate(-2px, 2px); clip-path: polygon(0 0, 3px 0, 3px calc(100% - 3px), 100% calc(100% - 3px), 100% 100%, 0 100%); }
+#ytms-age-dialog #ytms-copy-channels::after { transform: translate(2px, -2px); }
 #ytms-age-dialog .ytms-channel-transfer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 #ytms-age-dialog .ytms-channel-transfer-actions .ytms-age-button { white-space: normal; overflow-wrap: anywhere; }
 #ytms-age-dialog .ytms-channel-import-preview { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }

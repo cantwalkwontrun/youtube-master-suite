@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { before, after, test } from 'node:test';
 import { launchFixtureBrowser, waitForSuiteHealth, saveFixtureSettings } from './fixture-browser.mjs';
+import { wrapFixtureUserscript } from './fixture-gm-storage.mjs';
 
 const SUITE = readFileSync(new URL('../../youtube-master-suite.user.js', import.meta.url), 'utf8');
 const MANIFEST = JSON.parse(readFileSync(new URL('../../release-manifest.json', import.meta.url), 'utf8'));
@@ -131,4 +132,45 @@ test('a trusted stale-guard recovery prepares defaults without re-importing or c
     delete origin[key];
   }
   assert.deepEqual(origin, { ...(await page.evaluate(() => isolationLegacy)), [GUARD]: '1', [WRITE_REVISION]: 'synthetic-orphaned-revision' });
+});
+
+test('stale mid-save snapshot cannot revert another tab’s comment preference', async t => {
+  const context = await browser.newContext({ serviceWorkers:'block' });
+  t.after(() => context.close());
+  await context.route('**/*', route => route.request().url() === WATCH_URL
+    ? route.fulfill({contentType:'text/html', body:HTML}) : route.abort());
+  const editor = async setup => {
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    await page.addInitScript({content:wrapFixtureUserscript(setup + '\n' + SUITE)});
+    await page.goto(WATCH_URL);
+    await healthy(page);
+    await page.locator('#ytms-settings-button').click();
+    return page;
+  };
+  const first = await editor(`
+    const store = window.GM_setValue;
+    window.GM_setValue = (key, value) => {
+      store(key, value);
+      if (key === '${WRITE_REVISION}.interrupted' && value) {
+        window.stagedSnapshot = ['${SETTINGS}','${WRITE_REVISION}',key].map(k => [k,GM_getValue(k,null)]);
+      }
+    };`);
+  for (const checked of [false,true]) {
+    await first.locator('#ytms-hideCommentControls').setChecked(checked);
+    await saveFixtureSettings(first);
+    await first.evaluate(() => fixtureGMStorage.flush());
+  }
+  const snapshot = await first.evaluate(() => window.stagedSnapshot);
+  const before = await first.evaluate(key => fixtureGMStorage.getItem(key), SETTINGS);
+  assert.equal(JSON.parse(before).values.hideCommentControls, true);
+  // Only the second tab's simulated GM cache is delayed. The shared revision is live.
+  const second = await editor(`for (const [key,value] of ${JSON.stringify(snapshot)}) window.__ytmsFixtureReceiveGM({key,value});`);
+  assert.equal(await second.locator('#ytms-hideCommentControls').isChecked(), false);
+  await second.locator('#ytms-compactComments').uncheck();
+  await saveFixtureSettings(second);
+  await second.evaluate(() => fixtureGMStorage.flush());
+  assert.match(await second.locator('#ytms-settings-status').textContent(), /synchronising|changed in another tab/);
+  assert.equal(await second.locator('#ytms-compactComments').isChecked(), false);
+  assert.equal(await first.evaluate(key => fixtureGMStorage.getItem(key), SETTINGS), before);
 });

@@ -160,6 +160,27 @@ function fixtureDiagnosticText(value, limit = 4000) {
 }
 
 /** Preserve the health assertions and deadlines; add bounded fixture-only evidence on failure. */
+const checkedClosers = new WeakSet();
+async function assertRuntimeHealthy(page) {
+  const failed = await page.evaluate(() => {
+    const errors = JSON.parse(document.documentElement?.getAttribute('data-yt-master-runtime-errors') || '[]');
+    return !Array.isArray(errors) || errors.length > 0;
+  });
+  if (failed === true) throw new Error('Suite fixture recorded unexpected runtime errors');
+}
+function checkOnClose(owner, pages) {
+  if (!owner?.close || checkedClosers.has(owner)) return;
+  checkedClosers.add(owner);
+  const close = owner.close.bind(owner);
+  owner.close = async (...args) => {
+    try {
+      for (const page of pages()) if (!page.isClosed()) await assertRuntimeHealthy(page);
+    } finally {
+      await close(...args);
+    }
+  };
+}
+
 export async function waitForSuiteHealth(page, moduleCount, {
   timeoutMs, requireReady = false, errors = [],
 } = {}) {
@@ -195,6 +216,10 @@ export async function waitForSuiteHealth(page, moduleCount, {
     diagnostic.pageErrors = errors.slice(0, 10).map(message => fixtureDiagnosticText(message, 1000));
     throw new Error(`${error.message}\nSuite fixture health diagnostic: ${JSON.stringify(diagnostic)}`, { cause: error });
   }
+  await assertRuntimeHealthy(page);
+  checkOnClose(page, () => [page]);
+  const context = page.context?.();
+  checkOnClose(context, () => context.pages().filter(candidate => checkedClosers.has(candidate)));
 }
 
 export async function saveFixtureSettings(page) {

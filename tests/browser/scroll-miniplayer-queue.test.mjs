@@ -435,3 +435,35 @@ test("narrow floating miniplayer keeps its top status within the player and clea
     JSON.stringify({ player, strip }));
   assert.equal(await page.locator(".ytsmp-queue-title").textContent(), "Video A with a deliberately long queue title");
 });
+
+for (const suite of [false,true]) {
+  test('floating watch ignores hidden players and previews but accepts a ready watch replacement, suite=' + suite, async t => {
+    const page = await openFloatingFixture(t, { width:1280, height:900 }, { suite });
+    await page.evaluate(() => {
+      fixture.original = document.querySelector('body > #movie_player');
+      const slot = document.querySelector('#player');
+      for (const tag of ['div', 'ytd-video-preview', 'ytd-reel-video-renderer']) {
+        const wrapper = document.createElement(tag);
+        if (tag === 'div') wrapper.style.display = 'none';
+        const player = document.createElement('div');
+        player.id = 'movie_player';
+        player.style.cssText = 'display:block;width:640px;height:360px';
+        player.getVideoData = () => ({video_id:'aaaaaaaaaaa'});
+        const video = document.createElement('video');
+        video.className = 'html5-main-video';
+        Object.defineProperty(video, 'readyState', {value:4});
+        player.append(video);
+        wrapper.append(player);
+        slot.append(wrapper);
+        if (tag === 'div') fixture.replacement = player;
+      }
+    });
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => fixture.original.parentElement === document.body), true);
+    await page.evaluate(() => {
+      fixture.replacement.parentElement.style.display = 'block';
+      fixture.replacement.querySelector('video').dispatchEvent(new Event('loadedmetadata'));
+    });
+    await page.waitForFunction(() => !fixture.original.isConnected && fixture.replacement.parentElement === document.body);
+  });
+}

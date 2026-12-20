@@ -147,7 +147,7 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
   }
 
   function records(card) {
-    const found = [];
+    const found = new Set(), expanded = new Set();
     const nodes = [card, ...Array.from(card?.querySelectorAll?.("ytd-rich-grid-media, yt-lockup-view-model, ytm-lockup-view-model") || []).slice(0, 4)];
     for (const node of nodes) {
       let controller, componentData;
@@ -155,21 +155,24 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
         controller = node?.polymerController || (typeof node?.getPolymerController === "function" ? node.getPolymerController() : null);
       } catch { /* An unavailable renderer controller must not prevent DOM identity checks. */ }
       try {
-        if (typeof node?.componentProps?.data === "function") componentData = node.componentProps.data();
+        const props = node?.componentProps;
+        componentData = typeof props?.data === "function" ? props.data() : props?.data;
       } catch { /* A detached current component retains the existing DOM/legacy fallback. */ }
       for (const read of [() => node?.data, () => node?.__data?.data, () => controller?.data, () => controller?.__data?.data, () => componentData]) {
         let value;
         try { value = read(); } catch { continue; }
         if (!value || typeof value !== "object") continue;
-        found.push(value);
-        for (const readCandidate of [() => value.videoRenderer, () => value.compactVideoRenderer, () => value.gridVideoRenderer, () => value.content?.videoRenderer, () => value.content?.richItemRenderer?.content?.videoRenderer, () => value.lockupViewModel]) {
+        if (expanded.has(value)) continue;
+        expanded.add(value);
+        found.add(value);
+        for (const readCandidate of [() => value.videoRenderer, () => value.compactVideoRenderer, () => value.gridVideoRenderer, () => value.content?.videoRenderer, () => value.content?.richItemRenderer?.content?.videoRenderer, () => value.lockupViewModel, () => value.content?.lockupViewModel, () => value.content?.richItemRenderer?.content?.lockupViewModel]) {
           let candidate;
           try { candidate = readCandidate(); } catch { continue; }
-          if (candidate && typeof candidate === "object") found.push(candidate);
+          if (candidate && typeof candidate === "object") found.add(candidate);
         }
       }
     }
-    return found.slice(0, 30);
+    return [...found].slice(0, 30);
   }
 
   function metadataParts(record) {
@@ -255,6 +258,8 @@ export function createChannelAgeService(getStorage, now = () => Date.now()) {
       }
     }
     for (const record of data) {
+      const thumbnail = record.channelThumbnailSupportedRenderers?.channelThumbnailWithLinkRenderer;
+      add(thumbnail?.navigationEndpoint?.browseEndpoint?.browseId, text(record.ownerText));
       // Current History lockups keep the owner endpoint on the avatar, while
       // their visible byline is plain text rather than a clickable channel link.
       const avatar = record.metadata?.lockupMetadataViewModel?.image?.decoratedAvatarViewModel;

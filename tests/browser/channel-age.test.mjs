@@ -330,7 +330,7 @@ test("current lockup component data filters handle-only cards and follows recycl
   await hidden(page, "current-lockup", false);
 });
 
-for (const route of ["/feed/history", "/feed/library", "/feed/playlists", "/playlist?list=WL", "/watch?v=aaaaaaaaaaa"]) {
+for (const route of ["/feed/subscriptions", "/results?search_query=news", "/feed/history", "/feed/library", "/feed/playlists", "/playlist?list=WL", "/watch?v=aaaaaaaaaaa"]) {
   for (const blocked of [false, true]) test(`channel ${blocked ? "blocks" : "age filters"} leave the ${route} surface untouched`, async t => {
     const page = await open(t, { route, rules: [{ ...rule(), blocked }] });
     await page.evaluate(() => window.ageFixture.add("excluded"));
@@ -350,7 +350,19 @@ for (const route of [`/channel/${ID}/videos`, "/@fixture/streams"]) {
   });
 }
 
-for (const route of ["/feed/subscriptions", "/results?search_query=news"]) {
+test("Home uses a nested channel ID when the visible byline is a handle", async t => {
+  const page = await open(t);
+  await page.evaluate(id => {
+    window.ageFixture.add("old", { date: "2 years ago" });
+    const card = document.getElementById("old");
+    card.querySelector("#channel-name a").href = "/@fixture";
+    const ownerText = { runs: [{ text: "Fixture channel", navigationEndpoint: { browseEndpoint: { browseId: id } } }] };
+    card.componentProps = { data: { content: { lockupViewModel: { ownerText } } } };
+  }, ID);
+  await hidden(page, "old", true);
+});
+
+for (const route of ["/", "/feed/recommended"]) {
   test(`channel age rules apply on ${route}`, async t => {
     const page = await open(t, { route });
     await page.evaluate(() => window.ageFixture.add("filtered"));

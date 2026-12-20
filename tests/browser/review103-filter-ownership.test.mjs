@@ -50,11 +50,11 @@ for(const compiled of [false,true])test(`filtered card releases ownership when a
  assert.equal(await page.evaluate(()=>window.detachedFeed.querySelector('#card').getAttribute('data-clean-up-youtube-hidden')),null,'removing the feed root must release contained markers too');
 });
 
-for(const compiled of [false,true])test(`removing a search contents wrapper releases nested feed ownership (${compiled?'Suite':'source'})`,async t=>{
+for(const compiled of [false,true])test(`removing a Home contents wrapper releases nested feed ownership (${compiled?'Suite':'source'})`,async t=>{
  const browser=await launchFixtureBrowser();t.after(()=>browser.close());
  const page=await browser.newPage();
- await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><html lang="en-GB"><body><ytd-app><ytd-two-column-search-results-renderer><div id="wrapper"><div id="contents"><ytd-video-renderer id="card"><badge-shape>Members only</badge-shape></ytd-video-renderer></div></div></ytd-two-column-search-results-renderer></ytd-app></body></html>'}));
- await page.goto('https://www.youtube.com/results?search_query=synthetic');
+ await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><html lang="en-GB"><body><ytd-app><ytd-browse><ytd-rich-grid-renderer><div id="wrapper"><div id="contents"><ytd-video-renderer id="card"><badge-shape>Members only</badge-shape></ytd-video-renderer></div></div></ytd-rich-grid-renderer></ytd-browse></ytd-app></body></html>'}));
+ await page.goto('https://www.youtube.com/');
  await page.addScriptTag({content:compiled?bundle:'function GM_addStyle(css){const s=document.createElement("style");s.textContent=css;document.head.append(s);}\n'+source});
  if(compiled)await waitForSuiteHealth(page,manifest.registeredModules,{requireReady:true});
  assert.equal(await page.locator('#card').getAttribute('data-clean-up-youtube-hidden'),'1');

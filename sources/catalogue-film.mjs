@@ -1,6 +1,6 @@
 // Language: en-GB. Native catalogue evidence only; no title or duration guesses.
 export function classifyCatalogueFilm(card) {
-  const selector = 'ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
+  const selector = 'ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeText,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
   const visibleBadge = node => {
     if (node.closest('[hidden]')) return false;
     // Inspect just the badge branch. The suite can hide the entire card.

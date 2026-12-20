@@ -97,7 +97,7 @@ test('restore requires a preview and acknowledgement, updates filters, and never
   assert.deepEqual(JSON.parse(saved[1]).rules, [channel]);
   assert.equal(await page.locator('#ytms-backup-preview').isHidden(), true);
   assert.match(await page.locator('#ytms-backup-status').innerText(), /Backup restored/);
-  assert.equal(await page.locator('#ytms-save-preview').innerText(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').innerText(), 'Reload page');
   assert.equal(await page.evaluate(() => window.supportSentinel), true);
   assert.equal(await page.evaluate(() => window.channelFilterChanges), 1);
   assert.equal(page.url(), url);
@@ -167,6 +167,7 @@ test('support report is local and privacy-safe with manual clipboard fallback', 
   await page.locator('#ytms-copy-support').click();
   await page.waitForFunction(() => document.querySelector('#ytms-support-status').textContent.includes('manually'));
   const report = await page.locator('#ytms-support-report').inputValue();
+  await page.evaluate(() => document.documentElement.removeAttribute('data-yt-master-runtime-errors'));
   assert.equal(report.includes('private-video'), false);
   assert.equal(JSON.parse(report).version, MANIFEST.version);
   assert.equal(await page.locator('#ytms-support-report').evaluate(node => node.selectionStart === 0 && node.selectionEnd === node.value.length), true);

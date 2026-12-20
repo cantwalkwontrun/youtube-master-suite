@@ -265,6 +265,7 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
       ...Object.fromEntries(["hideShareButton", "hideThanksButton", "hideJoinButton", "hideInlineSaveButton", "hideStatementBanners", "hideBrandVideoShelf", "hideHashtags", "collapseDescriptionBlankRows", "hideStructuredDescription"].map(name => [name, values[name]])),
       hideShorts: values.hideShorts, hideWatchedVideos: values.hideWatchedVideos,
       hideLiveVideos: values.hideLiveVideos, hideUpcomingStreams: values.hideUpcomingStreams,
+      stopWatchedAutoplay: values.stopWatchedAutoplay,
       watchedVideoThresholdPercent: Number(values.watchedThreshold),
       useReadableYellowCaptions: values.yellowCaptions, enableVideoMirrorButton: values.mirrorButton,
       enableLiveChatButton: values.liveChatButton,

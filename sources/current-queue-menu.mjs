@@ -1,5 +1,5 @@
 // Language: en-GB. Expose verified native actions for the current queue item.
-export function installCurrentQueueMenu({ document, window, preferences = {}, MutationObserver = window.MutationObserver }) {
+export function installCurrentQueueMenu({ document, window, preferences = {}, ownsVideoMenuAction, MutationObserver = window.MutationObserver }) {
   if (preferences.currentQueueMenu === false) return () => {};
   const panels = 'ytd-playlist-panel-renderer, yt-playlist-panel-renderer';
   const rows = 'ytd-playlist-panel-video-renderer, yt-playlist-panel-video-renderer';
@@ -147,8 +147,9 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
       if (Object.hasOwn(endpoint || {}, 'offlineVideoEndpoint') &&
           (!download || typeof download !== 'object' || download.videoId !== current.videoId)) return false;
       const edit = endpoint?.playlistEditEndpoint;
+      if (edit && item?.menuServiceItemRenderer?.icon?.iconType === 'WATCH_LATER' && edit.playlistId !== 'WL') return false;
       if (Array.isArray(edit?.actions)) for (const action of edit.actions) {
-        if (action?.action === 'ACTION_ADD_VIDEO' && action.addedVideoId !== current.videoId) return false;
+        if (action?.action === 'ACTION_ADD_VIDEO' && (edit.playlistId !== 'WL' || action.addedVideoId !== current.videoId)) return false;
         if (action?.action === 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID' &&
             (action.removedVideoId !== current.videoId || (edit.playlistId !== 'WL' &&
              (edit.playlistId !== data.playlistId || entries.filter(entry => entry.videoId === current.videoId).length !== 1)))) return false;
@@ -226,7 +227,7 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
       });
       if (players.length !== 1) return null;
       const rowModel = value.menu?.menuRenderer, panelModel = entry.menu?.menuRenderer;
-      const model = rowModel || panelModel || fallbackModel(data, entries, rowList, entry);
+      const model = rowModel || panelModel || (/^TLPQ[\w-]+$/.test(data.playlistId) && fallbackModel(data, entries, rowList, entry));
       const stamp = signature(model);
       if (rowModel && panelModel && rowModel !== panelModel && signature(panelModel) !== stamp) return null;
       // Recycled row and panel models can agree before their menu endpoints
@@ -309,7 +310,8 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
     }
   }
   function popupOpened(event) {
-    const popup = event.target?.closest?.(popupSelector);
+    const candidates = event.target?.closest?.('tp-yt-iron-dropdown')?.querySelectorAll(popupSelector);
+    const popup = event.target?.closest?.(popupSelector) || (candidates?.length === 1 && candidates[0]);
     if (!popup) return;
     followPopup(popup);
     const record = opening;
@@ -328,6 +330,7 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
       }
     }
     function validAction(target) {
+      if (ownsVideoMenuAction?.(popup, target)) return true;
       const row = target?.closest?.(actionSelector);
       if (!row) return !target?.closest?.('[role="menuitem"],button,a[href],[role="button"]');
       try {
@@ -354,6 +357,15 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
     if (popup && (event.target === popup || event.target === popup.closest('tp-yt-iron-dropdown'))) forgetPopup();
   }
   function unrelatedActivation(event) {
+    const popup = event.target?.closest?.(popupSelector);
+    if (opening && popup) {
+      const record = opening;
+      popupOpened(event);
+      if (records.get(record.row) !== record) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        return;
+      }
+    }
     if (opened && !opened.popup.contains(event.target)) followPopup(event.target?.closest?.(popupSelector));
     if (event.type === 'click' && opening && !opening.menu.contains(event.target)) opening = null;
     if (opened && !opened.popup.contains(event.target) &&
@@ -383,7 +395,8 @@ export function installCurrentQueueMenu({ document, window, preferences = {}, Mu
       }
     }
     if (!existing) current.row.removeAttribute(marker);
-    if (existing && existing.menu.isConnected && same(existing, current) && bound(existing)) return;
+    if (existing && existing.menu.isConnected && same(existing, current) && bound(existing) &&
+        (!existing.created || current.row.querySelectorAll('ytd-menu-renderer').length === 1)) return;
     release(current.row);
     if (!active()) return;
     const candidates = [...current.row.querySelectorAll('ytd-menu-renderer')].filter(menu => menu.closest(rows) === current.row);
@@ -451,8 +464,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         event.preventDefault(); event.stopImmediatePropagation(); release(record.row); schedule();
       } else opening = record;
     };
-    // Preserve native target handlers while stopping row-level navigation.
-    record.stop = event => event.stopPropagation();
+    // Run after native target handlers. A silent overlay must acquire the
+    // capture guard before a subsequent refresh can release its original row.
+    record.stop = event => {
+      event.stopPropagation();
+      if (opening !== record) return;
+      const matches = [...document.querySelectorAll(popupSelector)].filter(popup =>
+        visible(popup) && ownsPopup({ popup, record }));
+      if (matches.length === 1) popupOpened({ target: matches[0] });
+    };
     menu.addEventListener('click', record.guard, true); menu.addEventListener('keydown', record.guard, true);
     menu.addEventListener('click', record.stop);
     records.set(current.row, record);

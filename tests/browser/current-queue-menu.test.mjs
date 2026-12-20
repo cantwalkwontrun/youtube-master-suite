@@ -118,7 +118,8 @@ async function open(t, { suite = false, enabled = true, existing = false, define
             }); popup.append(row); }
           const dropdown = document.querySelector('tp-yt-iron-dropdown'); dropdown.hidden = false;
           dropdown.close = () => { dropdown.hidden = true; dropdown.dispatchEvent(new CustomEvent('iron-overlay-closed', { bubbles: true })); };
-          dropdown.append(popup); popup.dispatchEvent(new CustomEvent('yt-popup-opened', { bubbles: true }));
+          dropdown.append(popup);
+          if (f.popupEvent !== 'silent') (f.popupEvent === 'dropdown' ? dropdown : popup).dispatchEvent(new CustomEvent('yt-popup-opened', { bubbles: true }));
         }); this.append(button);
       }
       get data() { return this._data; }
@@ -654,4 +655,45 @@ test('all three queue observers release an empty nested miniplayer when it leave
   await page.waitForFunction(()=>[...observedSets.values()].filter(set=>set.has(emptyMini)).length>=3,null,{timeout:3500});
   await page.evaluate(()=>emptyMini.remove());
   await page.waitForFunction(()=>![...observedSets.values()].some(set=>set.has(emptyMini)),null,{timeout:3500});
+});
+
+for (const mode of ['silent', 'dropdown']) test('queue advance closes a stale ' + mode + ' popup', async t => {
+  const page = await open(t, { modelVariant: 'diagnostic' });
+  await page.evaluate(mode => { f.popupEvent = mode; }, mode);
+  await page.locator('[selected] ytd-menu-renderer button').click();
+  await page.locator('#native-popup').waitFor();
+  await page.evaluate(() => {
+    f.panel.data.currentIndex = 1;
+    f.rows.forEach((row,i) => {
+      row.data.selected = i === 1;
+      row.toggleAttribute('selected', row.data.selected);
+    });
+    window.dispatchEvent(new Event('yt-playlist-data-updated'));
+  });
+  await page.locator('#native-popup').waitFor({ state: 'hidden' });
+  assert.deepEqual(await page.evaluate(() => f.calls), []);
+});
+for (const missing of [true,false]) test('saved playlists never inherit removal from siblings, missing player list ' + missing, async t => {
+  const page = await open(t, { modelVariant: 'diagnostic' });
+  await page.evaluate(async missing => {
+    f.panel.data.playlistId = 'PLsaved';
+    f.player.getPlaylistId = () => missing ? '' : 'PLsaved';
+    f.rows[1].data.menu.menuRenderer.items[2].menuServiceItemRenderer.serviceEndpoint.playlistEditEndpoint.playlistId = 'PLsaved';
+    window.dispatchEvent(new Event('yt-playlist-data-updated'));
+    await new Promise(requestAnimationFrame);
+  }, missing);
+  assert.equal(await page.locator('[selected] ytd-menu-renderer button').count(), 0);
+});
+
+for (const destination of ['PLforeign','WL']) test('Watch Later menu requires the WL destination, supplied ' + destination, async t => {
+  const page = await open(t);
+  await page.evaluate(async playlistId => {
+    const row = f.rows[0].data;
+    row.menu.menuRenderer.items[0].menuServiceItemRenderer.serviceEndpoint = {
+      playlistEditEndpoint: { playlistId, actions: [{ action: 'ACTION_ADD_VIDEO', addedVideoId: row.videoId }] }
+    };
+    window.dispatchEvent(new Event('yt-playlist-data-updated'));
+    await new Promise(requestAnimationFrame);
+  }, destination);
+  assert.equal(await page.locator('[selected] ytd-menu-renderer button').count(), destination === 'WL' ? 1 : 0);
 });

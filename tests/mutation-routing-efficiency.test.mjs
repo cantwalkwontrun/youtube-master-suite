@@ -183,3 +183,23 @@ test('a directly observed detached child does not credit its later parent',()=>{
   r.dispatchMutations([{type:'attributes',target:child},{type:'childList',target:root,addedNodes:[child]}]);
   assert.deepEqual(r.events,[0]);
 });
+
+test('document root attributes stay local when merged with deep child and attribute requests', () => {
+  const root = { ownerDocument:{} };
+  const coverage = vm.runInNewContext(source.slice(source.indexOf('function mergeMutationOptions('),
+    source.indexOf('function mutationCoverageCovers(')) + source.slice(end, source.indexOf('const { checkOnly, selfTestMode }')) +
+    '\nbuildMutationCoverage', {document:{documentElement:root}});
+  const onRoot = options => ({registrations:new Map([[root, options]])});
+  const direct = onRoot({attributes:true, attributeFilter:['style','hidden']});
+  const children = onRoot({subtree:true, childList:true});
+  const split = coverage([children, direct]);
+  assert.equal(split.root, root);
+  assert.equal(split.registrations.get(root).attributes, false);
+  assert.deepEqual([...split.rootAttributes.attributeFilter], ['style','hidden']);
+  const shared = coverage([children, direct, onRoot({subtree:true, attributes:true, attributeFilter:['hidden']})]);
+  assert.deepEqual([...shared.rootAttributes.attributeFilter], ['style']);
+  assert.deepEqual([...shared.registrations.get(root).attributeFilter], ['hidden']);
+  const all = coverage([direct, onRoot({subtree:true, attributes:true})]);
+  assert.equal(all.rootAttributes, undefined);
+  assert.equal(all.registrations.get(root).attributeFilter, undefined);
+});

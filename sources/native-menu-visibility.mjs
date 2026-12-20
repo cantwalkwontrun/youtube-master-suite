@@ -84,6 +84,10 @@ export function installNativeMenuVisibility({ document, window, preferences = {}
         if(!Array.isArray(items)||!items.length||items.length>60)continue;
         const rows=[...popup.querySelectorAll(rowSelector)].filter(row=>row.closest(popupSelector)===popup &&
           (!row.closest('yt-download-list-item-view-model')||row.matches('yt-download-list-item-view-model')));
+        if (sheet && rows.some((row,i) => {
+          const label = row.textContent?.trim(), expected = items[i]?.listItemViewModel?.title?.content;
+          return label && expected && label !== expected && items.some(other => other?.listItemViewModel?.title?.content === label);
+        })) continue;
         if(rows.length!==items.length || rows.some((row,i)=>sheet ?
           !sheetBindingMatches(row,items[i]) || (items[i]?.downloadListItemViewModel ? !row.matches('yt-download-list-item-view-model') : !items[i]?.listItemViewModel||!row.matches('yt-list-item-view-model')) :
           model(row)!==(items[i]?.menuServiceItemRenderer||items[i]?.menuNavigationItemRenderer||items[i]?.menuServiceItemDownloadRenderer)))continue;

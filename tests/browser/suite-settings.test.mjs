@@ -613,7 +613,7 @@ test("Save persists validated custom colours but applies them only after reload"
   await page.locator("#ytms-viewer-hex").fill("abcdef");
   await page.locator("#ytms-owner-hex").fill("#FEDCBA");
   await saveFixtureSettings(page);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
   assert.equal(await page.locator('#ytms-reload-now').count(), 0);
   assert.equal(await colour(page, ".fixture-viewer"), "rgb(130, 163, 230)");
   assert.equal(await page.evaluate(key => JSON.parse(fixtureStorage.getItem(key)).values.viewerColour, KEY), "#ABCDEF");
@@ -642,11 +642,11 @@ test('one primary action follows effective draft differences, saved changes and 
   assert.equal(await action.textContent(), 'Save'); assert.equal(await action.isDisabled(), true);
   await page.locator('#ytms-hideShorts').uncheck();
   await saveFixtureSettings(page);
-  assert.equal(await action.textContent(), 'Reload now'); assert.equal(await action.isEnabled(), true);
+  assert.equal(await action.textContent(), 'Reload page'); assert.equal(await action.isEnabled(), true);
   await page.locator('#ytms-watchedThreshold').selectOption('95');
   assert.equal(await action.textContent(), 'Save');
   await page.locator('#ytms-watchedThreshold').selectOption('90');
-  assert.equal(await action.textContent(), 'Reload now');
+  assert.equal(await action.textContent(), 'Reload page');
   await page.locator('#ytms-hideShorts').check();
   assert.equal(await action.textContent(), 'Save');
   await saveFixtureSettings(page);
@@ -779,7 +779,7 @@ test('red settings accents remain readable in both themes and disabled Save stay
   }
 });
 
-test('pending reload survives Cancel and reopen, with inline confirmation before applying saved settings', async t => {
+test('pending reload survives Cancel and reopen, and applies in one click', async t => {
   const page = await openFixture(t);
   await openPanel(page);
   await page.getByRole('tab', { name: 'Feed', exact: true }).click();
@@ -788,33 +788,28 @@ test('pending reload survives Cancel and reopen, with inline confirmation before
   await page.locator('#ytms-cancel-panel').click();
   await openPanel(page);
   const action = page.locator('#ytms-save-preview');
-  assert.equal(await action.textContent(), 'Reload now');
+  assert.equal(await action.textContent(), 'Reload page');
   assert.match(await page.locator('#ytms-settings-status').textContent(), /waiting for reload/);
   let nativeDialogs = 0;
   page.on('dialog', async dialog => { nativeDialogs++; await dialog.dismiss(); });
-  await saveFixtureSettings(page);
-  assert.equal(nativeDialogs, 0);
-  assert.equal(await page.locator('#ytms-reload-confirmation').isVisible(), true);
-  assert.match(await page.locator('#ytms-reload-message').textContent(), /restart the current page and video/);
-  await page.locator('#ytms-cancel-reload').click();
   assert.equal(await page.locator('#ytms-reload-confirmation').isVisible(), false);
-  assert.equal(await action.textContent(), 'Reload now');
+  assert.equal(await action.textContent(), 'Reload page');
   assert.equal(await page.locator('#ytms-settings-dialog').isVisible(), true);
   await page.getByRole('tab', { name: 'Feed', exact: true }).click();
   await page.locator('#ytms-hideMixes').uncheck();
   assert.equal(await action.textContent(), 'Save');
   await page.locator('#ytms-cancel-panel').click();
   await openPanel(page);
-  assert.equal(await action.textContent(), 'Reload now');
-  await saveFixtureSettings(page);
-  await Promise.all([page.waitForNavigation(), page.locator('#ytms-confirm-reload').click()]);
+  assert.equal(await action.textContent(), 'Reload page');
+  await Promise.all([page.waitForNavigation(), action.click()]);
+  assert.equal(nativeDialogs, 0);
   await healthy(page);
   await openPanel(page);
   assert.equal(await action.textContent(), 'Save'); assert.equal(await action.isDisabled(), true);
 });
 
 for (const [mode, selector] of [['page', '#page-fullscreen'], ['player', '.ytp-fullscreen-button']])
-test(`fullscreen reload confirmation stays responsive without native prompts (${mode})`, { timeout: 20000 }, async t => {
+test(`fullscreen reload stays responsive without native prompts (${mode})`, { timeout: 20000 }, async t => {
   const page = await openFixture(t, { theatreMode: false, fullscreenComments: false });
   await page.locator(selector).click();
   await page.waitForFunction(() => Boolean(document.fullscreenElement));
@@ -823,29 +818,25 @@ test(`fullscreen reload confirmation stays responsive without native prompts (${
   await page.locator('#ytms-fullscreenComments').check();
   const action = page.locator('#ytms-save-preview');
   await saveFixtureSettings(page);
-  assert.equal(await action.textContent(), 'Reload now');
+  assert.equal(await action.textContent(), 'Reload page');
   let nativeDialogs = 0;
   page.on('dialog', async dialog => { nativeDialogs++; await dialog.dismiss(); });
-  await saveFixtureSettings(page);
   assert.equal(nativeDialogs, 0, 'Fullscreen reload must not open a blocking browser prompt');
-  assert.equal(await page.locator('#ytms-reload-confirmation').isVisible(), true);
   assert.equal(await page.evaluate(() => new Promise(resolve => setTimeout(() => resolve(true), 25))), true);
   assert.equal(await page.evaluate(() => Boolean(document.fullscreenElement)), true);
-  await page.keyboard.press('Escape');
-  await page.locator('#ytms-reload-confirmation').waitFor({ state: 'hidden' });
-  assert.equal(await page.locator('#ytms-settings-dialog').isVisible(), true);
-  assert.equal(await action.textContent(), 'Reload now');
+  await Promise.all([page.waitForNavigation(), action.click()]);
+  await healthy(page);
+  assert.equal(nativeDialogs, 0);
   assert.equal(await page.evaluate(key => JSON.parse(fixtureStorage.getItem(key)).values.fullscreenComments, KEY), true);
 });
 
-test('enabling fullscreen comments and confirming reload applies the saved feature', { timeout: 20000 }, async t => {
+test('enabling fullscreen comments and reloading applies the saved feature', { timeout: 20000 }, async t => {
   const page = await openFixture(t, { theatreMode: false, fullscreenComments: false });
   await openPanel(page);
   await page.getByRole('tab', { name: 'Layout', exact: true }).click();
   await page.locator('#ytms-fullscreenComments').check();
   await saveFixtureSettings(page);
-  await saveFixtureSettings(page);
-  await Promise.all([page.waitForNavigation(), page.locator('#ytms-confirm-reload').click()]);
+  await Promise.all([page.waitForNavigation(), page.locator('#ytms-save-preview').click()]);
   await healthy(page);
   await page.locator('#page-fullscreen').click();
   await page.waitForFunction(() => document.fullscreenElement === document.documentElement &&
@@ -857,14 +848,13 @@ test('enabling fullscreen comments and confirming reload applies the saved featu
   assert.equal(await page.evaluate(() => document.fullscreenElement === document.documentElement), true);
 });
 
-test('editing preferences cancels an open reload confirmation without discarding the draft', async t => {
+test('editing preferences updates the pending reload action without discarding the draft', async t => {
   const page = await openFixture(t);
   await openPanel(page);
   await page.getByRole('tab', { name: 'Feed', exact: true }).click();
   await page.locator('#ytms-hideShorts').uncheck();
   await saveFixtureSettings(page);
-  await saveFixtureSettings(page);
-  assert.equal(await page.locator('#ytms-reload-confirmation').isVisible(), true);
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
   await page.locator('#ytms-hideMixes').uncheck();
   assert.equal(await page.locator('#ytms-reload-confirmation').isVisible(), false);
   assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Save');
@@ -872,21 +862,20 @@ test('editing preferences cancels an open reload confirmation without discarding
   assert.equal(await page.evaluate(key => JSON.parse(fixtureStorage.getItem(key)).values.hideMixes, KEY), true);
 });
 
-test('reload confirmation revalidates an undelivered external save or clear before navigating', async t => {
+test('Reload page revalidates an undelivered external save or clear before navigating', async t => {
   for (const external of [null, JSON.stringify({ version: 1, values: { hideMixes: false } })]) {
     const page = await openFixture(t);
     await openPanel(page);
     await page.getByRole('tab', { name: 'Feed', exact: true }).click();
     await page.locator('#ytms-hideShorts').uncheck();
     await saveFixtureSettings(page);
-    await saveFixtureSettings(page);
-    assert.equal(await page.locator('#ytms-reload-confirmation').isVisible(), true);
+    assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
     await page.evaluate(({ key, external }) => {
       if (external === null) fixtureStorage.removeItem(key); else fixtureStorage.setItem(key, external);
     }, { key: KEY, external });
     let navigations = 0;
     page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
-    await page.locator('#ytms-confirm-reload').click();
+    await page.locator('#ytms-save-preview').click();
     assert.equal(navigations, 0);
     assert.equal(await page.locator('#ytms-reload-confirmation').isVisible(), false);
     assert.equal(await page.locator('#ytms-settings-dialog').isVisible(), true);
@@ -894,19 +883,18 @@ test('reload confirmation revalidates an undelivered external save or clear befo
   }
 });
 
-test('a delivered cross-window settings change cancels an open reload confirmation', async t => {
+test('a delivered cross-window settings change updates the pending reload action', async t => {
   const page = await openFixture(t);
   await openPanel(page);
   await page.getByRole('tab', { name: 'Feed', exact: true }).click();
   await page.locator('#ytms-hideShorts').uncheck();
   await saveFixtureSettings(page);
-  await saveFixtureSettings(page);
-  assert.equal(await page.locator('#ytms-reload-confirmation').isVisible(), true);
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
   const other = await page.context().newPage();
   await other.goto(WATCH_URL); await healthy(other);
   const external = JSON.stringify({ version: 1, values: { hideMixes: false } });
   await other.evaluate(({ key, external }) => fixtureStorage.setItem(key, external), { key: KEY, external });
-  await page.waitForFunction(() => document.getElementById('ytms-reload-confirmation')?.hidden === true);
+  await page.waitForFunction(() => document.getElementById('ytms-hideMixes')?.checked === false);
   assert.equal(await page.locator('#ytms-settings-dialog').isVisible(), true);
   assert.equal(await page.locator('#ytms-hideMixes').isChecked(), false);
   assert.equal(await page.evaluate(key => fixtureStorage.getItem(key), KEY), external);
@@ -928,7 +916,7 @@ test('failed settings writes keep the unsaved Save action and permit a successfu
   assert.equal(await page.evaluate(key => fixtureStorage.getItem(key), KEY), null);
   await page.evaluate(() => window.restoreFixtureStorage());
   await saveFixtureSettings(page);
-  assert.equal(await action.textContent(), 'Reload now');
+  assert.equal(await action.textContent(), 'Reload page');
   assert.equal(await page.evaluate(key => JSON.parse(fixtureStorage.getItem(key)).values.hideShorts, KEY), false);
 });
 
@@ -942,11 +930,11 @@ test('invalid colour text cannot trigger reload and equivalent normalised colour
   await page.locator('#ytms-viewer-hex').fill('#FEDCBA');
   assert.equal(await action.isEnabled(), true);
   await saveFixtureSettings(page);
-  assert.equal(await action.textContent(), 'Reload now');
+  assert.equal(await action.textContent(), 'Reload page');
   await page.locator('#ytms-viewer-hex').fill('#zzzzzz');
   assert.equal(await action.textContent(), 'Save'); assert.equal(await action.isDisabled(), true);
   await page.locator('#ytms-viewer-hex').fill('fedcba');
-  assert.equal(await action.textContent(), 'Reload now'); assert.equal(await action.isEnabled(), true);
+  assert.equal(await action.textContent(), 'Reload page'); assert.equal(await action.isEnabled(), true);
   await page.locator('#ytms-viewer-hex').fill('abcdef');
   assert.equal(await action.textContent(), 'Save'); assert.equal(await action.isEnabled(), true);
   await saveFixtureSettings(page);
@@ -957,11 +945,11 @@ test('opening settings recognises saved preferences changed after startup as not
   const page = await openFixture(t);
   await page.evaluate(key => fixtureStorage.setItem(key, JSON.stringify({ version: 1, values: { hideShorts: false } })), KEY);
   await openPanel(page);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
   assert.equal(await page.locator('#ytms-save-preview').isEnabled(), true);
   await page.locator('#ytms-cancel-panel').click();
   await openPanel(page);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
 });
 
 test('clean settings reconcile external writes, clears and corner changes without polling or automatic reload', async t => {
@@ -972,7 +960,7 @@ test('clean settings reconcile external writes, clears and corner changes withou
   await other.goto(WATCH_URL); await healthy(other);
   await other.evaluate(key => fixtureStorage.setItem(key, JSON.stringify({ version: 1, values: { hideShorts: false } })), KEY);
   await page.waitForFunction(() => document.getElementById('ytms-hideShorts').checked === false);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
   assert.match(await page.locator('#ytms-settings-status').textContent(), /changed in another window/);
   await other.evaluate(() => fixtureStorage.clear());
   await page.waitForFunction(() => document.getElementById('ytms-hideShorts').checked === true);
@@ -985,7 +973,7 @@ test('clean settings reconcile external writes, clears and corner changes withou
   assert.equal(await page.locator('#ytms-settings-dialog').isVisible(), true);
   await other.evaluate(key => fixtureStorage.setItem(key, JSON.stringify({ version: 1, values: { hideShorts: false } })), KEY);
   await page.waitForFunction(() => document.getElementById('ytms-hideShorts').checked === false);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now', 'other unapplied changes still require reload');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page', 'other unapplied changes still require reload');
 });
 
 test('a live miniplayer corner change does not request reload when settings are opened', async t => {
@@ -1009,7 +997,7 @@ test('a live miniplayer corner change does not request reload when settings are 
   await page.getByRole('tab', { name: 'Feed', exact: true }).click();
   await page.locator('#ytms-hideShorts').uncheck();
   await saveFixtureSettings(page);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now', 'unapplied non-corner change still requires reload');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page', 'unapplied non-corner change still requires reload');
 });
 
 test('a corner saved in settings still requires reload until the miniplayer applies it', async t => {
@@ -1018,11 +1006,11 @@ test('a corner saved in settings still requires reload until the miniplayer appl
   await page.getByRole('tab', { name: 'Miniplayer', exact: true }).click();
   await page.locator('#ytms-corner').selectOption('bottom-left');
   await saveFixtureSettings(page);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
   assert.equal(await page.locator('#ytms-save-preview').isEnabled(), true);
   await page.locator('#ytms-cancel-panel').click();
   await openPanel(page);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
 });
 
 test('a cross-tab settings save followed by its corner event clears a stale reload action', async t => {
@@ -1051,7 +1039,7 @@ test('a disabled miniplayer can synchronise its corner without masking enablemen
   await page.getByRole('tab', { name: 'Miniplayer', exact: true }).click();
   await page.locator('#ytms-miniplayerEnabled').check();
   await saveFixtureSettings(page);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
 });
 
 test('external saves preserve dirty and invalid inputs while blocking overwrites until Cancel and reopen', async t => {
@@ -1078,7 +1066,7 @@ test('external saves preserve dirty and invalid inputs while blocking overwrites
   await openPanel(page);
   assert.equal(await page.locator('#ytms-viewer-hex').inputValue(), '#123456');
   assert.equal(await page.locator('#ytms-hideMixes').isChecked(), false);
-  assert.equal(await action.textContent(), 'Reload now'); assert.equal(await action.isEnabled(), true);
+  assert.equal(await action.textContent(), 'Reload page'); assert.equal(await action.isEnabled(), true);
 });
 
 test('primary action preflight catches undelivered storage changes before saving or reloading', async t => {
@@ -1099,7 +1087,7 @@ test('primary action preflight catches undelivered storage changes before saving
   assert.equal(await page.evaluate(key => fixtureStorage.getItem(key), KEY), externalRecord);
   await page.locator('#ytms-cancel-panel').click();
   await openPanel(page);
-  assert.equal(await action.textContent(), 'Reload now');
+  assert.equal(await action.textContent(), 'Reload page');
   await page.evaluate(key => fixtureStorage.removeItem(key), KEY);
   let confirmations = 0;
   page.on('dialog', dialog => { confirmations++; return dialog.dismiss(); });
@@ -1305,6 +1293,22 @@ test("Extensions remains theme-adaptive, keyboard-accessible and contained in a 
   assert.equal(await page.locator('#ytms-section-extensions .extension-card').count(), 4);
 });
 
+test('very short settings windows scroll from the first control to Save without collapsing content', async t => {
+  const page = await openFixture(t);
+  await openPanel(page);
+  const dialog = page.locator('#ytms-settings-dialog');
+  for (const [width,height] of [[640,360],[480,320],[320,256]]) {
+    await page.setViewportSize({width,height});
+    await page.getByRole('tab',{name:'Feed', exact:true}).click();
+    assert.ok(await dialog.locator('.content').evaluate(node => node.clientHeight >= 160));
+    const save = page.locator('#ytms-save-preview');
+    await save.scrollIntoViewIfNeeded();
+    const box = await save.boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= height);
+    assert.ok(await dialog.evaluate(node => node.scrollTop > 0));
+  }
+});
+
 test("fixed panel stays inside a short viewport and scrolls content independently of its footer", async t => {
   const page = await openFixture(t, undefined, { width: 640, height: 400 });
   await openPanel(page);
@@ -1416,7 +1420,7 @@ test('live and upcoming card controls are independent, cancellable and only pers
   assert.equal(saved.hideLiveVideos, true);
   assert.equal(saved.hideUpcomingStreams, false);
   assert.equal(saved.hideChat, false);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(), 'Reload page');
   assert.equal(await page.evaluate(() => liveSettingVideo === document.querySelector('#movie_player video')), true);
   await page.reload();
   await healthy(page);
@@ -1528,7 +1532,7 @@ test('fullscreen action-strip setting defaults off and changes the strip only af
   assert.equal(await action.isDisabled(), true, 'Reverting the draft must not enable Save');
   await toggle.check();
   await saveFixtureSettings(page);
-  assert.equal(await action.textContent(), 'Reload now');
+  assert.equal(await action.textContent(), 'Reload page');
   assert.equal(await page.locator('#ytms-settings-status').textContent(), 'Saved. Please reload this page.');
   assert.equal(await strip.evaluate(node => getComputedStyle(node).display !== 'none'), true, 'Saving must not alter the running configuration');
   assert.deepEqual(await page.evaluate(key => {
@@ -1899,9 +1903,9 @@ test('custom submenu settings persist as a tree and clean drafts remain clean af
   const values=await page.evaluate(key=>JSON.parse(fixtureStorage.getItem(key)).values,KEY);
   assert.deepEqual(values.menuLayout.nodes.find(node=>node.id==='submenu-1'),{id:'submenu-1',name:'Research',parent:'root'});
   assert.deepEqual(values.menuLayout.nodes.find(node=>node.id==='share'),{id:'share',parent:'submenu-1',visible:false});
-  assert.equal(await page.locator('#ytms-save-preview').textContent(),'Reload now');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(),'Reload page');
   await page.locator('#ytms-cancel-panel').click();await openPanel(page);
-  assert.equal(await page.locator('#ytms-save-preview').textContent(),'Reload now','saved layout clones must not count as unsaved changes');
+  assert.equal(await page.locator('#ytms-save-preview').textContent(),'Reload page','saved layout clones must not count as unsaved changes');
   await page.getByRole('tab',{name:'Interface',exact:true}).click();await page.locator('#ytms-video-menu-settings > summary').click();
   await page.locator('#ytms-menu-location').selectOption('submenu-1');
   await page.locator('#ytms-submenu-name').fill('');
@@ -1951,7 +1955,7 @@ for (const competing of [false, true]) test(`Retry save repairs only the protect
     assert.equal(state.confirmation, null);
   } else {
     assert.deepEqual(JSON.parse(state.confirmation), { revision: state.revision, value: main });
-    assert.equal(await save.textContent(), 'Reload now');
+    assert.equal(await save.textContent(), 'Reload page');
   }
 });
 
@@ -1989,7 +1993,7 @@ for (const reload of [true, false]) test('interrupted confirmation with ' + (rel
     await page.waitForFunction(() => fixtureGMStorage.getItem('yt-master-suite.scroll-miniplayer.corner.v1') === 'bottom-left');
   }
   await save.click();
-  await page.waitForFunction(() => document.querySelector('#ytms-save-preview').textContent === 'Reload now');
+  await page.waitForFunction(() => document.querySelector('#ytms-save-preview').textContent === 'Reload page');
   assert.equal(await page.evaluate(key => JSON.parse(GM_getValue(key)).value === fixtureGMStorage.getItem('yt-master-suite.settings.v1'), receipt), true);
   if (!reload) assert.equal(await page.locator('#ytms-corner').inputValue(), 'bottom-left');
 });
@@ -2017,6 +2021,47 @@ test('dual receipt failure leaves original settings recoverable after reload', a
   await page.reload();
   await change();
   await save.click();
-  await page.waitForFunction(()=>document.querySelector('#ytms-save-preview').textContent==='Reload now',null,{timeout:5000});
+  await page.waitForFunction(()=>document.querySelector('#ytms-save-preview').textContent==='Reload page',null,{timeout:5000});
   assert.equal(JSON.parse(await read()).values.menuShowHype,true);
+});
+
+test('post-write edits remain a savable draft until confirmed separately', async t => {
+  const page = await openFixture(t, {hideCommentControls:true,compactComments:true});
+  await openPanel(page);
+  await page.evaluate(() => {
+    const request = navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request = async (...args) => {
+      const result = await request(...args);
+      if (args[0] === 'yt-master-suite.settings-write.v1' && !window.finishSave)
+        await new Promise(resolve => { window.finishSave = resolve; });
+      return result;
+    };
+  });
+  await page.locator('#ytms-compactComments').uncheck();
+  await page.locator('#ytms-save-preview').click();
+  await page.waitForFunction(() => !!window.finishSave);
+  await page.locator('#ytms-hideCommentControls').uncheck();
+  await page.evaluate(() => window.finishSave());
+  await page.locator('#ytms-save-preview[aria-busy=true]').waitFor({state:'detached'});
+  assert.equal(await page.locator('#ytms-save-preview').getAttribute('data-action'), 'save');
+  assert.equal(await page.evaluate(key => JSON.parse(fixtureGMStorage.getItem(key)).values.hideCommentControls, KEY), true);
+  await saveFixtureSettings(page);
+  assert.equal(await page.evaluate(key => JSON.parse(fixtureGMStorage.getItem(key)).values.hideCommentControls, KEY), false);
+});
+
+test('synthetic checkbox changes cannot piggyback on a real Save', async t => {
+  const page = await openFixture(t,{hideCommentControls:true, hideShorts:true});
+  await openPanel(page);
+  await page.evaluate(() => {
+    for (const id of ['hideCommentControls','hideShorts']) {
+      const box = document.getElementById('ytms-'+id);
+      box.click();
+      box.checked = false; box.dispatchEvent(new Event('change',{bubbles:true})); box.checked = true;
+    }
+  });
+  await page.locator('#ytms-compactComments').uncheck();
+  await saveFixtureSettings(page);
+  const values = await page.evaluate(key => JSON.parse(fixtureGMStorage.getItem(key)).values,KEY);
+  assert.equal(values.hideShorts, true);
+  assert.equal(values.hideCommentControls, true);
 });

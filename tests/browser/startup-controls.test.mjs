@@ -116,7 +116,14 @@ for (const diagnostics of [false, true]) test('shared observers preserve origina
   const result = await page.evaluate(async () => {
     document.documentElement.setAttribute('data-yt-master-runtime-errors', JSON.stringify([{module:'suiteSettings'}]));
     const support = window.testSupport.snapshot();
+    document.documentElement.removeAttribute('data-yt-master-runtime-errors');
     const Observer = window.testObserver;
+    const invalid = new Observer(() => {});
+    try { invalid.observe(null, {childList:true}); throw Error('Expected a TypeError'); }
+    catch (error) { if (!(error instanceof TypeError)) throw error; }
+    if (invalid.active || invalid.registrations.size) throw Error('Failed registration remained active');
+    invalid.observe(document.body, {childList:true});
+    invalid.disconnect();
     const a = document.createElement('div'), b = document.createElement('div');
     const child = a.appendChild(document.createElement('span'));
     const opts = {attributes:true,subtree:true};
@@ -153,4 +160,23 @@ for (const diagnostics of [false, true]) test('shared observers preserve origina
     return {seen, routed, modules:support.health.modules.length, errors:support.runtimeErrors.total};
   });
   assert.deepEqual(result,{seen:['original','child'],routed:[['before',1],['after',1]],modules:8,errors:1});
+});
+
+test('optional runtime faults fail health checks at readiness and teardown', async t => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.setContent('<html></html>');
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-yt-master-suite', JSON.stringify({healthy:true, ready:true, initialisedModules:[]}));
+  });
+  const inject = () => page.evaluate(() => document.documentElement.setAttribute(
+    'data-yt-master-runtime-errors', JSON.stringify([{module:'suiteSettings', operation:'optional controls'}])));
+  await inject();
+  await assert.rejects(waitForSuiteHealth(page, 0), /unexpected runtime errors/);
+  await page.evaluate(() => document.documentElement.removeAttribute('data-yt-master-runtime-errors'));
+  await waitForSuiteHealth(page, 0);
+  await inject();
+  await assert.rejects(page.close(), /unexpected runtime errors/);
+  assert.equal(page.isClosed(), true);
 });

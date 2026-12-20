@@ -21,10 +21,15 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
     // marker from its initial protected receipt. Existing tabs cannot do this.
     if (getCoordinationStorage().getItem(key) === null) {
       recoveryReceipt = getValue(key, null);
-      if (recoverInterrupted) initialProof = getValue(recoveryKey, null);
     }
+    // Only recover the exact journal seen at startup.
+    if (recoverInterrupted) initialProof = getValue(recoveryKey, null);
   } catch { /* The settings remain readable if coordination storage is unavailable. */ }
+  // Only the temporary marker can authorise rolling back a staged write.
+  // A completed UUID may already have newer protected data in another tab.
+  const pendingPrefix = 'pending:';
   function matchingProof(revision, value, previous, includeMissing = false) {
+    if (revision?.startsWith(pendingPrefix)) revision = revision.slice(pendingPrefix.length);
     if (!recoverInterrupted || (!includeMissing && !revision)) return null;
     const proof = getValue(recoveryKey, null);
     if (typeof proof !== 'string' || !proof) return null;
@@ -43,10 +48,15 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
     try {
       return await locks.request(key, { signal: controller.signal }, () => coordinate(() => {
         let coordination, revision, rawReceipt, before, next, replacedProof, staged;
-        const restoreRevision = () => {
+        let missingReviewed = false;
+        const restoreRevision = (reapproved = false) => {
           if (coordination.getItem(key) !== next) return false;
+          if (next === revision) return true;
           if (replacedProof && staged && getValue(recoveryKey, null) === staged) setValue(recoveryKey, replacedProof);
-          if (revision === null) coordination.removeItem(key);
+          if (missingReviewed && !reapproved) {
+            coordination.removeItem(key);
+            recoveryReceipt = rawReceipt;
+          } else if (revision === null) coordination.removeItem(key);
           else coordination.setItem(key, revision);
           return true;
         };
@@ -73,8 +83,39 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
           revision = coordination.getItem(key);
           rawReceipt = getValue(key, null);
           before = getMainRecord();
+          if (protectWrite && recoverInterrupted && !review && revision?.startsWith(pendingPrefix)) {
+            const id = revision.slice(pendingPrefix.length);
+            const proof = JSON.parse(initialProof);
+            if (!id || !proof || proof.revision !== id || proof.previous !== rawReceipt ||
+                proof.receipt !== JSON.stringify({ revision: id, value: proof.value }) ||
+                getValue(recoveryKey, null) !== initialProof || getMainRecord() !== before ||
+                getValue(key, null) !== rawReceipt || coordination.getItem(key) !== revision) return conflict();
+            const previous = JSON.parse(rawReceipt);
+            if (proof.value === before) {
+              // The record landed. Resume confirmation through the normal proof checks.
+              coordination.setItem(key, id);
+              revision = id;
+            } else if (rawReceipt === null ? proof.original === before : previous?.value === before && previous.revision) {
+              // The record never landed. A first save has no committed UUID.
+              revision = previous?.revision ?? null;
+              if (revision === null) coordination.removeItem(key);
+              else coordination.setItem(key, revision);
+            } else return conflict();
+            if (coordination.getItem(key) !== revision) return conflict();
+          }
           // Validate a reviewed script under the lock before repairing any receipt.
           // An edit replaces the pending script without ever enabling its old contents.
+          if (!review && !retry && recoverInterrupted && revision === null && initialProof &&
+              recoveryReceipt === rawReceipt) {
+            const proof = matchingProof(null, before, rawReceipt, true);
+            if (proof && JSON.stringify(proof) === initialProof) {
+              if (coordination.getItem(key) !== null || getMainRecord() !== before ||
+                  getValue(key, null) !== rawReceipt) return conflict();
+              coordination.setItem(key, proof.revision);
+              revision = coordination.getItem(key);
+              if (revision !== proof.revision) return conflict();
+            }
+          }
           if (review) {
             if (before !== review.expected) return { ...conflict(),
               error: 'Saved JavaScript changed in another tab. Copy any edits you want to keep, then choose Reload saved code.' };
@@ -116,8 +157,14 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
           }
           const committed = JSON.parse(rawReceipt);
           if (revision === null && committed && committed.value === before && rawReceipt === recoveryReceipt) {
-            coordination.setItem(key, committed.revision);
-            revision = coordination.getItem(key);
+            // Never make paused code runnable while replacing or disabling it.
+            if (review && !retry && !replacedProof) {
+              missingReviewed = true;
+              revision = committed.revision;
+            } else {
+              coordination.setItem(key, committed.revision);
+              revision = coordination.getItem(key);
+            }
           }
           recoveryReceipt = null;
           if (replacedProof) {
@@ -132,8 +179,12 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
 
           // Publish only an opaque revision before writing. A stale cache cannot
           // pass until both its private receipt and its actual record agree.
-          next = newRevision();
-          coordination.setItem(key, next);
+          const commitId = newRevision();
+          // Stage the proof before publishing a pending marker. Otherwise a
+          // crash before prepare() would leave a reservation with no proof.
+          const deferReservation = protectWrite && recoverInterrupted && !review;
+          next = deferReservation ? revision : commitId;
+          if (!deferReservation) coordination.setItem(key, next);
           if (coordination.getItem(key) !== next) return conflict();
           let prepared = false, preparedValue;
           const prepare = value => {
@@ -141,24 +192,37 @@ export function createSettingsWriteGuard({ locks, getCoordinationStorage, getVal
             if (value === before) return; // Includes rollback to the original.
             if (coordination.getItem(key) !== next || getMainRecord() !== before ||
                 getValue(key, null) !== rawReceipt) throw Error('Settings changed before writing');
-            const receipt = JSON.stringify({ revision: next, value });
-            staged = JSON.stringify({ revision: next, value, previous: rawReceipt, receipt });
+            const receipt = JSON.stringify({ revision: commitId, value });
+            staged = JSON.stringify({ revision: commitId, value, previous: rawReceipt, receipt,
+              ...(rawReceipt === null && !review ? { original: before } : {}) });
             setValue(recoveryKey, staged);
             if (getValue(recoveryKey, null) !== staged || coordination.getItem(key) !== next ||
                 getMainRecord() !== before || getValue(key, null) !== rawReceipt) throw Error('Cannot protect changes');
+            if (deferReservation) {
+              next = pendingPrefix + commitId;
+              coordination.setItem(key, next);
+              if (coordination.getItem(key) !== next) throw Error('Cannot reserve changes');
+            }
             preparedValue = value;
             prepared = true;
           };
           const result = protectWrite ? protectWrite(prepare, write) : write();
           const after = getMainRecord();
           if (after === before) {
-            if (!restoreRevision()) return conflict();
+            if (!restoreRevision(!!result?.ok)) return conflict();
           } else {
             // A storage adapter can catch a failed preparation and return a
             // failure result while another writer has changed the record.
             if (protectWrite && (!prepared || preparedValue !== after)) return conflict();
+            if (next !== commitId) {
+              if (coordination.getItem(key) !== next || getValue(recoveryKey, null) !== staged ||
+                  getValue(key, null) !== rawReceipt || getMainRecord() !== after) return conflict();
+              coordination.setItem(key, commitId);
+              next = commitId;
+            }
             const receipt = JSON.stringify({ revision: next, value: after });
-            pendingReceipt = { revision: next, value: after, previous: rawReceipt, receipt };
+            // Keep the exact staged proof, including the original value for first-save retries.
+            pendingReceipt = staged ? JSON.parse(staged) : { revision: next, value: after, previous: rawReceipt, receipt };
             if (!confirmReceipt(after, receipt)) return rememberFailure();
             pendingReceipt = null;
           }

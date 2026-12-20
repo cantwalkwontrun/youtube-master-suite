@@ -55,7 +55,7 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
       const list = choices[action];
       if (!list.length || list.some(value => value.signature !== list[0].signature || value.header !== list[0].header)) return null;
       const previous = groups.get(panel)?.[action];
-      const visible = list.filter(value => value.menu.parentElement.getClientRects().length);
+      const visible = list.filter(value => painted(value.menu.parentElement));
       selected[action] = visible.find(value => value.menu === previous?.menu) || visible[0] || list.find(value => value.menu === previous?.menu) || list[0];
     }
     return selected.save.header === selected.clear.header && selected.save.playlistId === selected.clear.playlistId ? { ...selected, sources:[...choices.save,...choices.clear] } : null;
@@ -106,6 +106,9 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
     if (paused() || groups.get(group.panel) !== group || !group.wrap.isConnected || group.wrap.parentElement !== group.place.parent ||
         group.panel.closest('ytd-app') !== group.app || visible && (!expanded(group) || !painted(group.button) ||
         !samePlacement(group.place, placement(group.panel, group.clear)) || group.place.toggle && !painted(group.panel))) return false;
+    const current = findActions(group.panel);
+    if (!current || !same(group.save,current.save) || !same(group.clear,current.clear) ||
+        current.sources.length !== group.sources.length || current.sources.some((source,i) => !same(group.sources[i],source))) return false;
     return group.actions.length === 2 && group.actions.every(action => model(action.row) === action.item && group.popup.contains(action.row) && same(action,proof(action.menu))) && !paused() && groups.get(group.panel) === group;
   }
   function canActivate(group) {
@@ -249,7 +252,7 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
       group.wrap.hidden = !show;
       panel.toggleAttribute('data-ytms-queue-menu-in-info-bar', ready);
     }
-    if (ready) { for (const source of group.sources) if (!source.menu.hasAttribute(sourceMarker)) source.menu.setAttribute(sourceMarker,''); if(!panel.hasAttribute(marker))panel.setAttribute(marker,''); layout(group); }
+    if (ready && (place.toggle || painted(group.button))) { for (const source of group.sources) if (!source.menu.hasAttribute(sourceMarker)) source.menu.setAttribute(sourceMarker,''); if(!panel.hasAttribute(marker))panel.setAttribute(marker,''); layout(group); }
     else { if(group.open)close(group); for (const source of group.sources) source.menu.removeAttribute(sourceMarker); panel.removeAttribute(marker); }
   }
   function refresh() {
@@ -295,6 +298,7 @@ export function installQueueHeaderActions({ document, window, preferences = {}, 
       targets.set(panel,{childList:true,attributes:true,attributeFilter:['within-miniplayer','hidden','collapsed','inert','aria-hidden']});
       for(const root of panel.querySelectorAll(':scope > #container'))targets.set(root,{childList:true});
       for(const header of panel.querySelectorAll('.header.ytd-playlist-panel-renderer'))if(header.closest(panels)===panel)targets.set(header,{childList:true,subtree:true,characterData:true});
+      for (const slot of panel.querySelectorAll(slots)) targets.set(slot,{childList:true,attributes:true,attributeFilter:['class','style','aria-hidden','hidden','inert']});
       const current=findActions(panel); if(paused()||request!==generation)return; if(current){seen.add(panel);install(panel,current);const group=groups.get(panel);if(group)targets.set(group.popup,{childList:true,subtree:true,characterData:true});}
     }
     if(paused()||request!==generation)return;

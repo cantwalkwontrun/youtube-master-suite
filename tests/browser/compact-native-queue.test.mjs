@@ -767,11 +767,11 @@ test('a native-rejected real video drag cannot become a playback click', async t
   assert.equal((await state(page)).height,491);
 });
 
-test('an accepted native drag clears its own click flag before keyboard and ordinary clicks', async t => {
+for (const y of [450,601]) test('an accepted native drag clears its own click flag before keyboard and ordinary clicks at ' + y, async t => {
   const page = await open(t);
   const box = await page.locator('video').boundingBox();
-  await page.mouse.move(box.x + 200,450); await page.mouse.down();
-  await page.mouse.move(box.x + 210,450); await page.mouse.up();
+  await page.mouse.move(box.x + 200,y); await page.mouse.down();
+  await page.mouse.move(box.x + 210,y); await page.mouse.up();
   assert.deepEqual(await page.evaluate(() => compactFixture.reads.map(read => read.phase)),['drag-start','move','end']);
   assert.equal(await page.evaluate(() => compactFixture.clicks.video),0);
   // No intervening pointerdown can reset the native accepted-drag flag here.

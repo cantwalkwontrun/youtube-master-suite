@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Comment Cleaner
 // @namespace    cantwalkwontrun.youtube.comment-cleaner
-// @version      1.38
+// @version      1.39
 // @description  Cleans YouTube comments, prevents stale comments across SPA navigation, preserves replies, compacts spacing, and colours commenter/uploader names.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -357,6 +357,21 @@
     return videoIds;
   };
 
+  // The guard sets visibility and opacity on the comments host itself.
+  // Native ancestor hiding still applies, even while that guard is active.
+  const activeCommentsSurface = (comments, watch) => {
+    const owner = comments.closest("ytd-watch-flexy");
+    if (!comments.isConnected || (owner && owner !== watch) ||
+        comments.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
+    for (let node = comments; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === "none" || style.contentVisibility === "hidden") return false;
+      if (node === comments && node.hasAttribute("data-iow-stale-video")) continue;
+      if (style.visibility === "hidden" || style.visibility === "collapse" || style.opacity === "0") return false;
+    }
+    return true;
+  };
+
   const getCommentContainers = (root = document) => {
     const containers = new Set();
     if (!root || !root.querySelectorAll) return containers;
@@ -367,6 +382,12 @@
     );
     const closestComments = root.closest?.("ytd-comments");
     if (closestComments) containers.add(closestComments);
+    if (containers.size) {
+      const watch = getActiveWatchFlexy();
+      for (const comments of containers) {
+        if (!activeCommentsSurface(comments, watch)) containers.delete(comments);
+      }
+    }
     return containers;
   };
 
@@ -451,7 +472,7 @@
   // comments. Unknown or mixed provenance must remain available.
   const reconcileTimedOutComments = (destinationVideoId, root = document) => {
     staleCommentNotices.forEach((notice, comments) => {
-      if (!comments.isConnected || notice.parentElement !== comments.parentElement) {
+      if (!activeCommentsSurface(comments, getActiveWatchFlexy()) || notice.parentElement !== comments.parentElement) {
         clearStaleCommentNotice(comments);
       }
     });
@@ -524,7 +545,7 @@
     preNavigationCommentNodes = new Set();
     pendingStaleCommentContainers.clear();
     clearStaleCommentNotices();
-    getCommentContainers(document).forEach((comments) =>
+    document.querySelectorAll("ytd-comments").forEach((comments) =>
       comments.removeAttribute(STALE_COMMENTS_ATTRIBUTE),
     );
   };
@@ -611,6 +632,7 @@
   const beginCommentsVideoGuard = ({
     sourceVideoId = commentsVideoGuardTrackedVideoId || getCurrentVideoId(),
     destinationVideoId = "",
+    affectedRoot = document,
   } = {}) => {
     commentsVideoGuardGeneration += 1;
     clearStaleCommentNotices();
@@ -622,7 +644,7 @@
     commentsVideoGuardFailOpenVideoId = "";
     preNavigationCommentNodes = new Set();
     pendingStaleCommentContainers.clear();
-    getCommentContainers(document).forEach((comments) => {
+    getCommentContainers(affectedRoot).forEach((comments) => {
       getRenderedCommentNodes(comments).forEach((node) =>
         preNavigationCommentNodes.add(node),
       );
@@ -722,6 +744,7 @@
           beginCommentsVideoGuard({
             sourceVideoId: "",
             destinationVideoId: currentVideoId,
+            affectedRoot: comments,
           });
         }
         guardCommentsAsStale(comments);
@@ -795,10 +818,10 @@
     `,
       )
       .forEach((el) => {
-        const matches = getText(el).match(/@[A-Za-z0-9._-]+/g) || [];
+        const matches = getText(el).match(/@[\p{L}\p{M}\p{N}._\u00b7-]+(?=\s|$)/gu) || [];
 
         matches.forEach((handle) => {
-          paths.add("/" + handle.toLowerCase());
+          paths.add(normalisePath("/" + handle));
         });
       });
 
@@ -905,7 +928,7 @@
 
   const getActiveCommentApplyRoot = () => {
     const watch = getActiveWatchFlexy();
-    return watch?.querySelector("ytd-comments") || watch || document.querySelector("ytd-comments") || document;
+    return getCommentContainers(watch || document).values().next().value || watch || document;
   };
 
   const applyAll = (root = document) => {
@@ -1170,7 +1193,7 @@ yt-comment-view-model #header-author-badges {
     const applyRoot = getCommentMutationApplyRoot(node);
     if (!applyRoot) return null;
 
-    getCommentContainers(applyRoot).forEach((comments) => roots.add(comments));
+    if (node.nodeType === Node.ELEMENT_NODE) getCommentContainers(applyRoot).forEach((comments) => roots.add(comments));
     return applyRoot;
   };
 
@@ -1226,7 +1249,9 @@ yt-comment-view-model #header-author-badges {
       // A child-list change can affect its enclosing comments and any newly
       // mounted containers. Sibling comments under the same app are unrelated.
       const enclosingComments = getMutationElement(mutation.target)?.closest("ytd-comments");
-      if (enclosingComments) commentsVideoGuardRoots.add(enclosingComments);
+      if (enclosingComments && Array.from(mutation.removedNodes).some(node => node.nodeType === Node.ELEMENT_NODE)) {
+        commentsVideoGuardRoots.add(enclosingComments);
+      }
       if (CONFIG.colourCommenters && mutation.removedNodes.length) {
         const link = mutation.target.closest?.('a');
         if (link && ownedLinkStyles.has(link)) for (const removed of mutation.removedNodes) {

@@ -251,3 +251,112 @@ for (const race of ['cleanup','corner']) test('nested protected save detects lat
   assert.equal(result.conflict,true);
   assert.equal(data.get('main'),'concurrent');
 });
+
+for (const fault of ['journal', 'record', 'receipt', 'staged']) {
+  test('protected save after losing coordination or interrupting ' + fault, async () => {
+    const key = 'record', storage = new Map(), site = new Map();
+    let value = null, serial = 0, prepare, fail = false, snapshot;
+    const open = () => createSettingsWriteGuard({
+      key, recoverInterrupted: true, locks: { request: async (_, options, callback) => callback() },
+      getCoordinationStorage: () => ({
+        getItem: name => site.get(name) ?? null,
+        setItem: (name, data) => site.set(name, data),
+        removeItem: name => site.delete(name),
+      }),
+      getValue: name => storage.get(name) ?? null,
+      getMainRecord: () => value,
+      setValue(name, data) {
+        if (fail && ((fault === 'journal' && name === key + '.interrupted') ||
+                     (fault === 'receipt' && name === key))) throw Error('write interrupted');
+        storage.set(name, data);
+      },
+      protectWrite: (stage, callback) => { prepare = stage; return callback(); },
+      newRevision: () => 'revision-' + ++serial,
+    });
+    const edit = data => () => {
+      prepare(data);
+      if (fail && fault === 'record') throw Error('record interrupted');
+      if (fail && fault === 'staged') snapshot = [new Map(storage), new Map(site), value];
+      value = data;
+      return { ok: true };
+    };
+    assert.equal((await open()(edit('original'))).ok, true);
+    fail = true;
+    if (fault === 'journal' || fault === 'record') {
+      site.clear();
+      const guard = open();
+      assert.equal((await guard.writeReviewed(edit('disabled'), value)).ok, false);
+      assert.equal(site.has(key), false);
+      assert.equal(value, 'original');
+      fail = false;
+      assert.equal((await guard.writeReviewed(edit('disabled'), value)).ok, true);
+    } else {
+      await open()(edit('replacement'));
+      fail = false;
+      if (snapshot) {
+        storage.clear(); site.clear();
+        for (const [name, data] of snapshot[0]) storage.set(name, data);
+        for (const [name, data] of snapshot[1]) site.set(name, data);
+        value = snapshot[2];
+      } else site.clear();
+      assert.equal((await open()(edit('recovered'))).ok, true);
+      assert.equal(value, 'recovered');
+    }
+    assert.equal((await open()(edit('later'))).ok, true);
+    assert.equal(JSON.parse(storage.get(key)).revision, site.get(key));
+  });
+}
+
+// A tab may see a private snapshot from the gap between journal and record
+// writes, while the shared site revision already reflects a completed save.
+function stagedStore() {
+  const site = new Map(), live = new Map(), key = 'preferences';
+  let serial = 0, stage, snapshot;
+  const open = (cache = live) => createSettingsWriteGuard({
+    key, recoverInterrupted:true, newRevision:() => 'id-' + ++serial,
+    locks:{request:async (_, options, run) => run()},
+    getCoordinationStorage:() => ({
+      getItem:k => site.get(k) ?? null, setItem:(k,v) => site.set(k,v), removeItem:k => site.delete(k),
+    }),
+    getValue:k => cache.get(k) ?? null, getMainRecord:() => cache.get('data') ?? null,
+    setValue:(k,v) => { cache.set(k,v); live.set(k,v); },
+    protectWrite:(prepare, run) => { stage = prepare; return run(); },
+  });
+  const save = value => () => {
+    stage(value);
+    snapshot = { private:new Map(live), revision:site.get(key) };
+    live.set('data',value);
+    return {ok:true};
+  };
+  const interrupt = afterData => {
+    const record = live.get('data');
+    live.clear();
+    for (const [k,v] of snapshot.private) live.set(k,v);
+    if (afterData) live.set('data',record);
+    site.set(key,snapshot.revision);
+  };
+  return {open,save,interrupt,live,site,stale:()=>open(snapshot.private)};
+}
+
+for (const noop of [false,true]) test('completed save resists stale staged snapshot, no-op '+noop, async () => {
+  const {open,save,live,site,stale} = stagedStore();
+  assert.ok((await open()(save('off'))).ok);
+  assert.ok((await open()(save('on'))).ok);
+  const committed = new Map(live), revision = new Map(site);
+  const result = await stale()(noop ? () => ({ok:true}) : save('unrelated edit'));
+  assert.equal(result.conflict,true);
+  assert.deepEqual(live,committed);
+  assert.deepEqual(site,revision);
+  assert.ok((await open()(save('fresh'))).ok);
+});
+
+for (const afterData of [false,true]) test('first protected save interrupted, record landed '+afterData, async () => {
+  const {open,save,interrupt,live,site} = stagedStore();
+  await open()(save('first'));
+  interrupt(afterData);
+  const next = open();
+  assert.ok((await next(() => ({ok:true}))).ok);
+  assert.equal(live.get('data'), afterData ? 'first' : undefined);
+  assert.ok((await next(save('second'))).ok);
+  assert.deepEqual(JSON.parse(live.get('preferences')), { revision:site.get('preferences'), value:'second' });
+});

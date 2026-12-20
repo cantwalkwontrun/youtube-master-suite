@@ -349,6 +349,7 @@ export function installMiniplayerControls({ document, window, preferences = {}, 
   for (const type of ['yt-playlist-data-updated','yt-page-data-updated','loadedmetadata']) on(window,type,schedule);
   on(window,'visibilitychange',()=>{refreshPlayTooltip();schedule();});
   if(navigation){
+    on(window,'resize',schedule);
     // Native control visibility and queue readiness can settle on entry. Moving
     // between titles and thumbnails in the queue does not change either.
     on(window,'mouseenter',({target})=>{

@@ -245,10 +245,32 @@ test('Hype visibility saves in Player without resetting old submenus and filters
  assert.equal(await page.locator('#unbound-overflow [data-label="Hype"]').isVisible(),false);
  assert.equal(await page.locator('#unbound-overflow [data-label="Save"]').isVisible(),true);
 });
+for (const enabled of [false, true]) test('brand video shelves respect Home scope, enabled '+enabled, async t => {
+  const page = await openFixture(t, { theatreMode:false, hideBrandVideoShelf:enabled });
+  await page.evaluate(() => {
+    const shelf = document.createElement('ytd-brand-video-shelf-renderer');
+    shelf.id = 'brand-fixture';
+    shelf.style.cssText = 'display:block;width:200px;height:50px';
+    document.querySelector('ytd-app').append(shelf);
+  });
+  const shelf = page.locator('#brand-fixture');
+  assert.equal(await shelf.isVisible(), true);
+  assert.equal(await page.locator('#movie_player').isVisible(), true);
+  for (const path of ['/', '/feed/subscriptions', '/feed/recommended', '/results?search_query=fixture']) {
+    await page.evaluate(path => {
+      window.dispatchEvent(new Event('yt-navigate-start'));
+      history.pushState({}, '', path);
+      window.dispatchEvent(new Event('yt-navigate-finish'));
+    }, path);
+    const home = path === '/' || path === '/feed/recommended';
+    await page.waitForFunction(home => document.documentElement.hasAttribute('data-ytms-outside-home') !== home, home);
+    assert.equal(await shelf.isVisible(), !home || !enabled, path);
+  }
+});
+
 for (const [key, markup] of [
   ['hideJoinButton','<ytd-video-owner-renderer><div id="sponsor-button" data-contract-target>Join</div></ytd-video-owner-renderer>'],
   ['hideStatementBanners','<ytd-statement-banner-renderer data-contract-target>Statement</ytd-statement-banner-renderer>'],
-  ['hideBrandVideoShelf','<ytd-brand-video-shelf-renderer data-contract-target>Brand videos</ytd-brand-video-shelf-renderer>'],
   ['hideStructuredDescription','<ytd-structured-description-content-renderer id="structured-description" data-contract-target>Structured description</ytd-structured-description-content-renderer>'],
 ]) test(`compiled setting contract: ${key} hides its native surface only when enabled`, async t => {
   for(const enabled of [false,true]) {
@@ -449,4 +471,32 @@ test('donation setting collapses the late watch wrapper and standalone renderer 
   await page.reload();
   await healthy(page);
   await check(false);
+});
+
+for (const enabled of [true, false]) test('late comment controls follow hideCommentControls '+enabled+' independently of feed scope', async t => {
+  const page = await openFixture(t, { hideCommentControls: enabled, hideAllComments: false });
+  await page.evaluate(() => {
+    document.querySelector('ytd-comments').insertAdjacentHTML('beforeend', `
+      <ytd-comment-simplebox-renderer id="simple-box"><button id="late-compose">Add a comment</button></ytd-comment-simplebox-renderer>
+      <ytd-comment-view-model><div id="late-text">Comment</div>
+        <ytd-comment-engagement-bar id="action-buttons" class="style-scope ytd-comment-view-model">
+          <div id="toolbar" style="display:flex">
+            <ytd-toggle-button-renderer id="like-button"><button id="late-like">Like</button></ytd-toggle-button-renderer>
+            <span id="vote-count-middle">6</span>
+            <ytd-toggle-button-renderer id="dislike-button"><button id="late-dislike" aria-label="Dislike this comment"></button></ytd-toggle-button-renderer>
+            <ytd-button-renderer id="reply-button-end"><button id="late-reply">Reply</button></ytd-button-renderer>
+          </div>
+        </ytd-comment-engagement-bar>
+        <ytd-comment-replies-renderer><button id="late-expand">View replies</button></ytd-comment-replies-renderer>
+      </ytd-comment-view-model>`);
+  });
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event('yt-page-data-updated'));
+    for (let i = 0; i < 5; ++i) await new Promise(requestAnimationFrame);
+    document.getElementById('late-dislike').insertAdjacentHTML('beforeend', '<svg width="24" height="24"><path d="M0 0h12v12Z"/></svg>');
+  });
+  assert.equal(await page.locator('#late-dislike svg').count(), 1);
+  assert.equal(await page.locator('#late-dislike .ytppl-ryd-dislike-icon').count(), 0);
+  for (const id of ['late-text', 'late-expand', 'movie_player']) assert.equal(await page.locator('#'+id).isVisible(), true, id);
+  for (const id of ['late-like', 'late-dislike', 'late-reply', 'late-compose']) assert.equal(await page.locator('#'+id).isVisible(), !enabled, id);
 });

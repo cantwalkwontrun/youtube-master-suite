@@ -55,7 +55,7 @@ export function installMembershipOffers({ document, window, preferences = {}, Mu
     // Native offer content is the dialog's own renderer. A nested/retained offer
     // inside another flow is insufficient; payment frames remain untouched.
     const offers = [...dialog.children].filter(node => node.matches(offerSelector) && visible(node));
-    if (offers.length !== 1 || dialog.querySelector('iframe, ytd-purchase-flow-renderer, yt-confirm-dialog-renderer, ytd-confirm-dialog-renderer, ytd-report-form-modal-renderer') || [...dialog.children].some(node =>
+    if (offers.length !== 1 || dialog.querySelector('iframe, ytd-unified-share-panel-renderer, ytd-share-panel-renderer, ytd-purchase-flow-renderer, yt-confirm-dialog-renderer, ytd-confirm-dialog-renderer, ytd-report-form-modal-renderer') || [...dialog.children].some(node =>
       node !== offers[0] && /(?:^|-)renderer$/.test(node.localName) && visible(node))) {
       return;
     }

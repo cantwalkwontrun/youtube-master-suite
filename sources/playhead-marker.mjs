@@ -194,8 +194,23 @@ export function createPlayheadMarker({ document, window, getStorage, subscribeSt
     }
     return true;
   }
+  function clearCopies(candidates) {
+    // A native toolbar clone copies the image and the flag hiding the native
+    // scrubber. Only the tracked image has load/error handlers and cleanup.
+    for (const player of candidates) {
+      for (const copy of player.querySelectorAll(`.ytp-scrubber-container > img.${markerClass}`)) {
+        if (copy === record?.image) continue;
+        const container = copy.parentElement;
+        if (container !== record?.container && container.getAttribute(markerAttribute) === '1') {
+          container.removeAttribute(markerAttribute);
+        }
+        copy.remove();
+      }
+    }
+  }
   function clearMarker() {
     if (!record) return;
+    clearCopies(document.querySelectorAll('[id="movie_player"]'));
     if (record.container.getAttribute(markerAttribute) === '1') record.container.removeAttribute(markerAttribute);
     record.image.remove(); record = null;
   }
@@ -268,18 +283,7 @@ export function createPlayheadMarker({ document, window, getStorage, subscribeSt
     if (!started || disposed || pageSuspended || navigationPending || document.hidden || !playbackPage() ||
         !current || unrenderableData === current.dataUrl) { disconnectObservers(); clearMarker(); return; }
     const candidates = [...document.querySelectorAll('[id="movie_player"]')];
-    // A native toolbar clone copies the image and the flag hiding the native
-    // scrubber. Only the tracked image has load/error handlers and cleanup.
-    for (const player of candidates) {
-      for (const copy of player.querySelectorAll(`.ytp-scrubber-container > img.${markerClass}`)) {
-        if (copy === record?.image) continue;
-        const container = copy.parentElement;
-        if (container !== record?.container && container.getAttribute(markerAttribute) === '1') {
-          container.removeAttribute(markerAttribute);
-        }
-        copy.remove();
-      }
-    }
+    clearCopies(candidates);
     const players = candidates.filter(player => visible(player) && !player.closest('ytd-miniplayer, ytd-video-preview, ytd-reel-video-renderer'));
     const scrubbers = players.length === 1 ? [...players[0].querySelectorAll('.ytp-scrubber-container')] : [];
     observePlayers(candidates, scrubbers);

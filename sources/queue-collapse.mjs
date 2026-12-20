@@ -50,8 +50,16 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     // Current YouTube already provides a reversible native Collapse/Expand
     // button. Keep its handler, focus and ripple; change only its icon.
     const toggles = [...header.querySelectorAll('#trailing-icon')].map(icon => ({ icon, button: icon.closest('button,[role="button"]') }))
-      .filter(({ icon, button }) => button && icon.closest(panelSelector) === panel && !button.hasAttribute('aria-haspopup') &&
-        /^(?:collapse|expand)(?: (?:queue|playlist))?$/i.test((button.getAttribute('aria-label') || '').trim()) && painted(button));
+      .filter(({ icon, button }) => {
+        if (!button || icon.closest(panelSelector) !== panel || button.hasAttribute('aria-haspopup') ||
+            !/^(?:collapse|expand)(?: (?:queue|playlist))?$/i.test((button.getAttribute('aria-label') || '').trim())) return false;
+        // A reused close button may be hidden by our own custom control.
+        // Only release() should permanently unhide it during a handoff.
+        if (old?.mode !== 'custom' || !old.native.contains(button) || !old.native.hasAttribute(nativeMarker)) return painted(button);
+        old.native.removeAttribute(nativeMarker);
+        try { return painted(button); }
+        finally { old.native.setAttribute(nativeMarker, ''); }
+      });
     if (toggles.length > 1) return null;
     if (toggles.length === 1) return { panel, id, container, header, list:lists[0], mode:'native',
       native:toggles[0].button, button:toggles[0].button, icon:toggles[0].icon };
@@ -212,6 +220,10 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     }
     for (const panel of panels) {
       targets.set(panel, { childList:true, attributes:true, attributeFilter });
+      for (const list of panel.querySelectorAll('.playlist-items')) {
+        for (let node = list.parentElement; node && node !== panel; node = node.parentElement)
+          targets.set(node, { childList:true });
+      }
       for (const container of panel.querySelectorAll(':scope > #container')) targets.set(container, { childList: true });
       for (const header of panel.querySelectorAll(':scope > #container > .header.ytd-playlist-panel-renderer')) {
         targets.set(header, { childList:true, subtree:true });
@@ -253,6 +265,7 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     const surfaces = panelSelector + ',ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-watch-grid,#secondary,#secondary-inner,#panels,ytd-miniplayer';
     if (!changes.some(change => change.type !== 'childList' ||
         [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 && (
+          node.matches('.playlist-items') || node.querySelector('.playlist-items') ||
           change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') ||
           change.target.closest('.header.ytd-playlist-panel-renderer') ||
           node.matches(surfaces) || node.querySelector(surfaces))))) return;

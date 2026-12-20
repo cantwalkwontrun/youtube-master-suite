@@ -326,3 +326,14 @@ test('BFCache restoration clears a navigation interrupted by the original pagehi
   });await page.waitForFunction(()=>fixture.calls.length===1);
   assert.equal(await page.evaluate(()=>fixture.dialog.hidden),true);
 });
+
+test('a Share renderer inside a sibling wrapper protects the whole dialog', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    fixture.dialog = fixture.make();
+    fixture.dialog.insertAdjacentHTML('beforeend','<div><ytd-unified-share-panel-renderer>Share</ytd-unified-share-panel-renderer></div>');
+    fixture.show(fixture.dialog);
+  });
+  await settle(page);
+  assert.deepEqual(await page.evaluate(() => fixture.calls), []);
+});

@@ -49,7 +49,7 @@ test('channel landing keeps native shelves without exposing ad slots', async t =
 test('channel tabs release active feed filters and restore them back on Home', async t => {
   const page = await open(t,'/');
   await check(page,false);
-  for (const path of ['/@fixture/videos','/channel/UCaaaaaaaaaaaaaaaaaaaaaa/streams','/user/example/playlists','/c/example/search?query=test','/']) {
+  for (const path of ['/@fixture/videos','/channel/UCaaaaaaaaaaaaaaaaaaaaaa/streams','/user/example/playlists','/c/example/search?query=test','/feed/subscriptions','/results?search_query=test','/feed/history','/playlist?list=WL','/']) {
     await page.evaluate(path => {
       window.dispatchEvent(new Event('yt-navigate-start'));
       history.pushState({},'',path);
@@ -78,7 +78,7 @@ test('a channel opened without a navigation start keeps late copies of filtered 
     history.pushState({}, '', '/feed/subscriptions');
     window.dispatchEvent(new Event('yt-page-data-updated'));
   });
-  await check(page, false);
+  await check(page, true);
 });
 
 test('late horizontal channel shelves retain watched and Shorts cards beside fresh uploads', async t => {

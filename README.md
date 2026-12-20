@@ -62,8 +62,9 @@ configured Tampermonkey synchronisation remains a userscript-manager setting.
   value removes that unsaved change.
 - Search finds settings across sections and highlights matching words in their
   names, descriptions and section labels. Selecting a result opens its control.
-- Most changes take effect after reloading. **Reload now** restarts the current
-  video; saving alone does not reload it.
+- Most changes take effect after reloading. **Save** changes to **Reload page**.
+  Select it to restart the page and video. The Suite warns you if a separate
+  editor has unsaved changes or a save is still running.
 - **Cancel** discards unsaved changes. **Restore this section** and **Restore all
   settings** change the draft until you save; they do not delete channel filters.
 - Channel upload filters have their own **Save filters** button and apply
@@ -110,7 +111,9 @@ The **Channels** tab lists saved rules with **Edit** and **Remove** buttons in a
 Actions column. Search by name or channel ID, or sort the view without changing
 the saved order. Each rule can also be disabled without deleting it.
 
-Use **Import or export channels** to save just the channel list and its limits.
+Under **Import or export channels**, choose **Save as JSON** to download a file or
+use the copy icon to put the same JSON on your clipboard. Both include all saved
+filters, even disabled ones, and exclude unsaved edits and other settings.
 Import previews changes first: **Merge** keeps unlisted channels; **Replace**
 replaces the list after confirmation. Other settings are left unchanged.
 
@@ -121,6 +124,8 @@ Saving from a supported feed card replaces that card with a confirmation showing
 the timeframe, plus **Undo** and **Edit filter**. Other matching cards are hidden.
 
 Filters apply to supported Home, Search and Subscriptions cards.
+Enable **Hide YouTube featured cards** in **Feed → Additional filters** to hide
+cards carrying that badge. The Home banner setting stays independent.
 Channel pages keep their native shelves and videos, including watched videos and Shorts.
 Ad hiding and the dedicated channel layout options still apply.
 They leave **Watch History, queues, saved playlists and directly opened videos**
@@ -176,7 +181,9 @@ and channel filters. Keep a separate local copy of custom code if you need one.
 
 ## Updates
 
-**Updates are manual.** In **Credits → Script updates**, the latest stable GitHub
+From v1.2.198, Tampermonkey can check the latest stable GitHub release and install newer versions automatically. Enable automatic updates in each browser profile. Checks contact GitHub on Tampermonkey’s schedule. Older copies with updates disabled need a one-time manual upgrade. Reload open YouTube tabs when convenient.
+
+For manual checks, in **Credits → Script updates**, the latest stable GitHub
 release is selected by default. Choose **Check for updates** without entering a
 URL. To use a different public GitHub Releases page or an HTTPS
 `release-manifest.json` URL, edit the field and choose **Save release source**.
@@ -185,12 +192,7 @@ is available, **Install update** opens its userscript
 in Tampermonkey. Complete installation there and reload YouTube when convenient.
 You can also download the script from this repository's **Releases** page.
 
-Checks read release metadata only and run when requested. The chosen release
-source stays in the current browser profile. Publishing a release does not update
-an installed copy automatically.
-
-Use release assets rather than development copies from `main`. Install and
-update the script separately in each browser profile where you use it.
+The Suite’s manual check reads release metadata only when requested. Its chosen source stays in this browser profile and does not change Tampermonkey’s automatic update URL.
 
 ## Companion extensions
 
