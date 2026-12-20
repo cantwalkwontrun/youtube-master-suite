@@ -67,7 +67,9 @@ test('exact extension names outrank mentions and reset synonyms focus without ac
   await page.locator('#ytms-tab-channels').click();
   for (const query of ['restore defaults', 'reset defaults']) {
     await search.fill(query);
-    await search.press('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'ytms-restore-defaults');
     assert.equal(await live.isChecked(), true);
   }
@@ -222,6 +224,11 @@ test('no-results and Escape preserve the selected tab and unsaved draft', async 
   assert.match(await page.locator('#ytms-settings-search-status').textContent(), /(?:no|0) settings/i);
   assert.equal(await page.locator('#ytms-settings-search-results .settings-search-empty').isVisible(), true);
   await search.press('Escape');
+  await search.fill('qzx no such setting');
+  await search.press('Tab');
+  assert.equal(await page.evaluate(()=>document.activeElement.matches('.settings-search-clear')),true);
+  await page.keyboard.press('Escape');
+  assert.equal(await search.evaluate(el=>el===document.activeElement),true);
   assert.equal(await search.inputValue(), '');
   assert.equal(await page.locator('#ytms-settings-dialog').evaluate(el => el.open), true);
   assert.equal(await page.locator('#ytms-tab-feed').getAttribute('aria-selected'), 'true');

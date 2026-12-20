@@ -410,3 +410,20 @@ test('a second copy of a confirmed card retains its own reason action', async t 
   assert.equal(await message(page,'additional').innerText(),'Video removed');
   assert.equal(await why(page).isVisible(),false);
 });
+
+for (const modern of [true,false]) test('replacing text inside a confirmed '+(modern?'modern':'legacy')+' message preserves the new native text', async t => {
+  const page = await open(t,{modern});
+  await submit(page);
+  await page.evaluate(value=>feedback.requests[0].resolve(value),receipt);
+  const status = page.getByText(confirmation,{exact:true});
+  await status.waitFor();
+  await status.evaluate(node=>{
+    const message = node.getRootNode().host;
+    const native = document.createElement('strong');
+    native.textContent = 'Updated native message';
+    message.replaceChildren(native);
+  });
+  await why(page).waitFor();
+  assert.equal(await status.count(),0);
+  assert.equal(await page.locator('#first strong').innerText(),'Updated native message');
+});

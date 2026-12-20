@@ -161,3 +161,17 @@ test('unsubscribe, disposal and partial listener registration release owned call
   } }));
   assert.equal(broken.listeners.size, 0);
 });
+
+test('recovery follows original remote changes until an override or tombstone',()=>{
+  const f=fixture(), remote=f.options(), seen=[];
+  f.stored.set('yt-master-suite.storage-empty-baseline.v1','1');
+  const storage=f.open();
+  storage.subscribe(event=>seen.push(event.newValue));
+  remote.setValue(keys[1],'bottom-right'); f.flush();
+  storage.setItem(keys[1],'top-left');
+  remote.setValue(keys[1],'bottom-left'); f.flush();
+  storage.removeItem(keys[1]);
+  remote.setValue(keys[1],'top-right'); f.flush();
+  assert.deepEqual(seen,['bottom-right']);
+  storage.dispose(); assert.equal(f.listeners.size,0);
+});

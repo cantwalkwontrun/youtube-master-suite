@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.53
+// @version      2.54
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -1022,7 +1022,7 @@
       if (scope.inBadge) return true;
       // A recycled renderer may lose its badge class before delivery.
       return mutation.attributeName === 'class' && (
-        channelAge?.hasEnabledRules() && /(?:^|\s)(?:ytBadgeShapeBadgeText|yt-badge-shape__text)(?:\s|$)/.test(mutation.oldValue || '') ||
+        channelAge?.hasEnabledRules() && /(?:^|\s)(?:ytBadgeShapeBadgeText|yt-badge-shape__text|yt-content-metadata-view-model__metadata-text|ytContentMetadataViewModelMetadataText)(?:\s|$)/.test(mutation.oldValue || '') ||
         membersOnly && /(?:^|\s)(?:badge-style-type-members-only|ytBadgeShapeText|ytBadgeShapeBadgeText|yt-badge-shape__text|ytContentMetadataViewModelMetadataRow|ytContentMetadataViewModelMetadataRowMetadataRowWrap|yt-content-metadata-view-model__metadata-row)(?:\s|$)/.test(mutation.oldValue || '') ||
         mixes && /(?:^|\s)(?:ytThumbnailOverlayBadgeViewModelHost|badge-shape-wiz)(?:\s|$)/.test(mutation.oldValue || '')
       );

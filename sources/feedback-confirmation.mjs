@@ -150,14 +150,14 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
         return;
       }
       if (records.some(record => record.target === s.card || s.card.contains(record.target)) &&
-          (!sameCard(s) || s.text.parentNode !== message || s.text.data !== s.original)) restore();
+          (!sameCard(s) || message.childNodes.length !== 1 || s.text.parentNode !== message || s.text.data !== s.original)) restore();
     });
     function restore() {
       observer.disconnect();
       shown.delete(s.card);
       if (wrapper.parentNode) wrapper.replaceWith(...wrapper.childNodes);
       delete s.wrapper;
-      if (message.parentNode && message.contains(s.text)) message.replaceWith(...message.childNodes);
+      if (message.parentNode) message.replaceWith(...message.childNodes);
     }
     shown.set(s.card, restore);
     const targets = new Map([[s.card, { childList: true, characterData: true, subtree: true,

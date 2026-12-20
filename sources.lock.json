@@ -8,8 +8,8 @@
     },
     "feedUiCleaner": {
       "path": "sources/modules/youtube-feed-ui-cleaner.user.js",
-      "version": "2.53",
-      "sha256": "a72fe434f38d566f24bfdb0fc6da9a4df64e0f34e21c7ea90026fd1ea79302f7"
+      "version": "2.54",
+      "sha256": "209f710a64217930446bb51995dcd5fed7a7204961c7d88e62caf0ca25914d40"
     },
     "miniplayerButtonRestorer": {
       "path": "sources/modules/youtube-miniplayer-button-restorer.user.js",
@@ -18,28 +18,28 @@
     },
     "pageCoherence": {
       "path": "sources/modules/youtube-page-coherence.user.js",
-      "version": "1.21",
-      "sha256": "ceb8e2559e7d83fddd0738b7d5854a149f546b5a335a2a0ec26da9247af1993d"
+      "version": "1.22",
+      "sha256": "5be04b32dbf417ab4c2bffae11ecf90f821ac85b60bc7e994039c9086bb440f6"
     },
     "playerPreferencesLite": {
       "path": "sources/modules/youtube-player-preferences-lite.user.js",
-      "version": "1.162",
-      "sha256": "eeafd97fffdd3f2e48d8e5ae195e3ba5779089c2dbfc5feca5462df708580705"
+      "version": "1.164",
+      "sha256": "5d6c2c337793a2b5c95c60d71e20407b9248c503aaafe820040051f78bc00ecf"
     },
     "scrollMiniplayer": {
       "path": "sources/modules/youtube-scroll-miniplayer.user.js",
-      "version": "5.50",
-      "sha256": "8e7d27c234b39fc38905e96a4498a8c20d9a3ade49e1fc8175aedd6288253d1f"
+      "version": "5.51",
+      "sha256": "5114f182a564cfdfdb3fedfaa9acc56c064acec2344a127bc1058172ebafc6eb"
     },
     "suiteSettings": {
       "path": "sources/modules/youtube-suite-settings.user.js",
-      "version": "1.98",
-      "sha256": "54723b5f03edc64a4f1eeaae64b2df88d14f1cf5b49ef32d57184b2ded608b60"
+      "version": "1.99",
+      "sha256": "ad893a6996c66dadb01fcae50b29434a6ffeffae854f2146cbf8579e0e3bdeb1"
     },
     "watchLayoutCleaner": {
       "path": "sources/modules/youtube-watch-layout-cleaner.user.js",
-      "version": "1.132",
-      "sha256": "17c87683371a04c04e899d03bd241ad01cbb265e74a72ded3ec644237063b040"
+      "version": "1.133",
+      "sha256": "95c67048d9e8fe0f7fe8d5d1c7845fba4cd70a9a6b5c18e83d4a2f2f426dac84"
     }
   }
 }

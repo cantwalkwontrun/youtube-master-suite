@@ -132,6 +132,19 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     if (settings && p.disableStableVolume) record.done.add('stable volume');
     if (autoplay && p.disableAutoplay) record.done.add('autoplay');
   }
+  function autoplayToggle(player) {
+    const candidates = [...player.querySelectorAll('.ytp-autonav-toggle-button')].filter(toggle => {
+      if (!toggle.getClientRects().length || toggle.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+      for (let node = toggle; node && node !== player; node = node.parentElement) {
+        // The native chrome fades away while the user is watching.
+        if (player.classList.contains('ytp-autohide') && node.matches('.ytp-chrome-bottom, .ytp-chrome-controls')) break;
+        const style = window.getComputedStyle(node);
+        if (style.opacity === '0' || ['hidden', 'collapse'].includes(style.visibility)) return false;
+      }
+      return true;
+    });
+    return candidates.length === 1 ? candidates[0] : null;
+  }
   function applyNativePreferences(player) {
     if (p.originalAudio) attempt(player, 'original audio', () => {
       if (typeof player.getAvailableAudioTracks !== 'function' || typeof player.getAudioTrack !== 'function' || typeof player.setAudioTrack !== 'function') return false;
@@ -154,7 +167,7 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
       return selected === originals[0] || typeof originalId === 'string' && originalId.length > 0 && selectedId === originalId;
     });
     if (p.disableAutoplay) {
-      const toggle = player.querySelector('.ytp-autonav-toggle-button[aria-checked]');
+      const toggle = autoplayToggle(player);
       const checked = toggle?.getAttribute('aria-checked');
       // The native button can appear before its state. Don't spend a retry
       // until aria-checked is readable, or advance other preference budgets.
@@ -305,6 +318,8 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     if (!text || text.length > 4 * 1024 * 1024) { message('The loaded transcript is unavailable or too large.'); return; }
     if (download(new window.Blob([text + '\n'], { type: 'text/plain;charset=utf-8' }), 'youtube-transcript.txt')) message('Loaded transcript saved.');
   }
+  const snapshotSelector = '.ytp-snapshot-button, #take-snapshot-button, [data-ytms-native-snapshot]';
+  const transcriptSelector = '.ytp-transcript-download-button, [data-ytms-native-transcript-download]';
   function actionButton(player, id, label, path, handler, competingSelector) {
     const rows = [...player.querySelectorAll('.ytp-right-controls')].filter(row =>
       row.getClientRects().length > 0 && !row.closest('[hidden], [inert], [aria-hidden="true"]'));
@@ -353,16 +368,40 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     for (const button of buttons) button.remove(); buttons.clear();
     window.clearTimeout(statusTimer); statusTimer = 0; status?.remove(); status = null;
   }
+  const controlObserver = exportsEnabled || p.disableAutoplay ? new MutationObserver(schedule) : null;
+  let controlTargets = new Set();
+  function observeControls(player) {
+    if (!controlObserver) return;
+    const targets = new Set();
+    if (player) {
+      const selectors = [];
+      if (p.disableAutoplay) selectors.push('.ytp-autonav-toggle-button');
+      if (exportsEnabled) selectors.push('.ytp-right-controls', snapshotSelector, transcriptSelector);
+      for (const control of player.querySelectorAll(selectors.join(','))) {
+        for (let node = control; node && node !== player; node = node.parentElement) targets.add(node);
+      }
+    }
+    if (targets.size === controlTargets.size && [...targets].every(node => controlTargets.has(node))) return;
+    controlTargets = targets;
+    const options = { attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'inert', 'style', 'class'] };
+    const registrations = [...targets].map(node => [node, options]);
+    if (controlObserver.replaceRegistrations) controlObserver.replaceRegistrations(registrations);
+    else {
+      controlObserver.disconnect();
+      for (const target of targets) controlObserver.observe(target, options);
+    }
+  }
   function reconcile() {
     frame = 0;
     if (disposed || suspended || document.hidden) return;
     const player = selectedPlayer();
     if (owner !== player) { clearButtons(); owner = player; }
+    observeControls(player);
     if (!player) return;
     for (const button of buttons) if (!button.isConnected) buttons.delete(button);
     applyNativePreferences(player);
-    if (p.snapshotButton) actionButton(player, 'ytms-snapshot-button', 'Save video frame', 'M12 9l2-3h8l2 3h5v20H7V9h5zm-3 2v16h18V11h-4l-2-3h-6l-2 3H9zm9 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12zm0 2a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', snapshot, '.ytp-snapshot-button, #take-snapshot-button, [data-ytms-native-snapshot]');
-    if (p.transcriptDownload) actionButton(player, 'ytms-transcript-button', 'Save loaded transcript', 'M9 6h13l5 5v19H9V6zm2 2v20h14V12h-5V8h-9zm11 1v1h1l-1-1zm-9 7h10v2H13v-2zm0 4h10v2H13v-2zm0 4h7v2h-7v-2z', transcript, '.ytp-transcript-download-button, [data-ytms-native-transcript-download]');
+    if (p.snapshotButton) actionButton(player, 'ytms-snapshot-button', 'Save video frame', 'M12 9l2-3h8l2 3h5v20H7V9h5zm-3 2v16h18V11h-4l-2-3h-6l-2 3H9zm9 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12zm0 2a4 4 0 1 0 0 8 4 4 0 0 0 0-8z', snapshot, snapshotSelector);
+    if (p.transcriptDownload) actionButton(player, 'ytms-transcript-button', 'Save loaded transcript', 'M9 6h13l5 5v19H9V6zm2 2v20h14V12h-5V8h-9zm11 1v1h1l-1-1zm-9 7h10v2H13v-2zm0 4h10v2H13v-2zm0 4h7v2h-7v-2z', transcript, transcriptSelector);
     if (tooltip) positionTooltip();
   }
   function schedule() {
@@ -388,7 +427,7 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
     if (structureChanged) {
       const selected = selectedPlayer();
       const video = selected?.querySelector('video');
-      const toggle = selected?.querySelector('.ytp-autonav-toggle-button');
+      const toggle = selected && p.disableAutoplay && autoplayToggle(selected);
       if (selected && records.some(record => record.type === 'childList' &&
           (record.target === selected || selected.contains?.(record.target)) &&
           [...record.addedNodes].some(node => (video && node.contains(video)) ||
@@ -406,6 +445,7 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
   }
   function suspend() {
     suspended = true; observer.disconnect(); observing = false;
+    controlObserver?.disconnect(); controlTargets.clear();
     if (frame) window.cancelAnimationFrame(frame); frame = 0; clearButtons(); owner = null;
   }
   function resume() {

@@ -266,3 +266,62 @@ test('fullscreen controls are individually scoped and preserve extension voting 
   await page.evaluate(() => layoutFixture.dispose());
   await remainsIntact(page);
 });
+
+test('missing finish resumes layout only on current navigation evidence and matching player', async t => {
+  const page = await open(t, { fullWindowTheatre: true });
+  const marker = () => page.locator('html').getAttribute('data-ytms-layout-watch');
+  await page.evaluate(() => {
+    const signal = type => window.dispatchEvent(new Event(type));
+    window.addEventListener('yt-navigate-finish', () => layoutFixture.finished = true);
+    document.querySelector('#movie_player').getVideoData = () => ({ video_id: layoutFixture.id });
+    signal('yt-navigate-start');
+    history.replaceState({}, '', '/watch?v=bbbbbbbbbbb');
+    signal('yt-page-data-updated');
+    signal('yt-navigate-start');
+    history.replaceState({}, '', '/watch?v=ccccccccccc');
+    layoutFixture.id = 'ccccccccccc';
+    signal('resize');
+  });
+  assert.equal(await marker(), null);
+  await page.evaluate(() => {
+    layoutFixture.id = 'bbbbbbbbbbb';
+    window.dispatchEvent(new Event('yt-page-data-updated'));
+  });
+  assert.equal(await marker(), null);
+  await page.evaluate(() => {
+    layoutFixture.id = 'ccccccccccc';
+    layoutFixture.video.dispatchEvent(new Event('loadedmetadata'));
+  });
+  assert.equal(await marker(), '1');
+  assert.equal(await page.evaluate(() => Boolean(layoutFixture.finished)), false);
+  await remainsIntact(page);
+});
+
+test('a fading sibling of recommendations releases the rail after transitionend', async t => {
+  const page = await open(t, { relatedBelowPlayer: true });
+  await page.evaluate(() => {
+    const panel = document.createElement('div');
+    panel.id = 'panel'; panel.textContent = 'Other';
+    panel.style.transition = 'opacity 150ms linear';
+    document.querySelector('#secondary-inner').append(panel);
+  });
+  await page.waitForFunction(() => !document.querySelector('[data-ytms-related-below]'));
+  await page.locator('#panel').evaluate(node => { node.getBoundingClientRect(); node.style.opacity = '0'; });
+  await page.waitForFunction(() => document.querySelector('[data-ytms-related-below]'), null, { timeout: 3000 });
+  await remainsIntact(page);
+});
+
+test('standalone quick actions respect voting and More settings only inside fullscreen', async t => {
+  const page = await open(t, { hideFullscreenVoting: true, hideFullscreenMoreActions: true });
+  await page.evaluate(() => {
+    const strip = document.createElement('yt-player-quick-action-buttons');
+    strip.innerHTML = '<yt-like-button-view-model>Like</yt-like-button-view-model><button class="ytp-overflow-button">More</button>';
+    document.querySelector('#movie_player').append(strip);
+    document.querySelector('#primary').append(strip.cloneNode(true));
+  });
+  const actions = 'yt-player-quick-action-buttons > :visible';
+  assert.equal(await page.locator('#movie_player ' + actions).count(), 2);
+  await page.locator('#movie_player').evaluate(player => player.classList.add('ytp-fullscreen'));
+  assert.equal(await page.locator('#movie_player ' + actions).count(), 0);
+  assert.equal(await page.locator('#primary ' + actions).count(), 2);
+});

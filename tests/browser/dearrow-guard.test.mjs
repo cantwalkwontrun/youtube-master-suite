@@ -20,6 +20,28 @@ test('Home recycles a DeArrow frame without showing the previous video or editin
   const original = link.locator('img').first(), custom = link.locator('img').last();
   const frame = colour => 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="'+colour+'"/></svg>');
   const show = async (image, colour) => image.evaluate((img, src) => new Promise((resolve,reject) => { img.onload=()=>resolve(); img.onerror=()=>reject(Error("Fixture image failed")); img.src=src; }), frame(colour));
+  // Images that loaded while detached will not fire a second load event.
+  for (const route of ['/', '/feed/recommended']) {
+    await page.evaluate(async ({route,card,src})=>{
+      window.dispatchEvent(new Event('yt-navigate-start'));
+      history.replaceState({},'',route);
+      window.dispatchEvent(new Event('yt-navigate-finish'));
+      const wrapper=document.createElement('section');
+      wrapper.innerHTML=card;
+      const [native,custom]=wrapper.querySelectorAll('img');
+      native.src=src[0];custom.src=src[1];
+      await Promise.all([native.decode(),custom.decode()]);
+      document.querySelector('yt-lockup-view-model').replaceChildren(wrapper);
+    },{route,card,src:[frame('grey'),frame('red')]});
+    await link.evaluate(a=>{a.href='/watch?v=bbbbbbbbbbb';});
+    await original.waitFor({state:'visible'});
+    assert.equal(await custom.isVisible(),false);
+    assert.equal(await custom.getAttribute('src'),frame('red'));
+    assert.equal(await original.getAttribute('src'),frame('grey'));
+    await link.evaluate(a=>{a.href='/watch?v=aaaaaaaaaaa';});
+    await custom.waitFor({state:'visible'});
+  }
+  await link.evaluate((a,card)=>{a.parentElement.innerHTML=card;},card);
   await show(original,'grey');
   await show(custom,'red');
   const change = id => link.evaluate((a,id)=>{a.href='/watch?v='+id;},id);

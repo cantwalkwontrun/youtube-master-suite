@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Scroll Miniplayer
 // @namespace    cantwalkwontrun.youtube.scroll-miniplayer
-// @version      5.50
+// @version      5.51
 // @description  Floats the active YouTube player with compact queue context, YouTube-style controls, and synchronised corner selection across open windows.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -483,22 +483,13 @@
   }
 
   function isNativeMiniplayerVisible() {
-    const miniplayer = document.querySelector(NATIVE_MINIPLAYER_SELECTOR);
-    if (!miniplayer) return false;
-    if (miniplayer.hidden || miniplayer.hasAttribute("hidden") || miniplayer.getAttribute("aria-hidden") === "true") return false;
-
-    const style = getComputedStyle(miniplayer);
-    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
-
-    const rect = miniplayer.getBoundingClientRect();
-    return (
-      rect.width > 0 &&
-      rect.height > 0 &&
-      rect.bottom > 0 &&
-      rect.right > 0 &&
-      rect.top < innerHeight &&
-      rect.left < innerWidth
-    );
+    for (const miniplayer of document.querySelectorAll(NATIVE_MINIPLAYER_SELECTOR)) {
+      if (!isRenderedWatchRoot(miniplayer, false)) continue;
+      const rect = miniplayer.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
+          rect.top < innerHeight && rect.left < innerWidth) return true;
+    }
+    return false;
   }
 
   function canFloatPlayer(watchRoot = getWatchRoot(), player = getPlayer(watchRoot)) {

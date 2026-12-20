@@ -623,6 +623,9 @@ export function installVideoMenu(suite) {
     const before = channelIdentity(current.card);
     if (before.status === 'conflict' || !before.handles.some(handle => handle.url === candidate.url && handle.handle === candidate.handle)) return;
     cancelLookup(current);
+    const retry = current.creatorRows.find(row => row === document.activeElement && row.dataset.ytmsHandleUrl === candidate.url);
+    if (retry) focusTarget(current,current.back);
+    let failed = false;
     const request = new AbortController(); current.lookupController = request;
     for (const row of current.creatorRows) if (row.dataset.ytmsHandleUrl) { row.disabled = true; row.setAttribute('aria-busy','true'); }
     current.lookupStatus.textContent = 'Looking up '+candidate.handle+'…'; refit();
@@ -642,10 +645,14 @@ export function installVideoMenu(suite) {
       openSelectedChannel(current,result.channel.channelId);
     } catch (error) {
       if (!request.signal.aborted && active === current && current.lookupController === request && validCurrent(current)) {
+        failed = true;
         current.lookupStatus.textContent = typeof error?.message === 'string' ? error.message.slice(0,300) : 'The channel ID could not be found.';
       }
     } finally {
-      if (active === current && current.lookupController === request) { cancelLookup(current); refit(); }
+      if (active === current && current.lookupController === request) {
+        cancelLookup(current); refit();
+        if (failed && retry?.isConnected && document.activeElement === current.back) focusTarget(current,retry);
+      }
     }
   }
 

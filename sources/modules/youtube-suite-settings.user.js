@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.98
+// @version      1.99
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -741,13 +741,19 @@
       extraControls.close();
       closePicker(false); resetSearch(); channelEntry = 'settings'; channelManager.reset({ defer: true });
     });
+    // Holding Enter while search moves focus must not activate the destination.
+    dialog.addEventListener('keydown', event => {
+      if (event.repeat && event.key === 'Enter' && event.target.closest?.('button')) {
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
+    }, true);
     dialog.addEventListener('keydown', event => {
       event.stopPropagation();
       if (event.key === 'Escape' && !review.hidden) { event.preventDefault(); closeReview(); reviewButton.focus(); }
       else if (event.key === 'Escape' && pickerTarget) { event.preventDefault(); closePicker(); }
       else if (event.key === 'Escape' && !$('reload-confirmation').hidden) {
         event.preventDefault(); clearReloadConfirmation(true);
-      } else if (event.isTrusted && event.key === 'Escape' && searchInput.value && searchResults.contains(event.target)) {
+      } else if (event.isTrusted && event.key === 'Escape' && searchInput.value && (searchBar.contains(event.target) || searchResults.contains(event.target))) {
         event.preventDefault(); selectTab(currentTab); searchInput.focus();
       }
     });
@@ -1278,9 +1284,7 @@
     searchInput.addEventListener('change', event => event.stopPropagation());
     searchInput.addEventListener('keydown', event => {
       if (!event.isTrusted || !panelSession || !dialog.open) return;
-      if (event.key === 'Escape' && searchInput.value) {
-        event.preventDefault(); event.stopPropagation(); selectTab(currentTab); searchInput.focus();
-      } else if (event.key === 'Enter') {
+      if (event.key === 'Enter') {
         event.preventDefault(); searchActions.get(searchList.querySelector('button'))?.();
       }
     });

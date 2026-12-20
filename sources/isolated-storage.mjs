@@ -123,10 +123,18 @@ export function createIsolatedStorage({ getValue, setValue, addValueChangeListen
   }
   try {
     for (const key of keys) {
-      const id = synchronous(addValueChangeListener(namespaceKey(key), (_changedKey, oldValue, newValue, remote) =>
-        notify(key, oldValue, newValue, remote)));
-      if (typeof id !== 'number' && typeof id !== 'string') fail();
-      listenerIds.push(id);
+      const target = namespaceKey(key);
+      for (const name of recovered ? [target, key] : [target]) {
+        const id = synchronous(addValueChangeListener(name, (_, oldValue, newValue, remote) => {
+          if (name !== target) {
+            // Any recovered value, including a deletion tombstone, shadows the original.
+            try { if (read(target, undefined) !== undefined) return; } catch { return; }
+          }
+          notify(key, oldValue, newValue, remote);
+        }));
+        if (typeof id !== 'number' && typeof id !== 'string') fail();
+        listenerIds.push(id);
+      }
     }
   } catch {
     for (const id of listenerIds) {

@@ -20,12 +20,12 @@ async function open(t, enabled = true, install = true, compiled = false) {
   t.after(async()=>{try{assert.deepEqual(errors,[]);assert.deepEqual(await page.evaluate(()=>fixture.effects),{purchase:0,media:0,storage:0,network:0});}finally{await context.close();}});
   await page.goto(FIXTURE_URL);
   await page.evaluate(() => {
-    window.fixture={calls:[],effects:{purchase:0,media:0,storage:0,network:0}, observers:0, activeObservers:0, deliveries:0, measurements:0};
+    window.fixture={calls:[],effects:{purchase:0,media:0,storage:0,network:0}, registrations:0, disconnects:0, observers:0, activeObservers:0, deliveries:0, measurements:0};
     const Native=MutationObserver;
     window.MutationObserver=class extends Native {
       constructor(callback){super((...args)=>{if(this.tracked)fixture.deliveries++;callback(...args);});this.tracked=Boolean(window.fixtureInstalling);if(this.tracked)fixture.observers++;}
-      observe(...args){if(this.tracked&&!this.active){this.active=true;fixture.activeObservers++;}super.observe(...args);}
-      disconnect(){if(this.tracked&&this.active){this.active=false;fixture.activeObservers--;}super.disconnect();}
+      observe(...args){if(this.tracked)fixture.registrations++;if(this.tracked&&!this.active){this.active=true;fixture.activeObservers++;}super.observe(...args);}
+      disconnect(){if(this.tracked)fixture.disconnects++;if(this.tracked&&this.active){this.active=false;fixture.activeObservers--;}super.disconnect();}
     };
     const video=document.querySelector('video');for(const name of ['play','pause','load'])video[name]=()=>fixture.effects.media++;
     const storage=Storage.prototype.setItem;Storage.prototype.setItem=function(...args){fixture.effects.storage++;return storage.apply(this,args);};
@@ -336,4 +336,18 @@ test('a Share renderer inside a sibling wrapper protects the whole dialog', asyn
   });
   await settle(page);
   assert.deepEqual(await page.evaluate(() => fixture.calls), []);
+});
+
+test('stable popup openings still scan without replacing observer registrations',async t=>{
+  const page=await open(t);
+  const result=await page.evaluate(async()=>{
+    const dialog=fixture.make({noop:true});
+    fixture.show(dialog);
+    await new Promise(requestAnimationFrame);
+    const {registrations,disconnects,measurements}=fixture;
+    for(let i=0;i<100;i++)window.dispatchEvent(new Event('yt-popup-opened'));
+    await Promise.resolve();
+    return [fixture.registrations-registrations,fixture.disconnects-disconnects,fixture.measurements>measurements];
+  });
+  assert.deepEqual(result,[0,0,true]);
 });

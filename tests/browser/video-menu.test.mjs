@@ -1850,3 +1850,27 @@ test('a channel ID expiring in an open menu needs a fresh lookup gesture',async 
   await action.click();
   await page.waitForFunction(()=>creatorFixture.lookups.length===1);
 });
+
+test('keyboard retry keeps focus in the creator menu through another failure and Escape', async t => {
+  const page = await open(t,{sheet:true,settings:{menuGroupChannelTools:false}});
+  await creatorFixture(page,{status:'missing',channels:[],handles:[{handle:'@alpha',url:'https://www.youtube.com/@alpha',name:'Alpha creator'}]});
+  await show(page);
+  const filter = page.getByRole('menuitem',{name:/^Filter channel uploads/});
+  await filter.click();
+  await page.waitForFunction(()=>creatorFixture.requests.length===1);
+  await page.evaluate(()=>creatorFixture.complete(0,false));
+  const failed = page.getByRole('status').filter({hasText:'Channel page could not be verified.'});
+  await failed.waitFor();
+  const retry = page.getByRole('menuitem',{name:/^Look up @alpha/});
+  await page.keyboard.press('End');
+  assert.ok(await retry.evaluate(row=>row===document.activeElement));
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>creatorFixture.requests.length===2);
+  assert.equal(await page.evaluate(()=>document.activeElement.dataset.ytmsMenuAction),'back');
+  await page.evaluate(()=>creatorFixture.complete(1,false));
+  await failed.waitFor();
+  assert.ok(await retry.evaluate(row=>row===document.activeElement));
+  await page.keyboard.press('Escape');
+  await filter.waitFor();
+  assert.equal(await retry.isVisible(),false);
+});

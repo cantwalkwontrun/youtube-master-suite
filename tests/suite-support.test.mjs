@@ -139,3 +139,18 @@ test('reporting is on demand, read-only and reflects the latest fixed compatibil
     'data-yt-master-state', 'data-ytms-video-menu-compatibility'].sort());
   assert.doesNotThrow(() => createSuiteSupport({ get documentElement() { throw new Error('No DOM'); } }, '1.2.12', IDS).report());
 });
+
+test('optional controls count only build-listed component IDs and share one formatted snapshot',()=>{
+  const {document,reads}=fixture({'data-yt-master-runtime-errors':[
+    {module:'suiteSettings',operation:'queueCollapse'},
+    {module:'suiteSettings',operation:'PRIVATE_DRAFT'},
+    {module:'suiteSettings',operation:'queueCollapse'},
+    {module:'pageCoherence',operation:'queueCollapse'},
+  ]});
+  const service=createSuiteSupport(document,'1.2.203',IDS,['queueCollapse','playerControls']);
+  const {data,text}=service.formatted();
+  assert.equal(reads.filter(key=>key==='data-yt-master-runtime-errors').length,1);
+  assert.deepEqual(data.runtimeErrors.byFeature,[{id:'queueCollapse',count:2}]);
+  assert.equal(text.includes('PRIVATE_DRAFT'),false);
+  assert.equal(text,service.report());
+});

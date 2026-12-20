@@ -7,6 +7,7 @@ export function installWatchLaterControls({
   const searchStatusClass = 'ytms-library-search-status';
   const searchAttribute = 'data-ytms-library-search';
   const searchPlacementAttribute = 'data-ytms-library-search-placement';
+  const searchContentsAttribute = 'data-ytms-library-search-contents';
   const searchHiddenAttribute = 'data-ytms-watch-later-search-hidden';
   const historyLabelAttribute = 'data-ytms-history-action-labelled';
   const historyVisibleLabelAttribute = 'data-ytms-history-visible-label';
@@ -79,7 +80,7 @@ export function installWatchLaterControls({
     const style = document.createElement('style');
     style.id = styleId;
     style.textContent = `
-      [${searchHiddenAttribute}="1"] { display:none !important; }
+      [${searchContentsAttribute}] [${searchHiddenAttribute}="1"] { display:none !important; }
       .${searchClass}[${searchAttribute}="1"] {
         display:flex !important;
         align-items:center !important;
@@ -496,7 +497,7 @@ export function installWatchLaterControls({
   function applySearch(record, changedRows = null) {
     if (!record || searchRecord !== record || !record.ui.isConnected || !active() || !sameLibraryRoute(record.route)) return;
     const query = normalise(record.input.value);
-    if (query) record.searchUsed = true;
+    record.contents.toggleAttribute(searchContentsAttribute, Boolean(query));
     if (!changedRows) {
       // A full pass supersedes any cancelled or outstanding incremental work.
       record.changedRows.clear();
@@ -574,6 +575,7 @@ export function installWatchLaterControls({
     record.surfaceObserver?.disconnect();
     record.secondaryObserver?.disconnect();
     record.secondaryResizeObserver?.disconnect();
+    record.contents.removeAttribute(searchContentsAttribute);
     clearRows(record);
     record.status.remove();
     record.ui.remove();
@@ -679,7 +681,7 @@ export function installWatchLaterControls({
     }
     const record = {
       ...root, ...target, route, ui, input, clear, status,
-      hiddenRows: new Set(), loadedRows: new Set(), changedRows: new Set(), fullSearch: false, searchUsed: false,
+      hiddenRows: new Set(), loadedRows: new Set(), changedRows: new Set(), fullSearch: false,
       observer: null, columns: null, secondary: null, surfaceObserver: null,
       secondaryObserver: null, secondaryResizeObserver: null,
     };
@@ -703,7 +705,7 @@ export function installWatchLaterControls({
     if (typeof MutationObserver === 'function') {
       record.observer = new MutationObserver(records => {
         if (!active() || searchRecord !== record || !sameLibraryRoute(record.route)) return;
-        if (record.searchUsed) for (const change of records) for (const node of change.removedNodes) {
+        for (const change of records) for (const node of change.removedNodes) {
           if (node.nodeType !== 1 || record.contents.contains(node)) continue;
           if (node.getAttribute(searchHiddenAttribute) === '1') node.removeAttribute(searchHiddenAttribute);
           if (node.firstElementChild) for (const marked of node.querySelectorAll(`[${searchHiddenAttribute}="1"]`)) marked.removeAttribute(searchHiddenAttribute);

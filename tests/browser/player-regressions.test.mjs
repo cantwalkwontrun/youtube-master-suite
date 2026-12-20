@@ -93,6 +93,30 @@ for (const background of ["rgb(255, 255, 255)", "rgb(0, 0, 0)"]) {
   });
 }
 
+test("modern inset controls retain native pills without a dark strip between the player edges", async t => {
+  const page = await openFixture(t);
+  const state = await page.evaluate(() => {
+    const player = document.querySelector("#movie_player");
+    const bottom = document.createElement("div");
+    bottom.className = "ytp-chrome-bottom";
+    bottom.style.cssText = "position:absolute;bottom:0;left:12px;right:12px";
+    bottom.innerHTML = '<div class="ytp-progress-bar"></div><div class="ytp-chrome-controls"><button class="ytp-play-button" style="background:rgba(0,0,0,.3);border-radius:20px">Play</button></div>';
+    player.append(bottom);
+    const bar = bottom.lastElementChild;
+    const geometry = () => [bottom.firstElementChild, bar, bar.firstElementChild].map(node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return [x, y, width, height];
+    });
+    const before = geometry();
+    player.classList.add("ytp-delhi-modern");
+    return { before, after: geometry(), strip: getComputedStyle(bar).backgroundColor,
+      pill: getComputedStyle(bar.firstElementChild).backgroundColor };
+  });
+  assert.equal(state.strip, "rgba(0, 0, 0, 0)");
+  assert.equal(state.pill, "rgba(0, 0, 0, 0.3)");
+  assert.deepEqual(state.after, state.before);
+});
+
 test("player toolbar contrast leaves forced-colours mode and existing icon filters under native control", async t => {
   const page = await openFixture(t);
   await page.emulateMedia({ forcedColors: "active" });
@@ -504,3 +528,22 @@ for (const scenario of ["threshold", "below", "unrelated", "playlist", "queue", 
     assert.equal(await page.evaluate(() => window.cancelled), ["threshold","delayed","completed"].includes(scenario) ? 1 : 0);
   });
 }
+
+test("whole-strip hiding follows standalone quick actions into and out of fullscreen", async t => {
+  const page = await openFixture(t, { hideFullscreenQuickActions: true });
+  await page.evaluate(() => {
+    const strip = document.createElement("yt-player-quick-action-buttons");
+    strip.innerHTML = "<button>Like</button>";
+    document.querySelector("#movie_player").append(strip);
+    document.querySelector("ytd-watch-metadata").append(strip.cloneNode(true));
+  });
+  const playerButton = page.locator("#movie_player yt-player-quick-action-buttons button");
+  assert.equal(await playerButton.isVisible(), true);
+  await page.locator(".ytp-fullscreen-button").click();
+  await page.waitForFunction(() => document.fullscreenElement === document.querySelector("#movie_player"));
+  assert.equal(await playerButton.isVisible(), false);
+  assert.notEqual(await page.locator("ytd-watch-metadata yt-player-quick-action-buttons")
+    .evaluate(node => getComputedStyle(node).display), "none");
+  await page.evaluate(() => document.exitFullscreen());
+  await playerButton.waitFor({ state: "visible" });
+});

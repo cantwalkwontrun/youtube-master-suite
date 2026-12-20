@@ -285,8 +285,8 @@ test('navigation suspension disconnects observation and cannot be revived by res
   const page = await open(t, { snapshotButton: true, disableStableVolume: true }, `() => {
     const NativeObserver=MutationObserver; audit.observations=0; audit.disconnects=0;
     window.testMutationObserver=class extends NativeObserver {
-      observe(...args){audit.observations++;return super.observe(...args);}
-      disconnect(){audit.disconnects++;return super.disconnect();}
+      observe(...args){if(args[0]===document.documentElement){this.root=true;audit.observations++;}return super.observe(...args);}
+      disconnect(){if(this.root)audit.disconnects++;return super.disconnect();}
     };
   }`);
   await page.evaluate(() => {
@@ -611,4 +611,33 @@ test('nested autoplay toggle retries native preferences after late API readiness
   });
   await page.waitForFunction(() => audit.calls.length >= 3);
   assert.deepEqual(await page.evaluate(() => audit.calls), [['audio',true],['autoplay',false,true],['drc',0]]);
+});
+
+test('autoplay waits for a unique control and ignores hidden retained rows during autohide', async t => {
+  const page = await open(t, { disableAutoplay: true }, `() => {
+    const player = document.querySelector('#movie_player');
+    const active = player.querySelector('.ytp-autonav-toggle-button');
+    player.classList.add('ytp-autohide');
+    active.insertAdjacentHTML('beforebegin', '<div id="old"><button class="ytp-autonav-toggle-button" aria-checked="false">Old</button></div>');
+    const chrome = document.createElement('div');
+    chrome.className = 'ytp-chrome-bottom'; chrome.style.opacity = '0';
+    player.append(chrome); chrome.append(active);
+    player.setAutonav = value => { audit.calls.push(value); active.setAttribute('aria-checked', String(value)); };
+  }`);
+  assert.deepEqual(await page.evaluate(() => audit.calls), []);
+  await page.locator('#old').evaluate(node => node.hidden = true);
+  await page.waitForFunction(() => audit.calls.length);
+  assert.deepEqual(await page.evaluate(() => audit.calls), [false]);
+});
+
+test('toolbar hands snapshot ownership back and forth on visibility changes alone', async t => {
+  const page = await open(t, { snapshotButton: true }, `() => {
+    document.querySelector('.ytp-right-controls').insertAdjacentHTML('beforeend', '<button class="ytp-snapshot-button">Native</button>');
+  }`);
+  const suite = page.locator('#ytms-snapshot-button');
+  assert.equal(await suite.count(), 0);
+  await page.locator('.ytp-snapshot-button').evaluate(node => node.hidden = true);
+  await suite.waitFor({ state: 'visible' });
+  await page.locator('.ytp-snapshot-button').evaluate(node => node.hidden = false);
+  await suite.waitFor({ state: 'detached' });
 });

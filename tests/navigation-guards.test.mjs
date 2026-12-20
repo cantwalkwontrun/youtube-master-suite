@@ -2475,3 +2475,23 @@ test("Comment Cleaner leaves current replies alone when an inactive thread is mo
   harness.clock.tick(9000);
   assert.equal(harness.document.querySelector('[data-iow-stale-notice="1"]'), null);
 });
+
+test("Page Coherence preserves original recovery deadlines across a temporary comments detach", () => {
+  const { harness, watch, retainedComments, attempts, app, response } = createStalledCommentsNavigation();
+  app.data.response = { ...response };
+  harness.context.__YT_MASTER_STATE__.check(); // Anchor deadlines at 2, 5 and 10 seconds.
+  harness.clock.tick(4000);
+  retainedComments.comments.remove();
+  harness.context.__YT_MASTER_STATE__.check();
+  harness.clock.tick(500);
+  watch.flexy.appendChild(retainedComments.comments);
+  harness.context.__YT_MASTER_STATE__.check();
+  app.data.response = response;
+  harness.clock.tick(499);
+  assert.equal(attempts(), 0);
+  harness.clock.tick(1);
+  assert.equal(attempts(), 1);
+  harness.clock.tick(60000);
+  assert.equal(attempts(), 1);
+  assert.equal(harness.clock.pendingCount, 0);
+});
