@@ -580,3 +580,18 @@ test("alternating automatic Shorts redirects are bounded across fresh history en
   context.convertCurrentShortsPage();
   assert.equal(context.visits, 3);
 });
+
+test("wheel fallback uses one visible video and leaves ambiguous wheel events alone", () => {
+  const retained = { volume: 0.3, muted: true, hidden: true };
+  const active = { volume: 0.8, muted: true };
+  const player = { querySelectorAll: () => [retained, active] };
+  const harness = createWheelVolumeHarness({ player });
+  harness.context.isVisibleVideoMirrorSurface = video => !video.hidden;
+  vm.runInContext(extractFunction(PLAYER_PREFERENCES_SOURCE, "getPlayerVideo"), harness.context);
+  assert.equal(harness.wheel().prevented, true);
+  assert.deepEqual(active, { volume: 0.85, muted: false });
+  assert.deepEqual(retained, { volume: 0.3, muted: true, hidden: true });
+  retained.hidden = false;
+  assert.equal(harness.wheel().prevented, false);
+  assert.deepEqual(harness.overlays, [85]);
+});

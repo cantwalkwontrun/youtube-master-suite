@@ -429,3 +429,87 @@ test('ambiguous collapse labels never expose two queue controls', async t => {
   await native.waitFor();
   assert.equal(await custom.count(), 0);
 });
+for (const nativeToggle of [false,true]) test('queue stays aligned with the video title across collapse, expansion and resize '+nativeToggle,async t=>{
+  const page=await open(t,{compiled:true,nativeToggle});
+  await page.evaluate(()=>{
+    const secondary=document.querySelector('#secondary');
+    secondary.before(Object.assign(document.createElement('div'),{id:'primary',innerHTML:'<ytd-watch-metadata><div id="title">Video title</div></ytd-watch-metadata>'}));
+    const header=fixture.panel.querySelector('.header'), row=header.querySelector('.heading');
+    row.id='header-top-row';
+    row.querySelector('h2').replaceWith(Object.assign(document.createElement('div'),{id:'lines',innerHTML:'<div>End of playlist</div><div>Queue - 7 / 7</div>'}));
+    row.nextElementSibling.remove();
+    const contents=document.createElement('div');contents.id='header-contents';header.append(contents);contents.append(row);
+  });
+  await page.addStyleTag({content:`
+    ytd-watch-flexy{display:flex}#movie_player{position:absolute}#primary{width:400px;padding-top:12px}
+    #secondary{margin:24px 0;width:374px}.panel{height:auto}.panel #container{height:auto}
+    .header{height:56px;padding-block:13px 3px}#lines{flex:1;line-height:20px}
+    #trailing-button button{display:flex;align-items:center}
+  `});
+  const toggle=page.locator(nativeToggle?'#trailing-button button':'[data-ytms-queue-collapse-button]');
+  const geometry=()=>page.evaluate(()=>{
+    const rect=s=>document.querySelector(s).getBoundingClientRect();
+    const box=rect('.panel #container');
+    return [box.top-rect('#title').top,box.height,...['#lines','#queue-actions','#trailing-button button, [data-ytms-queue-collapse-button]'].map(s=>{
+      const r=rect(s);return (r.top+r.bottom-box.top-box.bottom)/2;
+    })];
+  });
+  const initial=await geometry();
+  await toggle.click();
+  await page.waitForFunction(()=>document.querySelector('.playlist-items').getBoundingClientRect().height===0);
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.deepEqual(await geometry(),[0,58,0,0,0]);
+  await page.locator('#primary').evaluate(n=>n.style.paddingTop='18px');
+
+  await page.waitForFunction(()=>document.querySelector('#title').getBoundingClientRect().top===document.querySelector('.panel #container').getBoundingClientRect().top);
+  assert.deepEqual(await geometry(),[0,58,0,0,0]);
+  await toggle.click();
+  const settle=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await settle();
+  const expanded=[0,...initial.slice(1)];
+  assert.deepEqual(await geometry(),expanded);
+  await page.locator('#primary').evaluate(n=>n.style.paddingTop='12px');
+  await page.setViewportSize({width:900,height:700});
+  await page.waitForFunction(()=>document.querySelector('.panel #container').getBoundingClientRect().top===12);
+  for(let cycle=0;cycle<2;cycle++){
+    await toggle.click();
+    await settle();
+    assert.deepEqual(await geometry(),[0,58,0,0,0]);
+    await toggle.click();
+    await settle();
+    assert.deepEqual(await geometry(),expanded);
+  }
+  await page.locator('ytd-watch-flexy').evaluate(n=>n.style.flexDirection='column');
+  await page.setViewportSize({width:600,height:700});
+  await page.waitForFunction(()=>!fixture.panel.style.getPropertyValue('--ytms-queue-top'));
+  assert.ok((await geometry())[0]>24);
+});
+
+for (const nativeToggle of [false, true]) test('queue respects neighbouring cards and a late title ' + nativeToggle, async t => {
+  const page = await open(t, { nativeToggle });
+  await page.addStyleTag({ content: `
+    ytd-watch-flexy{display:flex}#movie_player{position:absolute}
+    #primary{width:400px;padding-top:40px}#secondary{margin:0;display:flex;flex-direction:column;gap:8px}
+    .card{height:12px}
+  ` });
+  await page.evaluate(() => {
+    document.querySelector('#secondary').insertAdjacentHTML('beforebegin','<div id="primary"><ytd-watch-metadata></ytd-watch-metadata></div>');
+    fixture.panel.insertAdjacentHTML('beforebegin','<div class="card" id="before"></div>');
+    fixture.panel.insertAdjacentHTML('afterend','<div class="card" id="after"></div>');
+  });
+  await page.waitForFunction(() => fixture.panel.getBoundingClientRect().top === 20);
+  await page.evaluate(() => {
+    document.querySelector('ytd-watch-metadata').innerHTML = '<div id="title">Video</div>';
+  });
+  await page.waitForFunction(() => fixture.panel.getBoundingClientRect().top > 20);
+  assert.ok(await page.evaluate(() => fixture.panel.getBoundingClientRect().bottom <= document.querySelector('#after').getBoundingClientRect().top));
+  await page.locator('#primary').evaluate(node => node.style.paddingTop = '16px');
+  await page.waitForFunction(() => fixture.panel.getBoundingClientRect().top === 16);
+  await page.locator('#primary').evaluate(node => node.style.paddingTop = '0px');
+  await page.waitForFunction(() => fixture.panel.getBoundingClientRect().top < 16);
+  assert.ok(await page.evaluate(() => fixture.panel.getBoundingClientRect().top >= document.querySelector('#before').getBoundingClientRect().bottom));
+  if (nativeToggle) {
+    await page.evaluate(() => fixture.nativeButton.setAttribute('aria-label', ' Expand queue '));
+    await page.waitForFunction(() => fixture.nativeButton.title === 'Expand queue' && fixture.panel.hasAttribute('data-ytms-compact-queue'));
+  }
+});

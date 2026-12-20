@@ -1,6 +1,6 @@
 // Self-contained, read-only factory for a privacy-safe troubleshooting report.
 // Never copy source records: DOM markers may contain titles, URLs and errors.
-export function createSuiteSupport(document, version, moduleIds) {
+export function createSuiteSupport(document, version, moduleIds, featureIds = []) {
   const knownModules = ['commentCleaner', 'feedUiCleaner', 'miniplayerButtonRestorer', 'pageCoherence',
     'playerPreferencesLite', 'scrollMiniplayer', 'suiteSettings', 'watchLayoutCleaner'];
   const requested = new Set(Array.isArray(moduleIds) ? moduleIds.slice(0, knownModules.length) : []);
@@ -50,6 +50,10 @@ export function createSuiteSupport(document, version, moduleIds) {
       count: (rawErrors.value || []).filter(entry => entry?.module === id).length,
     }));
     const runtimeErrors = { status: rawErrors.status, total: byModule.reduce((sum, entry) => sum + entry.count, 0), byModule };
+    // IDs come only from the build's installer list. Never emit a page-provided operation.
+    runtimeErrors.byFeature = featureIds.map(id => ({ id,
+      count: (rawErrors.value || []).filter(entry => entry?.module === 'suiteSettings' && entry.operation === id).length,
+    })).filter(entry => entry.count);
     const rawMenu = attribute('data-ytms-video-menu-compatibility');
     const videoMenu = { status: rawMenu === null ? 'not-checked' : enumeration(rawMenu, menuStates) };
     const rawCoherence = marker('data-yt-master-state', 65536);
@@ -78,5 +82,9 @@ export function createSuiteSupport(document, version, moduleIds) {
     return { schemaVersion: 1, language: 'en-GB', version: safeVersion, summary: `${healthSummary} ${menuSummary}`,
       health, runtimeErrors, videoMenu, coherence };
   }
-  return Object.freeze({ snapshot, report: () => JSON.stringify(snapshot(), null, 2) });
+  function formatted() {
+    const data = snapshot();
+    return { data, text: JSON.stringify(data, null, 2) };
+  }
+  return Object.freeze({ snapshot, formatted, report: () => formatted().text });
 }

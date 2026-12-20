@@ -109,8 +109,8 @@ export function createSettingsSupportPanel(document, suite, hooks) {
   }
   function refresh() {
     renderPerformance();
-    const snapshot = suite.support.snapshot();
-    report.value = JSON.stringify(snapshot, null, 2);
+    const { data: snapshot, text } = suite.support.formatted();
+    report.value = text;
     // Descriptions are provided by the sanitising service, not page content.
     summary.textContent = snapshot.summary || 'Report refreshed. Module health describes initialisation, not every YouTube feature.';
     supportStatus.textContent = '';

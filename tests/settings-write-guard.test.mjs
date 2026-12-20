@@ -312,11 +312,11 @@ for (const fault of ['journal', 'record', 'receipt', 'staged']) {
 function stagedStore() {
   const site = new Map(), live = new Map(), key = 'preferences';
   let serial = 0, stage, snapshot;
-  const open = (cache = live) => createSettingsWriteGuard({
+  const open = (cache = live, publish = (k,v) => site.set(k,v)) => createSettingsWriteGuard({
     key, recoverInterrupted:true, newRevision:() => 'id-' + ++serial,
     locks:{request:async (_, options, run) => run()},
     getCoordinationStorage:() => ({
-      getItem:k => site.get(k) ?? null, setItem:(k,v) => site.set(k,v), removeItem:k => site.delete(k),
+      getItem:k => site.get(k) ?? null, setItem:publish, removeItem:k => site.delete(k),
     }),
     getValue:k => cache.get(k) ?? null, getMainRecord:() => cache.get('data') ?? null,
     setValue:(k,v) => { cache.set(k,v); live.set(k,v); },
@@ -359,4 +359,44 @@ for (const afterData of [false,true]) test('first protected save interrupted, re
   assert.equal(live.get('data'), afterData ? 'first' : undefined);
   assert.ok((await next(save('second'))).ok);
   assert.deepEqual(JSON.parse(live.get('preferences')), { revision:site.get('preferences'), value:'second' });
+});
+
+for (const reviewed of [false,true]) for (const failure of ['throw','drop']) {
+  test('same tab retries interrupted promotion '+failure+' reviewed='+reviewed, async () => {
+    const {open,save,live,site} = stagedStore();
+    let failed = false;
+    const guard = open(live, (k,v) => {
+      if (!failed && v === 'id-1') {
+        failed = true;
+        if (failure === 'throw') throw Error('quota');
+        return;
+      }
+      site.set(k,v);
+    });
+    const result = await (reviewed ? guard.writeReviewed(save('draft'),null) : guard(save('draft')));
+    assert.equal(result.unconfirmed,true);
+    assert.equal(result.retryRevision,'id-1');
+    assert.equal(site.get('preferences'),'pending:id-1');
+    assert.equal(live.has('preferences'),false);
+    const retry = await (reviewed ? guard.confirmReviewed('id-1','draft') : guard(()=>({ok:true})));
+    assert.equal(retry.ok,true);
+    assert.equal(guard.hasPendingConfirmation(),false);
+    assert.equal(JSON.parse(live.get('preferences')).value,'draft');
+  });
+}
+for (const afterData of [false,true]) test('reviewed first save recovery after data='+afterData,async()=>{
+  const {open,save,interrupt,live,site} = stagedStore();
+  await open().writeReviewed(save('first'),null);
+  interrupt(afterData);
+  const guard=open();
+  assert.equal(site.get('preferences'),'pending:id-1');
+  if (afterData) {
+    assert.equal(guard.pendingRevision('first',true),'id-1');
+    assert.equal((await guard.writeReviewed(save('replacement'),null)).conflict,true);
+    assert.equal(live.has('preferences'),false);
+    assert.equal((await guard.confirmReviewed('id-1','first')).ok,true);
+  } else {
+    assert.equal((await guard.writeReviewed(save('first'),null)).ok,true);
+  }
+  assert.equal(JSON.parse(live.get('preferences')).value,'first');
 });

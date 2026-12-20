@@ -277,6 +277,10 @@ export function createSettingsExtraControls(document, window, suite, dialog) {
     close() { opened = false; ++generation; cancelUpdate(); unsubscribeStorage?.(); unsubscribeStorage = null; markerDraft = null; markerPreparing = false; file.value = ''; preview.removeAttribute('src'); },
     selectTab(id) {
       if (id === 'credits') return;
+      if (updateResult) {
+        latest.textContent = 'Latest version: Not checked';
+        if (!sourceSaving && !sourceConflict) updateStatus.textContent = 'Check for updates again before installing.';
+      }
       cancelUpdate();
       if (updateStatus.textContent === 'Checking for updates…') updateStatus.textContent = '';
       // Search suspends outstanding operations. Ordinary tab changes only

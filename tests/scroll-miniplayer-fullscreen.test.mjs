@@ -288,3 +288,16 @@ test("fullscreen exit reconciliation does not depend on lagging YouTube fullscre
   assert.equal(counts.insertions, 1);
   assert.equal(counts.routeSyncs, 1);
 });
+
+test("any visible native miniplayer prevents competing floats in either DOM order", () => {
+  const visible = { isConnected: true, hasAttribute: () => false, getAttribute: () => null,
+    getBoundingClientRect: () => ({ width: 120, height: 80, left: 0, top: 0, right: 120, bottom: 80 }) };
+  const hidden = { ...visible, hidden: true };
+  for (const hosts of [[hidden], [visible, hidden], [hidden, visible]]) {
+    const context = vm.createContext({ document: { querySelectorAll: () => hosts },
+      NATIVE_MINIPLAYER_SELECTOR: "ytd-miniplayer", innerWidth: 1280, innerHeight: 720,
+      getComputedStyle: () => ({ opacity: "1" }) });
+    vm.runInContext([extractFunction("isRenderedWatchRoot"), extractFunction("isNativeMiniplayerVisible")].join("\n"), context);
+    assert.equal(context.isNativeMiniplayerVisible(), hosts.includes(visible));
+  }
+});

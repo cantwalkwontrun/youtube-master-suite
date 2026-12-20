@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.162
+// @version      1.164
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -2807,7 +2807,9 @@
 
     // Hide only the separate quick-action strip, not the main playback controls.
     return `
-        .html5-video-player .ytp-fullscreen-quick-actions {
+        .html5-video-player .ytp-fullscreen-quick-actions,
+        .html5-video-player:is(.ytp-fullscreen, :fullscreen) yt-player-quick-action-buttons,
+        :root:fullscreen .html5-video-player yt-player-quick-action-buttons {
           display: none !important;
         }
       `;
@@ -3007,7 +3009,8 @@
     // forced-colours mode remains under the browser's accessibility control.
     return `
       @media (forced-colors: none) {
-        .html5-video-player .ytp-chrome-controls {
+        /* Modern controls already have individual backplates on an inset row. */
+        .html5-video-player:not(.ytp-delhi-modern) .ytp-chrome-controls {
           background-color: rgba(0, 0, 0, 0.45);
         }
         .html5-video-player .ytp-chrome-controls .ytp-time-display,
@@ -4620,7 +4623,8 @@
   }
 
   function getPlayerVideo(player) {
-    return player ? player.querySelector("video") : null;
+    const candidates = [...player.querySelectorAll("video")].filter(isVisibleVideoMirrorSurface);
+    return candidates.length === 1 ? candidates[0] : null;
   }
 
   function clamp(value, min, max) {
@@ -4678,12 +4682,7 @@
     return video.volume;
   }
 
-  function setPlayerVolume(player, nextVolume, delta) {
-    const video = getPlayerVideo(player);
-    if (!video) {
-      return null;
-    }
-
+  function setPlayerVolume(player, video, nextVolume, delta) {
     let nextPercent = Math.round(clamp(nextVolume, 0, 1) * 100);
     let written = false;
 
@@ -4743,10 +4742,7 @@
     const step = clamp(CONFIG.wheelVolumeStep, 1, 100) / 100;
     const nextVolume = clamp(getPlayerVolume(player, video) + direction * step, 0, 1);
 
-    const nextPercent = setPlayerVolume(player, nextVolume, direction * step);
-    if (nextPercent === null) {
-      return;
-    }
+    const nextPercent = setPlayerVolume(player, video, nextVolume, direction * step);
 
     showVolumeOverlay(player, nextPercent);
 

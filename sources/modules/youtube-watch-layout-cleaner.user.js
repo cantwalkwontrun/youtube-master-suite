@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Watch Layout Cleaner
 // @namespace    cantwalkwontrun.youtube.watch-layout-cleaner
-// @version      1.132
+// @version      1.133
 // @description  Expands YouTube watch pages, keeps the right rail fixed at SponsorBlock-friendly width, preserves its visible popup, and widens metadata/comments.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -980,11 +980,10 @@ ${buildQueueCompatibilityCss()}
     const pendingIcons = new Set();
     const nativeQueueEntries = new WeakMap();
     const nativeGestures = new WeakMap();
-    const appendReservations = new WeakMap();
     const knownAppendReservations = new Map();
     const nativeAppendProofs = new WeakMap();
     let knownAppendCount = 0;
-    const unownedAppendReservations = new Set();
+    const creationReservations = new Set();
     const removalReservations = new WeakMap();
     const idleAttempts = new WeakMap();
     let idleQueued = false;
@@ -1359,17 +1358,13 @@ ${buildQueueCompatibilityCss()}
             !allowsLaggingPlayerOrder(queue, player, anchor, nativePlaylist, recovery)) return { unavailable: true };
         queues.push(queue);
         if (uniqueVideos && !inspectOnly) {
-          const reservations = appendReservations.get(player);
           for (const video of videos) {
-            reservations?.get(queue.listId)?.delete(video.videoId);
-            reservations?.get('')?.delete(video.videoId);
             if (knownAppendReservations.get(queue.listId)?.delete(video.videoId)) knownAppendCount--;
             if (nativeAppendProofs.get(player)?.get(video.videoId)?.listId === queue.listId) {
               nativeAppendProofs.get(player).delete(video.videoId);
             }
-            unownedAppendReservations.delete(video.videoId);
+            creationReservations.delete(video.videoId);
           }
-          for (const [key, ids] of reservations || []) if (!ids.size) reservations.delete(key);
           if (!knownAppendReservations.get(queue.listId)?.size) knownAppendReservations.delete(queue.listId);
         }
       }
@@ -1408,30 +1403,25 @@ ${buildQueueCompatibilityCss()}
       return { items, rows };
     }
 
-    function reserveAppend(player, listId, videoId, reservations = appendReservations) {
+    function reserveAppend(player, listId, videoId) {
       if (!uniqueVideos) return true;
-      if (!player) {
-        if (unownedAppendReservations.has(videoId) || unownedAppendReservations.size >= 1000) return false;
-        unownedAppendReservations.add(videoId); return true;
-      }
-      if (reservations === appendReservations && typeof listId === 'string' && listId.startsWith('TLPQ')) {
-        let ids = knownAppendReservations.get(listId);
-        // Bound outstanding video additions across queues. An unconfirmed
-        // addition in an old queue must not consume a whole queue's capacity.
-        if (knownAppendCount >= 4000 || ids && (ids.has(videoId) || ids.size >= 1000)) return false;
-        if (!ids) knownAppendReservations.set(listId, ids = new Set());
-        ids.add(videoId);
-        knownAppendCount++;
-        const creation = appendReservations.get(player)?.get('');
-        if (creation?.has(videoId) || unownedAppendReservations.has(videoId)) {
-          // Bind an uncertain creation to the first verified queue used by a
-          // later request, rather than letting its newly readable ID retry it.
-          creation?.delete(videoId);
-          unownedAppendReservations.delete(videoId);
-          return false;
-        }
+      // The player can appear or be replaced before the first queue ID arrives.
+      if (!player || typeof listId !== 'string' || !listId.startsWith('TLPQ')) {
+        if (creationReservations.has(videoId) || creationReservations.size >= 1000) return false;
+        creationReservations.add(videoId);
         return true;
       }
+      let ids = knownAppendReservations.get(listId);
+      if (knownAppendCount >= 4000 || ids && (ids.has(videoId) || ids.size >= 1000)) return false;
+      if (!ids) knownAppendReservations.set(listId, ids = new Set());
+      ids.add(videoId);
+      knownAppendCount++;
+      // Bind an uncertain creation to this verified queue without retrying it.
+      return !creationReservations.delete(videoId);
+    }
+
+    function reserveRemoval(player, listId, videoId) {
+      const reservations = removalReservations;
       let queues = reservations.get(player);
       if (!queues) reservations.set(player, queues = new Map());
       const key = listId || '';
@@ -1530,7 +1520,7 @@ ${buildQueueCompatibilityCss()}
       if (operation.mode === 'normalise' && operation.idleSignature) {
         idleAttempts.set(queue.panel, { owner: queue.owner, player, signature: operation.idleSignature });
       }
-      if (!reserveAppend(player, queue.listId, duplicate.playlistSetVideoId, removalReservations)) {
+      if (!reserveRemoval(player, queue.listId, duplicate.playlistSetVideoId)) {
         finish('An earlier duplicate removal is still unconfirmed. Please check the queue.'); return false;
       }
       // This native action removes an exact queue entry. Never remove by video
@@ -1827,6 +1817,19 @@ ${buildQueueCompatibilityCss()}
           return;
         }
         const currentIndex = queue.currentIndex;
+        if (!uniqueVideos && !operation.committed && operation.appendProof) {
+          const entries = queueEntries(queue.videos);
+          if (!operation.appendedId && sameEntries(entries, operation.appendProof.expectedEntries)) return;
+          const addedId = entries[entries.length - 1]?.playlistSetVideoId;
+          if (!isAppendOrder(entries, operation.appendProof, operation.videoId) ||
+              (operation.appendedId && operation.appendedId !== addedId)) {
+            finish(entries.filter(entry => entry.videoId === operation.videoId).length > 1
+              ? "This video appears more than once in the queue. Please reorder it manually."
+              : "The queue changed; no item was moved.");
+            return;
+          }
+          operation.appendedId = addedId;
+        }
         if (uniqueVideos && !operation.committed && !uniqueQueueStep(queue, player, operation, verificationOnly)) return;
         if (uniqueVideos && operation.mode === 'normalise') {
           finish(operation.removed ? 'Removed duplicate queue entries' : undefined); return;

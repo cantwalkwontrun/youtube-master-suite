@@ -5,7 +5,7 @@ export function installMembershipOffers({ document, window, preferences = {}, Mu
   const containerSelector = 'ytd-popup-container';
   const dialogSelector = 'tp-yt-paper-dialog';
   const offerSelector = 'ytd-sponsorships-offer-renderer, ytd-sponsorships-offer-with-video-renderer';
-  let containers = [], states = new WeakMap(), disposed = false, suspended = false, scheduled = false, generation = 0;
+  let discoveryRoots = [], containers = [], states = new WeakMap(), disposed = false, suspended = false, scheduled = false, generation = 0;
   let pageSuspended = false, navigating = false;
   const topology = new MutationObserver(refreshRoots);
   const popups = new MutationObserver(popupMutated);
@@ -105,20 +105,27 @@ export function installMembershipOffers({ document, window, preferences = {}, Mu
     })) schedule();
   }
 
+  function updateRoots(observer, previous, next, options) {
+    if (next.length === previous.length && next.every((node, i) => node === previous[i])) return previous;
+    if (observer.replaceRegistrations) {
+      observer.replaceRegistrations(new Map(next.map(node => [node, options])));
+    } else {
+      observer.disconnect();
+      for (const node of next) observer.observe(node, options);
+    }
+    return next;
+  }
+
   function refreshRoots() {
     if (disposed || suspended) return;
     // Observe document/app topology only at their immediate children. Native
     // popup events discover unusual nested containers without watching feeds.
-    topology.disconnect();
-    for (const root of new Set([document.documentElement, document.body, ...document.querySelectorAll('ytd-app')])) {
-      if (root) topology.observe(root, { childList: true });
-    }
-    const next = [...document.querySelectorAll(containerSelector)];
-    if (next.length !== containers.length || next.some((root, index) => root !== containers[index])) {
-      popups.disconnect(); containers = next;
-      for (const root of containers) popups.observe(root, { childList: true, subtree: true, attributes: true,
-        attributeFilter: ['opened', 'hidden', 'aria-hidden', 'inert', 'style', 'class', 'disabled', 'aria-disabled'] });
-    }
+    discoveryRoots = updateRoots(topology, discoveryRoots,
+      [document.documentElement, document.body, ...document.querySelectorAll('ytd-app')].filter(Boolean), { childList: true });
+    containers = updateRoots(popups, containers, [...document.querySelectorAll(containerSelector)], {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ['opened', 'hidden', 'aria-hidden', 'inert', 'style', 'class', 'disabled', 'aria-disabled']
+    });
     schedule();
   }
 
@@ -131,7 +138,7 @@ export function installMembershipOffers({ document, window, preferences = {}, Mu
   }
   function suspend() {
     suspended = true; generation++; scheduled = false;
-    topology.disconnect(); popups.disconnect(); containers = []; states = new WeakMap();
+    topology.disconnect(); popups.disconnect(); discoveryRoots = []; containers = []; states = new WeakMap();
   }
   function resume() {
     if (disposed || pageSuspended || navigating) return;

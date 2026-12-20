@@ -54,6 +54,11 @@ export function installDeArrowGuard({ document, window, MutationObserver = windo
       } else if (attributeName === 'src' && target.localName === 'img') {
         if (target.matches(custom) || target.hasAttribute(fallback)) parents.add(target.parentElement);
       } else if (!attributeName) {
+        // A detached wrapper can finish loading before it joins the grid.
+        for (const node of addedNodes) {
+          if (!node.firstElementChild || !node.isConnected) continue;
+          for (const image of node.querySelectorAll(custom)) parents.add(image.parentElement);
+        }
         for (const nodes of [addedNodes, removedNodes]) {
           for (const node of nodes) {
             if (node.localName === 'img' && (node.matches(custom) || target.querySelector?.(custom))) parents.add(target);
@@ -75,7 +80,7 @@ export function installDeArrowGuard({ document, window, MutationObserver = windo
     }
   }
   function start() {
-    if (window.location.pathname !== '/') return stop();
+    if (!['/', '/feed/recommended'].includes(window.location.pathname)) return stop();
     if (style.isConnected) return;
     (document.head || document.documentElement).append(style);
     document.addEventListener('load', onImage, true);

@@ -98,6 +98,10 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
     updateImportPreview?.();
   }
   function markChanged() {
+    if (!status.hidden) {
+      const invalid = list.querySelector('[aria-invalid="true"]');
+      invalid?.removeAttribute('aria-invalid'); invalid?.removeAttribute('aria-describedby');
+    }
     status.hidden = true; status.classList.remove('ytms-age-error'); updateSaveState();
   }
   function showStatus(message, error = false) {
@@ -347,7 +351,7 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
       const changed = () => { updateIdentity(); markChanged(); };
       name.addEventListener('input', () => { rule.name = name.value; changed(); });
       channel.addEventListener('input', () => { rule.channelId = channel.value; changed(); });
-      maxAge.addEventListener('input', () => { rule.maxAge = Number(maxAge.value); changed(); });
+      maxAge.addEventListener('input', () => { rule.maxAge = maxAge.value === '' ? '' : Number(maxAge.value); changed(); });
       unit.addEventListener('change', () => { rule.unit = unit.value; changed(); });
       enabled.addEventListener('change', () => { rule.enabled = enabled.checked; changed(); });
       blocked.addEventListener('change', () => {
@@ -447,16 +451,25 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
   });
   function validateDraft() {
     const ids = new Set();
+    let ageError = false;
     const invalidIndex = draft.findIndex(rule => {
       const id = service.normaliseChannelId(rule.channelId);
-      const invalid = !id || ids.has(id) || !validAge(rule.maxAge) ||
+      ageError = !!id && !ids.has(id) && !validAge(rule.maxAge);
+      const invalid = !id || ids.has(id) || ageError ||
         !['days', 'weeks', 'months', 'years'].includes(rule.unit) || typeof rule.name !== 'string' || typeof rule.enabled !== 'boolean' ||
         (rule.blocked !== undefined && typeof rule.blocked !== 'boolean');
       ids.add(id); return invalid;
     });
     if (invalidIndex >= 0) {
-      search.value = ''; render(draft[invalidIndex], true);
-      showStatus(`Rule ${invalidIndex + 1}: enter a unique UC channel ID or channel URL and a whole-number age from 1 to 1,000. Each channel can have one rule.`, true);
+      const rule = draft[invalidIndex];
+      search.value = ''; render(rule);
+      const input = rendered.get(rule)?.querySelector(ageError ? 'input[id^="ytms-age-value-"]' : 'input[id^="ytms-age-channel-"]');
+      const reason = ageError ? 'enter a whole-number age from 1 to 1,000.' :
+        'enter a unique UC channel ID or channel URL. Each channel can have one rule.';
+      showStatus(`Rule ${invalidIndex + 1}: ${reason}`, true);
+      input?.setAttribute('aria-invalid', 'true');
+      input?.setAttribute('aria-describedby', status.id);
+      input?.focus();
       return false;
     }
     return true;

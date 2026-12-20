@@ -320,6 +320,10 @@ test('invalid IDs, duplicate channels, fractional or out-of-range ages cannot si
   for (const age of ['0', '1.5', '1001', '']) {
     await field(page, 'Maximum age', 1).fill(age);
     await page.locator('#ytms-age-save').click();
+    const invalid = field(page, 'Maximum age', 1);
+    assert.equal(await invalid.inputValue(),age);
+    assert.equal(await invalid.evaluate(el=>el===document.activeElement),true);
+    assert.equal(await invalid.getAttribute('aria-describedby'),'ytms-age-status');
     assert.equal(await page.locator('#ytms-age-status').isVisible(), true);
     assert.equal(await page.evaluate(() => ageChanged), 0);
     assert.equal(await page.evaluate(() => ageService.getRules().length), 0);

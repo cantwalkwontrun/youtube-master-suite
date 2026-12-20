@@ -356,15 +356,8 @@ const workflowSource = readFileSync(
   join(suiteDirectory, ".github", "workflows", "verify.yml"),
   "utf8",
 );
-// Private GitHub raw URLs are not a reliable unauthenticated update channel.
-// Keep updates manual and validate the published script identity.
-verifyMasterMetadata(userscript);
-assert.equal(metadata(userscript, "updateURL"), "https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js");
-assert.equal(metadata(userscript, "downloadURL"), "https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest/download/youtube-master-suite.user.js");
-assert.equal(metadata(userscript, "name"), "YouTube Master Suite");
-assert.equal(metadata(userscript, "namespace"), "youtube.master-suite");
-assert.equal(metadata(userscript, "author"), "cantwalkwontrun");
-assert.match(metadata(userscript, "version"), /^\d+\.\d+\.\d+$/);
+// Check identity, permissions and both release URLs in one place.
+const { version: masterVersion } = verifyMasterMetadata(userscript);
 assert.equal(sourceLock.schemaVersion, 2);
 const lockedModules = Object.entries(sourceLock.modules || {});
 const expectedModuleCount = lockedModules.length;
@@ -1705,7 +1698,7 @@ for (const removedCoherenceUi of [
 const userscriptHash = createHash("sha256").update(userscript).digest("hex");
 assert.equal(releaseManifest.schemaVersion, 1);
 assert.equal(releaseManifest.name, "YouTube Master Suite");
-assert.equal(releaseManifest.version, metadata(userscript, "version"));
+assert.equal(releaseManifest.version, masterVersion);
 assert.equal(releaseManifest.source, "youtube-master-suite.user.js");
 assert.equal(releaseManifest.sha256, userscriptHash);
 assert.equal(releaseManifest.bytes, Buffer.byteLength(userscript, "utf8"));
@@ -1819,7 +1812,7 @@ if (releaseMode) {
     "HEAD must exactly match origin/main before release",
   );
 
-  const currentVersion = metadata(userscript, "version");
+  const currentVersion = masterVersion;
   const currentTag = `v${currentVersion}`;
   const stableTags = git(suiteDirectory, "tag", "--list")
     .split(/\r?\n/)
@@ -1835,6 +1828,6 @@ if (releaseMode) {
 }
 
 console.log(
-  `Verified YouTube Master Suite v${metadata(userscript, "version")} ` +
+  `Verified YouTube Master Suite v${masterVersion} ` +
     `(${userscriptHash})`,
 );

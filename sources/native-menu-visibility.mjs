@@ -7,7 +7,7 @@ export function installNativeMenuVisibility({ document, window, preferences = {}
   const rowSelector='ytd-menu-service-item-renderer, ytd-menu-navigation-item-renderer, ytd-menu-service-item-download-renderer, yt-list-item-view-model, yt-download-list-item-view-model';
   const marker='data-ytms-native-menu-hidden';
   const ambiguousModel=Symbol('ambiguous native menu model');
-  const owned=new Map(); let roots=[], ancestors=new Set(), disposed=false, navigating=false, pageHidden=false, scheduled=false, generation=0;
+  const owned=new Map(); let topologyRoots=new Map(), roots=[], ancestors=new Set(), disposed=false, navigating=false, pageHidden=false, scheduled=false, generation=0;
   const controller=node=>node?.polymerController || node?.getPolymerController?.() || node;
   function signature(value) {
     let fields=0;
@@ -126,7 +126,7 @@ export function installNativeMenuVisibility({ document, window, preferences = {}
   }
   function refreshRoots() {
     if(disposed||navigating||pageHidden)return;
-    topology.disconnect();
+    const registrations=new Map();
     const discoveryRoots=new Set([document.documentElement,document.body,...document.querySelectorAll('ytd-app')].filter(Boolean));
     const next=[...document.querySelectorAll('ytd-popup-container')];ancestors=new Set();
     for(const popup of document.querySelectorAll(popupSelector)){
@@ -137,18 +137,37 @@ export function installNativeMenuVisibility({ document, window, preferences = {}
     // A body-wide subtree observer would include unrelated video/comment churn.
     for(const node of new Set([...discoveryRoots,...ancestors])) {
       const external=ancestors.has(node)&&!next.some(root=>root===node||root.contains(node));
-      if(discoveryRoots.has(node)||external)topology.observe(node,{childList:discoveryRoots.has(node),attributes:external,
+      if(discoveryRoots.has(node)||external)registrations.set(node,{childList:discoveryRoots.has(node),attributes:external,
         ...(external?{attributeFilter:['hidden','aria-hidden','inert','class','style']}: {})});
     }
+    if(registrations.size!==topologyRoots.size || [...registrations].some(([node,options])=>{
+      const old=topologyRoots.get(node);
+      return old?.childList!==options.childList || old?.attributes!==options.attributes;
+    })){
+      replaceRoots(topology,registrations);
+      topologyRoots=registrations;
+    }
     if(next.length!==roots.length||next.some((node,i)=>node!==roots[i])){
-      observer.disconnect();roots=next;for(const node of roots)observer.observe(node,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','aria-hidden','inert','class','style','data-ytms-video-menu']});
+      const options={childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','aria-hidden','inert','class','style','data-ytms-video-menu']};
+      replaceRoots(observer,new Map(next.map(node=>[node,options])));
+      roots=next;
     }
     schedule();
   }
-  function clear(){generation++;scheduled=false;topology.disconnect();observer.disconnect();roots=[];ancestors.clear();for(const row of [...owned.keys()])release(row);}
+  function replaceRoots(watcher,registrations) {
+    if(watcher.replaceRegistrations)watcher.replaceRegistrations(registrations);
+    else {
+      watcher.disconnect();
+      for(const [node,options] of registrations)watcher.observe(node,options);
+    }
+  }
+  function motionFinished(event) {
+    if(ancestors.has(event.target))schedule();
+  }
+  function clear(){generation++;scheduled=false;topology.disconnect();topologyRoots=new Map();observer.disconnect();roots=[];ancestors.clear();for(const row of [...owned.keys()])release(row);}
   const start=()=>{navigating=true;clear();},finish=()=>{navigating=false;refreshRoots();};
   const hide=()=>{pageHidden=true;clear();},show=()=>{if(pageHidden)navigating=false;pageHidden=false;refreshRoots();};
-  const listeners=[['yt-popup-opened',refreshRoots],['iron-overlay-opened',refreshRoots],['yt-popup-closed',schedule],['iron-overlay-closed',schedule],['yt-navigate-start',start],['yt-navigate-finish',finish],['yt-page-data-updated',refreshRoots],['pagehide',hide],['pageshow',show],['DOMContentLoaded',refreshRoots]];
+  const listeners=[['transitionend',motionFinished],['animationend',motionFinished],['transitioncancel',motionFinished],['animationcancel',motionFinished],['yt-popup-opened',refreshRoots],['iron-overlay-opened',refreshRoots],['yt-popup-closed',schedule],['iron-overlay-closed',schedule],['yt-navigate-start',start],['yt-navigate-finish',finish],['yt-page-data-updated',refreshRoots],['pagehide',hide],['pageshow',show],['DOMContentLoaded',refreshRoots]];
   for(const [type,listener]of listeners)window.addEventListener(type,listener,true);
   refreshRoots();
   return()=>{disposed=true;clear();style.remove();for(const[type,listener]of listeners)window.removeEventListener(type,listener,true);};

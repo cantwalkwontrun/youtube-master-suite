@@ -132,7 +132,7 @@ async function open(t, options = {}) {
         f.adds.push(structuredClone(action));
         setTimeout(() => {
           if (!f.seed) { f.seed = true; f.ids = [f.current]; }
-          f.ids.push(action.videoId); f.render();
+          f.ids.push(action.videoId); f.beforeRender?.(); f.render();
         }, f.delay);
         return true;
       },
@@ -3451,4 +3451,27 @@ for (const suite of [false,true]) for (const opaque of [false,true]) test(`Play 
   await page.getByRole('menuitem',{name:'Play next in queue',exact:true}).click();
   assert.match(await page.locator('[data-yt-master-queue-status]').textContent(),/menu changed/i);
   assert.deepEqual(await snapshot(page),before);
+});
+
+for (const change of ['order', 'set ID']) test('Play next cancels a pending append after a change of ' + change, async t => {
+  const page = await open(t);
+  await page.evaluate(({ change, ids }) => {
+    const f = queueFixture;
+    f.beforeRender = () => {
+      if (change === 'order') f.ids = ids;
+      else {
+        const render = f.render;
+        f.render = () => {
+          render();
+          f.owner.data.contents[1].playlistPanelVideoRenderer.playlistSetVideoId = 'changed';
+        };
+      }
+    };
+  }, { change, ids: [A, C, D, B] });
+  await choose(page, D);
+  await page.waitForFunction(() => queueFixture.ids.length === 4);
+  await page.waitForFunction(() => document.querySelector('[data-yt-master-queue-status]')?.textContent.includes('The queue changed'));
+  const result = await snapshot(page);
+  assert.deepEqual(result.moves, []);
+  assert.deepEqual(result.ids, change === 'order' ? [A, C, D, B] : [A, B, C, D]);
 });

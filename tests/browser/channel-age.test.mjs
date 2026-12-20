@@ -723,3 +723,21 @@ test('age filtering follows visibility on badge and overlay wrappers', async t =
     await hidden(page,id,true);
   }
 });
+
+for (const className of ['yt-content-metadata-view-model__metadata-text','ytContentMetadataViewModelMetadataText']) {
+  test('age filtering follows removal and restoration of standalone '+className, async t => {
+    const page = await open(t);
+    await page.evaluate(name => {
+      ageFixture.add('standalone');
+      const metadata = document.querySelector('#standalone #metadata-line');
+      metadata.removeAttribute('id');
+      metadata.firstElementChild.className = name;
+    },className);
+    await hidden(page,'standalone',true);
+    const label = page.locator('#standalone span');
+    await label.evaluate(el=>el.removeAttribute('class'));
+    await hidden(page,'standalone',false);
+    await label.evaluate((el,name)=>{el.className=name;},className);
+    await hidden(page,'standalone',true);
+  });
+}

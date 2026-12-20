@@ -43,7 +43,15 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.200";
+const MASTER_VERSION = "1.2.204";
+const featureInstallers = {
+  playerControls: installPlayerControls, discoveryControls: installDiscoveryControls,
+  deArrowGuard: installDeArrowGuard, layoutControls: installLayoutControls,
+  miniplayerControls: installMiniplayerControls, membershipOffers: installMembershipOffers,
+  feedbackConfirmation: installFeedbackConfirmation, currentQueueMenu: installCurrentQueueMenu,
+  queueHeaderActions: installQueueHeaderActions, queueCollapse: installQueueCollapse,
+  nativeMenuVisibility: installNativeMenuVisibility, watchLaterControls: installWatchLaterControls,
+};
 const suiteDirectory = dirname(fileURLToPath(import.meta.url));
 const outputPath = join(suiteDirectory, "youtube-master-suite.user.js");
 const releaseManifestPath = join(suiteDirectory, "release-manifest.json");
@@ -2539,7 +2547,7 @@ ${registrationHelper || ""}
   });
   suite.channelLookup = (${createChannelLookup.toString()})({ fetch: (...args) => window.fetch(...args), origin: location.origin });
   suite.backup = (${createSuiteBackup.toString()})(() => storage, suite.settings, suite.channelAge);
-  suite.support = (${createSuiteSupport.toString()})(document, MASTER_VERSION, Object.keys(ENABLED_MODULES));
+  suite.support = (${createSuiteSupport.toString()})(document, MASTER_VERSION, Object.keys(ENABLED_MODULES), ${JSON.stringify(Object.keys(featureInstallers))});
   suite.playheadMarker = (${createPlayheadMarker.toString()})({ document, window, getStorage: () => storage, subscribeStorage: storage.subscribe });
   suite.updates = (${createSuiteUpdates.toString()})({
     getStorage: () => storage, installedVersion: MASTER_VERSION,
@@ -2572,8 +2580,8 @@ ${registrationHelper || ""}
       (${installCompactNativeQueue.toString()})({ document, window,
         enabled: suite.settings.initial.compactNativeQueue,
         MutationObserver: SharedMutationObserver,
-        reportError: error => reportModuleError('suiteSettings', 'native queue layout', error) });
-    } catch (error) { reportModuleError('suiteSettings', 'native queue layout', error); }
+        reportError: () => reportModuleError('suiteSettings', 'native queue layout') });
+    } catch { reportModuleError('suiteSettings', 'native queue layout'); }
   };
   let featureControlsStarted = false;
   suite.startFeatureControls = () => {
@@ -2583,9 +2591,13 @@ ${registrationHelper || ""}
       ownsVideoMenuAction: (popup, target) => suite.ownsVideoMenuAction?.(popup, target),
       isUnrelatedFeedDecorationMutation: suite.isUnrelatedFeedDecorationMutation,
       MutationObserver: SharedMutationObserver,
-      reportError: () => reportModuleError('suiteSettings', 'optional controls', new Error('An optional control could not initialise.')) };
-    for (const install of [${installPlayerControls.toString()}, ${installDiscoveryControls.toString()}, ${installDeArrowGuard.toString()}, ${installLayoutControls.toString()}, ${installMiniplayerControls.toString()}, ${installMembershipOffers.toString()}, ${installFeedbackConfirmation.toString()}, ${installCurrentQueueMenu.toString()}, ${installQueueHeaderActions.toString()}, ${installQueueCollapse.toString()}, ${installNativeMenuVisibility.toString()}, ${installWatchLaterControls.toString()}]) {
-      try { install(options); } catch { options.reportError(); }
+    };
+    const installers = {
+      ${Object.entries(featureInstallers).map(([id, install]) => id + ': ' + install.toString()).join(',\n      ')}
+    };
+    for (const [id, install] of Object.entries(installers)) {
+      const reportError = () => reportModuleError('suiteSettings', id);
+      try { install({ ...options, reportError }); } catch { reportError(); }
     }
   };
 

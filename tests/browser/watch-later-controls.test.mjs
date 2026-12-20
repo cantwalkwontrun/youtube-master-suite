@@ -632,8 +632,8 @@ test('cached Liked videos section remount clears copied search markers', async t
   assert.equal(await page.locator('#two').isVisible(), true);
 });
 
-for (const modern of [true,false]) test('late copied search marker after a clean remount, modern ' + modern, async t => {
-  const page=await open(t,modern?'/playlist?list=LL':'/playlist?list=WL',{modern,watchLater:!modern,generated:true});
+for (const generated of [true,false]) for (const modern of [true,false]) test('late copied search marker after a clean remount, modern ' + modern + ', generated ' + generated, async t => {
+  const page=await open(t,modern?'/playlist?list=LL':'/playlist?list=WL',{modern,watchLater:!modern,generated});
   const search=page.getByRole('searchbox',{name:modern?'Search Liked videos':'Search Watch Later'});
   const marked='#two[data-ytms-watch-later-search-hidden]';
   await search.fill('north');
@@ -648,6 +648,14 @@ for (const modern of [true,false]) test('late copied search marker after a clean
   },modern?'yt-section-list-renderer':'ytd-playlist-video-list-renderer');
   await old.waitForElementState('hidden',{timeout:3500});
   await search.waitFor();
+  await page.evaluate(()=>{
+    const moved=window.late.cloneNode(true);
+    moved.id='moved-after-remount';
+    document.querySelector('#two').after(moved);
+    document.body.append(moved);
+  });
+  await page.waitForFunction(()=>!document.querySelector('#moved-after-remount').hasAttribute('data-ytms-watch-later-search-hidden'));
+  assert.equal(await page.locator('#moved-after-remount').isVisible(),true);
   await page.evaluate(()=>document.querySelector('#two').replaceWith(window.late));
   await page.waitForSelector(marked,{state:'detached',timeout:3500});
   assert.equal(await search.inputValue(),'');

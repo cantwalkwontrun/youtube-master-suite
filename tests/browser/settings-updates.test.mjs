@@ -215,6 +215,11 @@ for(const saved of [false,true])test(`compiled Credits use the current Suite rep
   await page.locator('#ytms-updates-check').click();await page.locator('#ytms-updates-install').waitFor({state:'visible'});
   assert.deepEqual(requests,[CURRENT_SUITE_API]);
   assert.equal(await page.locator('#ytms-updates-install').getAttribute('href'),suiteDownload(newerVersion));
+  await page.locator('#ytms-tab-feed').click();
+  await page.locator('#ytms-tab-credits').click();
+  assert.equal(await page.locator('#ytms-updates-install').isHidden(),true);
+  assert.equal(await page.locator('#ytms-updates-latest').textContent(),'Latest version: Not checked');
+  assert.match(await page.locator('#ytms-updates-status').textContent(),/Check for updates again/);
   assert.equal(await page.evaluate(key=>fixtureStorage.getItem(key),SOURCE_KEY),raw);
   assert.equal(await page.evaluate(key=>fixtureStorage.getItem(key),SETTINGS_KEY),mainBefore);
 });

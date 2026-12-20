@@ -413,6 +413,9 @@ for (const suite of [false, true]) test('an ambiguous creation before any visibl
   const page = await open(t, { suite, noQueue: true, noPlayer: true }); await page.evaluate(() => { uniqueFixture.refuseAppend = true; });
   await choose(page, D); await choose(page, D);
   assert.deepEqual(await page.evaluate(() => uniqueFixture.adds), [D]);
+  await page.evaluate(() => { document.getElementById('movie_player').style.display = ''; });
+  await choose(page, D);
+  assert.deepEqual(await page.evaluate(() => uniqueFixture.adds), [D]);
   await page.evaluate(() => {
     const f = uniqueFixture; f.noQueue = false; f.nativeListId = f.panelListId = 'TLPQcreated';
     document.getElementById('movie_player').style.display = ''; document.querySelector('#secondary').append(f.panel); f.render();

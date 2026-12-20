@@ -52,10 +52,10 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
     }
   `);
   if (flags.hideFullscreenVoting) rules.push(`
-    .html5-video-player.ytp-fullscreen .ytp-fullscreen-quick-actions :is(yt-like-button-view-model, yt-dislike-button-view-model, like-button-view-model, dislike-button-view-model, .ytLikeButtonViewModelHost, .ytDislikeButtonViewModelHost) { display: none !important; }
+    .html5-video-player:is(.ytp-fullscreen, :fullscreen) :is(.ytp-fullscreen-quick-actions, yt-player-quick-action-buttons) :is(yt-like-button-view-model, yt-dislike-button-view-model, like-button-view-model, dislike-button-view-model, .ytLikeButtonViewModelHost, .ytDislikeButtonViewModelHost) { display: none !important; }
   `);
   if (flags.hideFullscreenMoreActions) rules.push(`
-    .html5-video-player.ytp-fullscreen .ytp-fullscreen-quick-actions :is(.ytp-overflow-button, yt-button-view-model:has(button[aria-label="More actions" i])) { display: none !important; }
+    .html5-video-player:is(.ytp-fullscreen, :fullscreen) :is(.ytp-fullscreen-quick-actions, yt-player-quick-action-buttons) :is(.ytp-overflow-button, yt-button-view-model:has(button[aria-label="More actions" i])) { display: none !important; }
   `);
   if (flags.hideFullscreenControls) rules.push('.html5-video-player.ytp-fullscreen .ytp-chrome-bottom { display: none !important; }');
   const chatAttribute = 'data-ytms-fullscreen-chat-hidden';
@@ -192,10 +192,15 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
     });
   }
   function clearMarkers() { for (const watch of marked) marker(watch, belowAttribute, null); marked.clear(); }
+  function railTarget(target) {
+    return flags.relatedBelowPlayer && target?.closest?.('#secondary') &&
+      (target.id === 'related' || !target.closest('#related'));
+  }
   const observer = needsObservation ? new MutationObserver(mutations => {
     if (mutations.some(mutation => {
       const target = mutation.target?.nodeType === 1 ? mutation.target : mutation.target?.parentElement;
-      if (flags.relatedBelowPlayer && target?.closest('#secondary, #secondary-inner')) return true;
+      if (railTarget(target)) return true;
+      if (flags.relatedBelowPlayer && target?.closest('#related')) return false;
       if (mutation.type === 'attributes') return observedTargets.includes(target);
       return [...mutation.addedNodes, ...mutation.removedNodes].some(node => node.nodeType === 1 && (node.matches(relevant) || node.querySelector(relevant)));
     })) {
@@ -235,8 +240,35 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
     if (frame) window.cancelAnimationFrame(frame);
     frame = 0; clearMarkers(); syncRouteMarker(); syncFullscreenChat();
   }
-  function resume() { if (!disposed && !pageSuspended && !navigationPending) { suspended = false; syncRouteMarker(); observe(); schedule(); } }
-  function navigateStart() { navigationPending = true; suspend(); }
+  function resume() { if (!disposed && !pageSuspended && !navigationPending) { suspended = false; lastRoute = routeVideoId(); syncRouteMarker(); observe(); schedule(); } }
+  function routeVideoId() {
+    if (!onWatchRoute()) return '';
+    const id = window.location.pathname.split('/')[2] || new URLSearchParams(window.location.search).get('v');
+    return /^[A-Za-z0-9_-]{11}$/.test(id || '') ? id : '';
+  }
+  let lastRoute = routeVideoId(), pendingRoute = '', generation = 0;
+  function navigateStart() {
+    if (navigationPending) lastRoute = routeVideoId();
+    generation++;
+    pendingRoute = '';
+    navigationPending = true;
+    suspend();
+  }
+  function recoverLayout(event) {
+    if (disposed || pageSuspended || !navigationPending || !pendingRoute ||
+        pendingRoute === lastRoute || pendingRoute !== routeVideoId()) return;
+    const epoch = generation;
+    const players = [...document.querySelectorAll('ytd-watch-flexy #movie_player')].filter(player =>
+      !player.closest('[inert], ytd-miniplayer, ytd-video-preview, ytd-reel-video-renderer') &&
+      rendered(player, document.documentElement));
+    if (players.length !== 1 || (event.type === 'loadedmetadata' && !players[0].contains(event.target))) return;
+    let id;
+    try { id = players[0].getVideoData?.()?.video_id; } catch { return; }
+    if (generation !== epoch || !navigationPending || id !== pendingRoute || id !== routeVideoId()) return;
+    // Resume only this passive layout. Other features own their navigation guards.
+    navigationPending = false;
+    resume();
+  }
   function navigateFinish() { navigationPending = false; resume(); }
   function pageHide() { pageSuspended = true; suspend(); }
   function pageShow() {
@@ -244,15 +276,24 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
     if (restoring) navigationPending = false;
     resume();
   }
-  function pageData() { syncRouteMarker(); schedule(); }
+  function pageData(event) {
+    if (navigationPending) {
+      pendingRoute = routeVideoId();
+      recoverLayout(event);
+      return;
+    }
+    lastRoute = routeVideoId();
+    syncRouteMarker(); schedule();
+  }
   const listeners = [];
   function listen(type, handler) { window.addEventListener(type, handler); listeners.push([type, handler]); }
   listen('yt-navigate-start', navigateStart); listen('pagehide', pageHide);
   listen('yt-navigate-finish', navigateFinish); listen('pageshow', pageShow);
-  listen('yt-page-data-updated', pageData); listen('resize', schedule);
+  listen('yt-page-data-updated', pageData); listen('resize', event => { if (navigationPending) recoverLayout(event); else schedule(); });
+  if (needsReconciliation) window.addEventListener('loadedmetadata', recoverLayout, true);
   if (needsObservation) {
     const settled = event => {
-      if (!event.pseudoElement && observedTargets.includes(event.target)) schedule();
+      if (!event.pseudoElement && (observedTargets.includes(event.target) || railTarget(event.target))) schedule();
     };
     for (const type of ['transitionend', 'transitioncancel', 'animationend', 'animationcancel']) listen(type, settled);
   }
@@ -261,6 +302,7 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
     if (disposed) return;
     disposed = true; suspend();
     for (const [type, handler] of listeners) window.removeEventListener(type, handler);
+    window.removeEventListener('loadedmetadata', recoverLayout, true);
     style.remove();
   };
 }

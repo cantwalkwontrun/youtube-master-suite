@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Page Coherence Guard
 // @namespace    cantwalkwontrun.youtube.page-coherence
-// @version      1.21
+// @version      1.22
 // @description  Detects incomplete YouTube queue navigation, publishes identity diagnostics, and rechecks restored foreground pages without hiding native page content.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -59,6 +59,7 @@
   let navigationGeneration = 0;
   let navigationVideoId = "";
   let staleRecoveryKey = "";
+  let staleRecoveryStartedAt = 0;
   let navigationStartedAt = Date.now();
   let navigationInProgress = false;
   let navigationSourceVideoId = "";
@@ -479,18 +480,25 @@
     staleRecoveryTimers.clear();
   };
 
-  const scheduleStaleRecoveryChecks = (snapshot) => {
+  const scheduleStaleRecoveryChecks = (snapshot, responseRecoveryPending) => {
     if (!isWatchPath() || !snapshot.urlVideoId) return;
 
     const generation = navigationGeneration;
     const videoId = snapshot.urlVideoId;
     const recoveryKey = `${generation}:${videoId}`;
-    if (staleRecoveryKey === recoveryKey) return;
+    if (staleRecoveryKey !== recoveryKey) {
+      clearStaleRecoveryChecks();
+      staleRecoveryKey = recoveryKey;
+      staleRecoveryStartedAt = Date.now();
+    } else if (!responseRecoveryPending || staleRecoveryTimers.size) {
+      return;
+    }
 
-    clearStaleRecoveryChecks();
-    staleRecoveryKey = recoveryKey;
-
+    // A detached comment thread can temporarily remove the stale evidence.
+    // Reuse only future deadlines from this navigation's original budget.
     CONFIG.staleRecoveryDelaysMs.forEach((delay) => {
+      const remaining = staleRecoveryStartedAt + delay - Date.now();
+      if (remaining <= 0) return;
       const timerId = setTimeout(() => {
         staleRecoveryTimers.delete(timerId);
         if (
@@ -502,7 +510,7 @@
         }
 
         runCoherenceCheck();
-      }, delay);
+      }, remaining);
       staleRecoveryTimers.add(timerId);
     });
   };
@@ -605,7 +613,7 @@
     }
 
     if (stalePageData || responseRecoveryPending) {
-      scheduleStaleRecoveryChecks(snapshot);
+      scheduleStaleRecoveryChecks(snapshot, responseRecoveryPending);
     }
 
     snapshot.stalePageData = stalePageData;

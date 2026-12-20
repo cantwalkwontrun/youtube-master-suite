@@ -196,3 +196,18 @@ for(const interruption of ['yt-navigate-start','pagehide'])test(`compiled visibi
  assert.equal(await page.locator('[data-ytms-native-menu-hidden]').count(),0);
  assert.equal(await page.evaluate(()=>f.refits),1);
 });
+
+for (const sheet of [false,true]) test('native overflow reapplies visibility after a fade ('+(sheet?'sheet':'legacy')+')',async t=>{
+  const page=await open(t,{sheet,download:false,hype:false});
+  await page.evaluate(()=>{
+    const style=document.createElement('style');
+    style.textContent='@keyframes reveal { from {opacity:0} to {opacity:1} }';
+    document.head.append(style);
+    f.popup.style.animation='reveal 120ms 200ms both';
+    f.popup.dispatchEvent(new CustomEvent('yt-popup-opened',{bubbles:true}));
+  });
+  const marked=page.locator('[data-ytms-native-menu-hidden]');
+  assert.equal(await marked.count(),0);
+  await page.waitForFunction(()=>document.querySelectorAll('[data-ytms-native-menu-hidden]').length===2);
+  for(const action of ['Download','Hype'])assert.equal(await page.locator('[data-action="'+action+'"]').isVisible(),false);
+});

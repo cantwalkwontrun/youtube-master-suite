@@ -32,6 +32,9 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
         Array.isArray(data.contents) && data.contents.length ? data.playlistId : null;
     } catch { return null; }
   }
+  function toggleAction(button) {
+    return /^(collapse|expand)(?: (?:queue|playlist))?$/i.exec((button.getAttribute('aria-label') || '').trim())?.[1].toLowerCase();
+  }
   function inspect(panel) {
     if (window.location.pathname !== '/watch' || !panel.closest('ytd-watch-flexy,ytd-watch-grid') ||
         panel.closest('ytd-miniplayer') || !painted(panel)) return null;
@@ -52,7 +55,7 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     const toggles = [...header.querySelectorAll('#trailing-icon')].map(icon => ({ icon, button: icon.closest('button,[role="button"]') }))
       .filter(({ icon, button }) => {
         if (!button || icon.closest(panelSelector) !== panel || button.hasAttribute('aria-haspopup') ||
-            !/^(?:collapse|expand)(?: (?:queue|playlist))?$/i.test((button.getAttribute('aria-label') || '').trim())) return false;
+            !toggleAction(button)) return false;
         // A reused close button may be hidden by our own custom control.
         // Only release() should permanently unhide it during a handoff.
         if (old?.mode !== 'custom' || !old.native.contains(button) || !old.native.hasAttribute(nativeMarker)) return painted(button);
@@ -75,10 +78,69 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     if (closes.length !== 1) return null;
     return { panel, id, container, header, list: lists[0], mode:'custom', native: closes[0] };
   }
+  const compact = 'data-ytms-compact-queue', aligned = 'data-ytms-aligned-queue', offset = '--ytms-queue-top';
+  function resetAlignment(panel) {
+    panel.removeAttribute(compact);
+    panel.removeAttribute(aligned);
+    panel.style.removeProperty(offset);
+  }
+  const titleSelector = '#primary ytd-watch-metadata #title, #primary #above-the-fold > #title';
+  const resize = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(schedule) : null;
+  let layoutNodes = new Set();
+  function observeLayout(panel, targets, visibilityTargets) {
+    const watch = panel?.closest('ytd-watch-flexy,ytd-watch-grid');
+    const nodes = new Set();
+    if (watch && panel.closest('#secondary')) {
+      const primary = watch.querySelector('#primary'), title = watch.querySelector(titleSelector);
+      for (const start of [title || primary, panel]) {
+        for (let node = start; node && node !== watch; node = node.parentElement) {
+          nodes.add(node);
+          // Keep style tracking local even where child discovery needs the subtree.
+          visibilityTargets.set(node, { attributes:true, attributeFilter:['class','style','hidden','inert','aria-hidden'] });
+          if (!targets.has(node)) targets.set(node, { childList:true, subtree:!title && node === primary });
+        }
+      }
+    }
+    for (const node of layoutNodes) if (!nodes.has(node)) resize?.unobserve(node);
+    for (const node of nodes) if (!layoutNodes.has(node)) resize?.observe(node, { box:'border-box' });
+    layoutNodes = nodes;
+  }
+  // Relative positioning leaves other cards in their original flow positions.
+  function limitShift(panel, box, previous, delta) {
+    for (let node = panel; node && node.id !== 'secondary'; node = node.parentElement) {
+      for (const sibling of node.parentElement.children) {
+        if (sibling === node) continue;
+        const other = sibling.getBoundingClientRect();
+        if (!other.height || other.right <= box.left || other.left >= box.right) continue;
+        if (delta > 0 && other.top >= box.bottom - previous) delta = Math.min(delta, other.top - box.bottom + previous);
+        if (delta < 0 && other.bottom <= box.top - previous) delta = Math.max(delta, other.bottom - box.top + previous);
+      }
+    }
+    return delta;
+  }
+  // Only bridge small gutter differences between adjacent watch columns.
+  // Leave stacked layouts and queues below chat in their original position.
+  function align(panel, collapsed) {
+    panel.toggleAttribute(compact, collapsed);
+    const watch = panel.closest('#secondary') && panel.closest('ytd-watch-flexy,ytd-watch-grid');
+    const title = watch && watch.querySelector(titleSelector);
+    let shift = 0;
+    if (title) {
+      const row = title.getBoundingClientRect(), box = panel.getBoundingClientRect();
+      const previous = parseFloat(panel.style.getPropertyValue(offset)) || 0;
+      const delta = row.top - box.top + previous;
+      if (row.width && row.height && box.width && (row.right <= box.left || box.right <= row.left) &&
+          delta && Math.abs(delta) <= 24) shift = limitShift(panel, box, previous, delta);
+    }
+    panel.toggleAttribute(aligned, !!shift);
+    if (!shift && panel.style.getPropertyValue(offset)) panel.style.removeProperty(offset);
+    else if (shift && panel.style.getPropertyValue(offset) !== shift + 'px') panel.style.setProperty(offset, shift + 'px');
+  }
   function release(panel) {
     const record = records.get(panel);
     if (!record) return;
     records.delete(panel);
+    resetAlignment(panel);
     if (record.mode === 'native') {
       record.svg.remove();
       record.icon.removeAttribute(nativeIconMarker);
@@ -99,6 +161,7 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     remembered.set(record.id, collapsed);
     record.list.toggleAttribute(listMarker, collapsed);
     record.panel.toggleAttribute(panelMarker, collapsed);
+    align(record.panel, collapsed);
     const label = collapsed ? 'Expand queue' : 'Collapse queue';
     record.button.setAttribute('aria-label', label);
     record.button.setAttribute('aria-expanded', String(!collapsed));
@@ -113,7 +176,8 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
         : record.button.parentElement === record.native.parentElement);
   }
   function syncNative(record) {
-    const collapsed = /^expand/i.test(record.button.getAttribute('aria-label') || '');
+    const collapsed = toggleAction(record.button) === 'expand';
+    align(record.panel, collapsed);
     const title = collapsed ? 'Expand queue' : 'Collapse queue';
     if (record.button.getAttribute('title') !== title) record.button.setAttribute('title', title);
     record.appliedTitle = title;
@@ -139,7 +203,7 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
   }
   function install(current) {
     let record = records.get(current.panel);
-    if (same(record, current)) { if (record.mode === 'native') syncNative(record); else syncColour(record); return; }
+    if (same(record, current)) { if (record.mode === 'native') syncNative(record); else { syncColour(record); align(record.panel, record.collapsed); } return; }
     release(current.panel);
     if (current.mode === 'native') {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -188,7 +252,7 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
       for (const node of panel.querySelectorAll(`[${listMarker}]`)) if (node !== owned?.list) node.removeAttribute(listMarker);
       for (const node of panel.querySelectorAll(`[${nativeIconMarker}]`)) if (node !== owned?.icon) node.removeAttribute(nativeIconMarker);
       for (const node of panel.querySelectorAll(`[${nativeSvgMarker}]`)) if (node !== owned?.svg) node.remove();
-      if (!owned) panel.removeAttribute(panelMarker);
+      if (!owned) { panel.removeAttribute(panelMarker); if (panel.hasAttribute(compact) || panel.hasAttribute(aligned)) resetAlignment(panel); }
     }
     const candidates = panels.map(inspect).filter(Boolean);
     const selected = candidates.length === 1 ? candidates[0] : null;
@@ -234,6 +298,7 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
       }
     }
     if (disposed || navigating || pageHidden || document.hidden) return;
+    observeLayout(selected?.panel, targets, visibilityTargets);
     if (ancestorVisibility.replaceRegistrations) ancestorVisibility.replaceRegistrations(visibilityTargets);
     else {
       ancestorVisibility.disconnect();
@@ -253,6 +318,7 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
   function suspend() {
     if (frame) window.cancelAnimationFrame(frame);
     frame = 0; observer.disconnect(); ancestorVisibility.disconnect();
+    resize?.disconnect(); layoutNodes.clear();
     for (const panel of [...records.keys()]) release(panel);
   }
   function key(event) {
@@ -262,9 +328,10 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
   }
   const ancestorVisibility = new MutationObserver(schedule);
   const observer = new MutationObserver(changes => {
-    const surfaces = panelSelector + ',ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-watch-grid,#secondary,#secondary-inner,#panels,ytd-miniplayer';
+    const surfaces = panelSelector + ',#primary,#title,ytd-watch-metadata,#above-the-fold,ytd-app,ytd-page-manager,#page-manager,ytd-watch-flexy,ytd-watch-grid,#secondary,#secondary-inner,#panels,ytd-miniplayer';
     if (!changes.some(change => change.type !== 'childList' ||
         [...change.addedNodes, ...change.removedNodes].some(node => node.nodeType === 1 && (
+          (layoutNodes.has(change.target) && change.target.closest('#secondary') && !change.target.closest(panelSelector)) ||
           node.matches('.playlist-items') || node.querySelector('.playlist-items') ||
           change.target.matches('ytd-playlist-panel-renderer, ytd-playlist-panel-renderer > #container') ||
           change.target.closest('.header.ytd-playlist-panel-renderer') ||
@@ -275,6 +342,20 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
   style.textContent = `
     :is(ytd-watch-flexy,ytd-watch-grid) :is([${nativeMarker}],[${listMarker}]):not(ytd-miniplayer *) { display:none !important; }
     ytd-miniplayer [${buttonMarker}] { display:none !important; }
+    ytd-playlist-panel-renderer[data-ytms-aligned-queue]:not(ytd-miniplayer *) {
+      position:relative !important; top:var(--ytms-queue-top,0px) !important;
+    }
+    ytd-playlist-panel-renderer[data-ytms-compact-queue] > #container > .header.ytd-playlist-panel-renderer {
+      display:flex !important; flex-direction:column !important; justify-content:center !important;
+      padding-block:0 !important; min-height:56px !important; box-sizing:border-box !important;
+    }
+    ytd-playlist-panel-renderer[data-ytms-compact-queue] > #container > .header :is(#header-contents,#header-top-row) {
+      margin-block:0 !important; padding-block:0 !important;
+    }
+    ytd-playlist-panel-renderer[data-ytms-compact-queue] > #container > .header #header-top-row {
+      align-items:center !important;
+    }
+    ytd-playlist-panel-renderer[data-ytms-compact-queue] [data-ytms-queue-collapse-button] { translate:none !important; }
     /* Let the last row reach the native rounded clip, including at scroll end. */
     :is(ytd-watch-flexy,ytd-watch-grid) ytd-playlist-panel-renderer:not(ytd-miniplayer *) > #container:has(> .header :is([${buttonMarker}],[${nativeIconMarker}])) .playlist-items {
       padding-bottom:0 !important;
