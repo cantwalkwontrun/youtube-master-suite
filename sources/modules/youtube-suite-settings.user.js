@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.97
+// @version      1.98
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -353,7 +353,7 @@
         host: $('section-channels'), footerHost: channelFooterHost,
         isActive: () => panelSession && dialog.open && !searchActive && currentTab === 'channels',
         write: suite.writeChannelFilters,
-        channelBackup: suite.backup, openFullBackup: () => selectTab('support', true),
+        channelBackup: suite.backup,
         onImported: () => { channelEntry = 'settings'; channelNotice.hidden = true; channelManager.refresh(); },
         onComplete: () => finishChannelEdit(true), onCancel: previous => finishChannelEdit(false, previous),
       });
