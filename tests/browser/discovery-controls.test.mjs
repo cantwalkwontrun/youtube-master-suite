@@ -697,7 +697,10 @@ test('page suspension survives late native navigation and data events until page
 test('an initial pageshow cannot complete an unfinished native SPA transition',async t=>{
   const page=await open(t,{hideFeedLowViews:true,lowViewThreshold:'1000'});await page.evaluate(()=>addCard('transition'));await hidden(page,'transition');
   await page.evaluate(()=>{window.dispatchEvent(new Event('yt-navigate-start'));window.dispatchEvent(new Event('pageshow'));window.dispatchEvent(new Event('yt-page-data-updated'));});await settle(page);
-  assert.equal(await page.locator('#transition').getAttribute('data-ytms-discovery-hidden'),null);
+  await page.evaluate(()=>addCard('during'));
+  await settle(page);
+  await hidden(page,'transition');
+  assert.equal(await page.locator('#during').getAttribute('data-ytms-discovery-hidden'),null);
   await page.evaluate(()=>window.dispatchEvent(new Event('yt-navigate-finish')));await hidden(page,'transition');
 });
 
@@ -1020,4 +1023,21 @@ test('view counts wrap in native flex rows without exposing CSS-hidden fields', 
   });
   assert.ok(second > first);
   assert.equal(hiddenHeight,0);
+});
+
+test('outgoing Home keeps films hidden until History takes over', async t=>{
+  const page=await open(t,{filmVisibility:'none'});
+  await page.evaluate(()=>{addCard('movie',{movie:true});addCard('ordinary');});
+  await hidden(page,'movie');
+  const position=await page.locator('#ordinary').boundingBox();
+  await page.evaluate(()=>{
+    window.dispatchEvent(new Event('yt-navigate-start'));
+    history.pushState({},'','/feed/history');
+    window.dispatchEvent(new Event('yt-page-data-updated'));
+  });
+  await settle(page);
+  assert.equal(await page.locator('#movie').isVisible(),false);
+  assert.deepEqual(await page.locator('#ordinary').boundingBox(),position);
+  await page.evaluate(()=>window.dispatchEvent(new Event('yt-navigate-finish')));
+  await hidden(page,'movie',false);
 });
