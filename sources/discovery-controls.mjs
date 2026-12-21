@@ -510,7 +510,22 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };
   function clearAllDecorations() { for (const node of badgeNodes) { node.removeAttribute('data-ytms-discovery-badge-hidden'); decorationOwners.delete(node); } for (const node of viewNodes) { node.removeAttribute('data-ytms-discovery-view-line'); decorationOwners.delete(node); } for (const node of headings) node.remove(); badgeNodes.clear(); viewNodes.clear(); headings.clear(); }
-  const start = () => { suspended = true; cancel(); restoreLogos(); for (const el of [...owned,...filteredCards]) { el.removeAttribute(attr); el.removeAttribute(uiAttr); el.removeAttribute(reasonAttr); } owned.clear(); filteredCards.clear(); pendingCards.clear(); clearAllDecorations(); scanAllCards = true; };
+  const start = () => {
+    suspended = true;
+    cancel();
+    restoreLogos();
+    for (const el of owned) { el.removeAttribute(uiAttr); el.removeAttribute(reasonAttr); }
+    owned.clear();
+    // YouTube still paints Home while fetching the next page. Freeze existing
+    // card decisions until the destination scan, but release them for bfcache.
+    if (pageSuspended) {
+      for (const card of filteredCards) { card.removeAttribute(attr); card.removeAttribute(reasonAttr); }
+      filteredCards.clear();
+    }
+    pendingCards.clear();
+    clearAllDecorations();
+    scanAllCards = true;
+  };
   const navigateStart = start;
   const navigateFinish = () => { if (!pageSuspended) { suspended = false; schedule(); } };
   const pageHide = () => { pageSuspended = true; start(); };
