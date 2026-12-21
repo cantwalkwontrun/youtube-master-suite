@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.99
+// @version      1.100
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -87,7 +87,8 @@
           value => ({ native: 'YouTube default', elapsed: 'Elapsed / total', remaining: 'Remaining / total' })[value]],
         ['timelinePreviewSize', 'Timeline preview size', ['auto', 'small', 'medium', 'large', 'native'],
           value => ({ auto: 'Automatic (fit player)', small: 'Small', medium: 'Medium', large: 'Large', native: 'YouTube default' })[value]],
-        ['theatreMode', 'Automatic theatre mode'], ['wheelVolume', 'Mouse wheel volume'],
+        ['theatreMode', 'Automatic theatre mode'], ['wheelSeek', 'Mouse wheel timeline seeking'],
+        ['wheelSeekStep', 'Timeline seek step', ['2', '5', '10', '20'], value => `${value} seconds`], ['wheelVolume', 'Mouse wheel volume'],
         ['wheelStep', 'Volume step', ['1', '2', '5', '10'], value => `${value}%`],
         ['preferredVideoQuality', 'Preferred video quality', ['off', 'highest', 'tiny', 'small', 'medium', 'large', 'hd720', 'hd1080', 'hd1440', 'hd2160'],
           value => ({ off: 'YouTube default', highest: 'Highest available', tiny: '144p', small: '240p', medium: '360p', large: '480p',
@@ -129,6 +130,8 @@
       timeDisplayMode: 'Choose elapsed or remaining time beside the total duration using YouTube’s native timer toggle. Live streams, adverts and unsupported timers are unchanged. Applies after reload.',
       timelinePreviewSize: 'Size of the thumbnail shown when hovering over the timeline. Automatic adapts to the visible player, including fullscreen and browser zoom. Larger sizes enlarge YouTube’s existing image, not its detail. The preview may briefly flicker or resize near SponsorBlock segments or chapter boundaries. Applies after reload.',
       theatreMode: 'Start watch videos in YouTube’s theatre view.',
+      wheelSeek: 'Scroll up or down over the timeline to seek forward or backward. Does not apply to live streams or adverts. Applies after reload.',
+      wheelSeekStep: 'Choose how many seconds each wheel step seeks over the timeline. Applies after reload.',
       wheelVolume: 'Scroll over the player to adjust volume. The right mouse button is required by default. Plain vertical scrolling takes you to comments when scrollable fullscreen comments are active.',
       wheelStep: 'Choose the volume change for each wheel step during the right-button gesture.',
       preferredVideoQuality: 'Request this quality on each new video, or the nearest lower available resolution. Opening native player settings stops pending attempts. Higher quality uses more bandwidth. Applies after reload.',

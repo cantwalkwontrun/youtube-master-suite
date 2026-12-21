@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.164
+// @version      1.165
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -56,6 +56,8 @@
     disableVideoPreviews: false,
     timeDisplayMode: "native",
     enablePlayerWheelVolume: true,
+    enableTimelineWheelSeek: false,
+    timelineWheelSeekStep: 5,
     enableVideoMirrorButton: true,
     enableLiveChatButton: true,
     enableFullscreenComments: true,
@@ -4713,6 +4715,22 @@
     return nextPercent;
   }
 
+  function handleTimelineWheelSeek(event) {
+    if (!CONFIG.enableTimelineWheelSeek || event.defaultPrevented || !event.cancelable ||
+        event.buttons || rightButtonHeldOnPlayer || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+        !Number.isFinite(event.deltaY) || !event.deltaY || Math.abs(event.deltaY) <= Math.abs(event.deltaX || 0)) return;
+    const timeline = closestElement(event.target, ".ytp-progress-bar-container");
+    const player = timeline && getPlayerFromTarget(timeline);
+    if (!player || player.classList.contains("ad-showing") || player.classList.contains("ytp-live")) return;
+    const video = getPlayerVideo(player);
+    if (!video || !Number.isFinite(video.duration) || video.duration <= 0 || !Number.isFinite(video.currentTime)) return;
+    const step = [2, 5, 10, 20].includes(CONFIG.timelineWheelSeekStep) ? CONFIG.timelineWheelSeekStep : 5;
+    const nextTime = clamp(video.currentTime + (event.deltaY < 0 ? step : -step), 0, video.duration);
+    try { video.currentTime = nextTime; } catch { return; }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+
   function handleWheelVolume(event) {
     if (!CONFIG.enablePlayerWheelVolume || event.defaultPrevented || !event.cancelable ||
         event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
@@ -5985,6 +6003,10 @@
   document.addEventListener("click", handleCleanVideoUrlSelection, true);
   document.addEventListener("keydown", handleCleanVideoUrlSelection, true);
   document.addEventListener("copy", handleCleanVideoUrlCopy, true);
+  if (CONFIG.enableTimelineWheelSeek) document.addEventListener("wheel", handleTimelineWheelSeek, {
+    capture: true,
+    passive: false,
+  });
   if (CONFIG.enableFullscreenComments) document.addEventListener("wheel", handleFullscreenCommentsWheel, {
     capture: true,
     passive: false,

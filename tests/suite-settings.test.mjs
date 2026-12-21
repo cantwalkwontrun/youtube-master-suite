@@ -13,6 +13,31 @@ function fixture(seed = {}) {
   return { storage, data, settings: createSuiteSettings(() => storage, () => true) };
 }
 
+test('timeline wheel seeking defaults off and saves independently for the next player snapshot', () => {
+  const { settings, storage } = fixture();
+  const config = { feedFilterProfiles: {} };
+  assert.equal(settings.initial.wheelSeek, false);
+  assert.equal(settings.overrides('playerPreferencesLite', config).enableTimelineWheelSeek, false);
+  assert.equal(settings.save({ ...settings.read(), wheelSeek: true, hideChat: false }).ok, true);
+  assert.equal(settings.overrides('playerPreferencesLite', config).enableTimelineWheelSeek, false);
+  const next = createSuiteSettings(() => storage, () => true);
+  assert.equal(next.overrides('playerPreferencesLite', config).enableTimelineWheelSeek, true);
+  assert.equal(next.initial.hideChat, false);
+  assert.equal(next.save({ ...next.read(), wheelSeek: false }).ok, true);
+  assert.equal(createSuiteSettings(() => storage, () => true).initial.wheelSeek, false);
+});
+
+test('timeline wheel seek step validates and maps each supported choice', () => {
+  const { settings, storage } = fixture();
+  assert.equal(settings.initial.wheelSeekStep, '5');
+  assert.equal(settings.validate({ wheelSeekStep: '99' }).wheelSeekStep, '5');
+  for (const step of ['2', '5', '10', '20']) {
+    assert.equal(settings.save({ ...settings.read(), wheelSeek: true, wheelSeekStep: step }).ok, true);
+    const next = createSuiteSettings(() => storage, () => true);
+    assert.equal(next.overrides('playerPreferencesLite', { feedFilterProfiles: {} }).timelineWheelSeekStep, Number(step));
+  }
+});
+
 test('legacy editor Hype visibility moves to Player without changing storage or other controls', () => {
   const layout=createMenuLayout().fromPreferences({});
   layout.nodes.push({id:'hype',parent:'root',visible:false});

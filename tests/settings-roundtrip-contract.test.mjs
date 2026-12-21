@@ -11,7 +11,7 @@ const defaults = createSuiteSettings(()=>null,()=>true).defaults;
 const choices = {
   ...Object.fromEntries(createFeatureCatalogue().definitions.filter(item=>item.options).map(item=>[item.key,item.options.map(([value])=>value)])),
   colourMode:['default','preset','custom','off'], palette:['teal-coral','lavender-gold','cyan-rose'],
-  watchedThreshold:['5','10','25','50','75','80','90','95','100'], wheelStep:['1','2','5','10'],
+  watchedThreshold:['5','10','25','50','75','80','90','95','100'], wheelStep:['1','2','5','10'], wheelSeekStep:['2','5','10','20'],
   preferredVideoQuality:['off','highest','tiny','small','medium','large','hd720','hd1080','hd1440','hd2160'],
   timelinePreviewSize:['auto','small','medium','large','native'], timeDisplayMode:['native','elapsed','remaining'],
   corner:['top-right','bottom-right','bottom-left','top-left'], miniplayerSizeMode:['auto','custom'],
