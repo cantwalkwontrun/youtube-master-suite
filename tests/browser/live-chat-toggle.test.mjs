@@ -1209,6 +1209,41 @@ test("a late initial pageshow cannot resume Live chat and Mirror during unfinish
   await assertPreservedChat(page);
 });
 
+test("Mirror and Live chat recover on a confirmed new video without navigation finish", async t => {
+  const page = await openFixture(t, { values: { mirrorButton: true } });
+  const mirror = page.locator("#ytppl-video-mirror-button");
+  await mirror.waitFor();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("yt-navigate-start"));
+    window.dispatchEvent(new Event("yt-page-data-updated"));
+  });
+  await settle(page);
+  assert.equal(await mirror.count(), 0);
+  await page.evaluate(() => {
+    history.replaceState({}, "", "/watch?v=bbbbbbbbbbb");
+    window.dispatchEvent(new Event("yt-page-data-updated"));
+  });
+  await settle(page);
+  assert.equal(await mirror.count(), 0);
+  await page.evaluate(() => {
+    fixture.playerId = "bbbbbbbbbbb";
+    liveChatFixture.frame.remove();
+    installNativeChat();
+    document.querySelector("#movie_player video").dispatchEvent(new Event("loadedmetadata"));
+  });
+  await waitForChatDocument(page);
+  await settle(page);
+  assert.equal(await mirror.count(), 1);
+  await mirror.click();
+  assert.equal(await page.locator("#movie_player video").getAttribute("data-ytppl-video-mirrored"), "1");
+  await page.locator(BUTTON).click();
+  await assertOpen(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("yt-navigate-start")));
+  await settle(page);
+  assert.equal(await mirror.count(), 0);
+  assert.equal(await page.locator(BUTTON).count(), 0);
+});
+
 test("actual BFCache restoration resumes Live chat after interrupted navigation", async t => {
   const page = await openFixture(t, { values: { mirrorButton: true } });
   await page.locator(BUTTON).click(); await assertOpen(page);
