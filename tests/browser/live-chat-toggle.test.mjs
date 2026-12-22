@@ -17,7 +17,8 @@ const SIBLING = "data-ytppl-live-chat-sibling-hidden";
 let browser;
 
 before(async () => { browser = await launchFixtureBrowser(); }, { timeout: 30000 });
-after(async () => { await browser?.close(); }, { timeout: 10000 });
+// Zen can take about 30 seconds to close a disposable BiDi session.
+after(async () => { await browser?.close(); }, { timeout: process.env.YT_SUITE_TEST_BROWSER === "zen" ? 45000 : 10000 });
 
 // Only the native chat/frame contracts are modelled. The iframe has a real,
 // locally intercepted browsing context; popovers, focus, input and fullscreen
