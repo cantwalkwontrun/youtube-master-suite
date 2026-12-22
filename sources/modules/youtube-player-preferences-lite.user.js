@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.165
+// @version      1.166
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -517,7 +517,7 @@
   let chatSourceObserver = null;
   let liveChatNeedsExpand = false;
   let liveChatOpenFailed = false;
-  let liveChatNavigationPending = false;
+  let playerControlsNavigationPending = false;
   let liveChatStateObserver = null;
   let liveChatObservedBranch = [];
   let liveChatObservedIframe = null;
@@ -3436,7 +3436,7 @@
     if (!next.length) return; // Child-list discovery handles controls not yet stamped.
     videoControlsRecoveryTargets = next;
     videoControlsRecoveryObserver = new MutationObserver(() => {
-      if (dynamicNavigationPending || videoMirrorPageSuspended) return;
+      if (playerControlsNavigationPending || videoMirrorPageSuspended) return;
       scheduleVideoMirrorSync();
       scheduleLiveChatSync();
     });
@@ -3498,7 +3498,7 @@
     if (videoMirrorFrame) cancelAnimationFrame(videoMirrorFrame);
     videoMirrorFrame = 0;
     const videoId = getVideoMirrorRouteId();
-    if (!CONFIG.enableVideoMirrorButton || videoMirrorPageSuspended || dynamicNavigationPending || !videoId) {
+    if (!CONFIG.enableVideoMirrorButton || videoMirrorPageSuspended || playerControlsNavigationPending || !videoId) {
       resetVideoMirror();
       return;
     }
@@ -3550,7 +3550,7 @@
   }
 
   function scheduleVideoMirrorSync() {
-    if (!CONFIG.enableVideoMirrorButton || videoMirrorPageSuspended || dynamicNavigationPending || videoMirrorFrame) return;
+    if (!CONFIG.enableVideoMirrorButton || videoMirrorPageSuspended || playerControlsNavigationPending || videoMirrorFrame) return;
     videoMirrorFrame = requestAnimationFrame(syncVideoMirror);
   }
 
@@ -3593,12 +3593,29 @@
     });
   }
 
+  // A watch transition may deliver page data without a finish event. Only
+  // restore controls. Playback preferences still require normal completion.
+  function recoverPlayerControls(video) {
+    const pending = playerControlsNavigationPending;
+    if (!pending || videoMirrorPageSuspended) return;
+    const id = getVideoMirrorRouteId();
+    if (!video) pending.destination = id;
+    if (!id || id === pending.from || pending.destination !== id) return;
+    const target = getVideoMirrorTarget(id);
+    if (!target || (video && video !== target.video) ||
+        playerControlsNavigationPending !== pending || videoMirrorPageSuspended ||
+        getVideoMirrorRouteId() !== id) return;
+    playerControlsNavigationPending = false;
+    configureDynamicMutationObserver();
+  }
+
   function handleVideoMirrorMetadata(event) {
     if (
       !event.target?.matches?.("video.html5-main-video") ||
       !event.target.closest("#movie_player") ||
       event.target.closest("ytd-miniplayer, ytd-video-preview, ytd-reel-video-renderer")
     ) return;
+    if (playerControlsNavigationPending) recoverPlayerControls(event.target);
     scheduleVideoMirrorSync();
     scheduleLiveChatSync();
   }
@@ -3953,7 +3970,7 @@
     event.stopPropagation();
     const target = getLiveChatTarget(getVideoMirrorRouteId());
     if (event.currentTarget !== liveChatButton || !target?.valid || target.frame !== liveChatFrame ||
-        videoMirrorPageSuspended || liveChatNavigationPending || !canPresentLiveChat()) return;
+        videoMirrorPageSuspended || playerControlsNavigationPending || !canPresentLiveChat()) return;
     liveChatOpenFailed = false;
     if (isLiveChatShown() || liveChatOpeningFrame) {
       closeLiveChat();
@@ -4023,7 +4040,7 @@
     if (liveChatSyncFrame) cancelAnimationFrame(liveChatSyncFrame);
     liveChatSyncFrame = 0;
     const videoId = getVideoMirrorRouteId();
-    if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || liveChatNavigationPending || !videoId) {
+    if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || playerControlsNavigationPending || !videoId) {
       resetLiveChat();
       return;
     }
@@ -4099,12 +4116,12 @@
   }
 
   function scheduleLiveChatSync() {
-    if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || liveChatNavigationPending || liveChatSyncFrame) return;
+    if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || playerControlsNavigationPending || liveChatSyncFrame) return;
     liveChatSyncFrame = requestAnimationFrame(syncLiveChat);
   }
 
   function mutationAffectsLiveChat(mutation) {
-    if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || liveChatNavigationPending ||
+    if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || playerControlsNavigationPending ||
         !isWatchPath() || mutation.type !== "childList") return false;
     if (mutation.target?.closest?.("ytd-comments, .ytp-caption-window-container, .ytp-progress-bar-container")) return false;
     const selector = `ytd-live-chat-frame#chat, iframe#chatframe, #movie_player, .ytp-right-controls, #ytsmp-player-placeholder, #${VIDEO_MIRROR_BUTTON_ID}, #ytms-player-settings-button, ${VIDEO_MIRROR_ANCHOR_SELECTOR}`;
@@ -5027,7 +5044,7 @@
   function handleNavigateFinish() {
     if (videoMirrorPageSuspended) return;
     dynamicNavigationPending = false;
-    liveChatNavigationPending = false;
+    playerControlsNavigationPending = false;
     preferredQualityNavigationPending = false;
     theaterModeUserDisabled = false;
     theaterModeAttemptKey = "";
@@ -5038,7 +5055,7 @@
 
   function handleNavigateStart() {
     dynamicNavigationPending = true;
-    liveChatNavigationPending = true;
+    playerControlsNavigationPending = { from: getVideoMirrorRouteId() };
     resetLiveChat();
     preferredQualityNavigationPending = true;
     pendingManualQuality = null;
@@ -5937,7 +5954,12 @@
   applyRoutePreferences();
 
   const observer = new MutationObserver((mutations) => {
-    if (dynamicNavigationPending || videoMirrorPageSuspended) return;
+    if (playerControlsNavigationPending || videoMirrorPageSuspended) return;
+    if (dynamicNavigationPending) {
+      if (mutations.some(mutationAffectsVideoMirror)) scheduleVideoMirrorSync();
+      if (mutations.some(mutationAffectsLiveChat)) scheduleLiveChatSync();
+      return;
+    }
     const roots = new Set();
     let watchDynamicRootsChanged = false;
     let videoMirrorChanged = false;
@@ -6041,7 +6063,13 @@
   window.addEventListener(
     "yt-page-data-updated",
     () => {
-      if (dynamicNavigationPending || videoMirrorPageSuspended) return;
+      if (videoMirrorPageSuspended) return;
+      if (dynamicNavigationPending) {
+        recoverPlayerControls();
+        scheduleVideoMirrorSync();
+        scheduleLiveChatSync();
+        return;
+      }
       if (CONFIG.convertShortsToWatch && window.navigation) confirmShortsWatchResult();
       scheduleVideoMirrorSync();
       scheduleLiveChatSync();
@@ -6078,7 +6106,7 @@
       if (videoMirrorPageSuspended) {
         dynamicNavigationPending = false;
         preferredQualityNavigationPending = false;
-        liveChatNavigationPending = false;
+        playerControlsNavigationPending = false;
       }
       videoMirrorPageSuspended = false;
       // An initial pageshow can arrive after SPA navigation has begun. Only

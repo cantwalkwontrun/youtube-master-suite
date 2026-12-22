@@ -1278,7 +1278,7 @@ for (const layoutRefreshRequirement of [
 }
 assert.match(
   playerPreferencesSource,
-  /function handleNavigateStart\(\) \{\s+dynamicNavigationPending = true;\s+liveChatNavigationPending = true;\s+resetLiveChat\(\);\s+preferredQualityNavigationPending = true;\s+pendingManualQuality = null;\s+clearTheaterModeAttempts\(\);\s+clearPreferredQualityAttempts\(true\);\s+resetVideoMirror\(\);\s+document\.documentElement\?\.removeAttribute\(FULLSCREEN_COMMENTS_ATTRIBUTE\);\s+clearLiveChatCollapseAttempts\(\);\s+clearPlayerLayoutRefreshAttempts\(\);/,
+  /function handleNavigateStart\(\) \{\s+dynamicNavigationPending = true;\s+playerControlsNavigationPending = \{ from: getVideoMirrorRouteId\(\) \};\s+resetLiveChat\(\);\s+preferredQualityNavigationPending = true;\s+pendingManualQuality = null;\s+clearTheaterModeAttempts\(\);\s+clearPreferredQualityAttempts\(true\);\s+resetVideoMirror\(\);\s+document\.documentElement\?\.removeAttribute\(FULLSCREEN_COMMENTS_ATTRIBUTE\);\s+clearLiveChatCollapseAttempts\(\);\s+clearPlayerLayoutRefreshAttempts\(\);/,
   "Navigation start must suspend pending quality retries and clear live chat, theatre attempts, mirroring, fullscreen-comment styling and pending player-layout retries",
 );
 for (const mutationAttribute of [
@@ -1330,7 +1330,7 @@ assert.match(
 );
 assert.match(
   playerPreferencesSource,
-  /"yt-page-data-updated",\s+\(\) => \{\s+if \(dynamicNavigationPending \|\| videoMirrorPageSuspended\) return;\s+if \(CONFIG\.convertShortsToWatch && window\.navigation\) confirmShortsWatchResult\(\);\s+scheduleVideoMirrorSync\(\);\s+scheduleLiveChatSync\(\);\s+schedulePreferredQualityAttempts\(\);\s+syncFullscreenComments\(\);\s+configureDynamicMutationObserver\(\);\s+scheduleApply\(document\);/,
+  /"yt-page-data-updated",\s+\(\) => \{\s+if \(videoMirrorPageSuspended\) return;\s+if \(dynamicNavigationPending\) \{\s+recoverPlayerControls\(\);\s+scheduleVideoMirrorSync\(\);\s+scheduleLiveChatSync\(\);\s+return;\s+\}\s+if \(CONFIG\.convertShortsToWatch && window\.navigation\) confirmShortsWatchResult\(\);\s+scheduleVideoMirrorSync\(\);\s+scheduleLiveChatSync\(\);\s+schedulePreferredQualityAttempts\(\);\s+syncFullscreenComments\(\);\s+configureDynamicMutationObserver\(\);\s+scheduleApply\(document\);/,
   "Player Preferences page-data fallback must reconcile mirroring and live chat, refresh observation roots and apply the full page",
 );
 assert.match(

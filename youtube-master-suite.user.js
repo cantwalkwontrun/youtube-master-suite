@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.206
+// @version      1.2.207
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.206";
+  const MASTER_VERSION = "1.2.207";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -18007,7 +18007,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.165",
+    "Player Preferences Lite v1.166",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -18521,7 +18521,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         let chatSourceObserver = null;
         let liveChatNeedsExpand = false;
         let liveChatOpenFailed = false;
-        let liveChatNavigationPending = false;
+        let playerControlsNavigationPending = false;
         let liveChatStateObserver = null;
         let liveChatObservedBranch = [];
         let liveChatObservedIframe = null;
@@ -21433,7 +21433,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (!next.length) return; // Child-list discovery handles controls not yet stamped.
           videoControlsRecoveryTargets = next;
           videoControlsRecoveryObserver = new MutationObserver(() => {
-            if (dynamicNavigationPending || videoMirrorPageSuspended) return;
+            if (playerControlsNavigationPending || videoMirrorPageSuspended) return;
             scheduleVideoMirrorSync();
             scheduleLiveChatSync();
           });
@@ -21495,7 +21495,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (videoMirrorFrame) cancelAnimationFrame(videoMirrorFrame);
           videoMirrorFrame = 0;
           const videoId = getVideoMirrorRouteId();
-          if (!CONFIG.enableVideoMirrorButton || videoMirrorPageSuspended || dynamicNavigationPending || !videoId) {
+          if (!CONFIG.enableVideoMirrorButton || videoMirrorPageSuspended || playerControlsNavigationPending || !videoId) {
             resetVideoMirror();
             return;
           }
@@ -21547,7 +21547,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function scheduleVideoMirrorSync() {
-          if (!CONFIG.enableVideoMirrorButton || videoMirrorPageSuspended || dynamicNavigationPending || videoMirrorFrame) return;
+          if (!CONFIG.enableVideoMirrorButton || videoMirrorPageSuspended || playerControlsNavigationPending || videoMirrorFrame) return;
           videoMirrorFrame = requestAnimationFrame(syncVideoMirror);
         }
 
@@ -21590,12 +21590,29 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           });
         }
 
+        // A watch transition may deliver page data without a finish event. Only
+        // restore controls. Playback preferences still require normal completion.
+        function recoverPlayerControls(video) {
+          const pending = playerControlsNavigationPending;
+          if (!pending || videoMirrorPageSuspended) return;
+          const id = getVideoMirrorRouteId();
+          if (!video) pending.destination = id;
+          if (!id || id === pending.from || pending.destination !== id) return;
+          const target = getVideoMirrorTarget(id);
+          if (!target || (video && video !== target.video) ||
+              playerControlsNavigationPending !== pending || videoMirrorPageSuspended ||
+              getVideoMirrorRouteId() !== id) return;
+          playerControlsNavigationPending = false;
+          configureDynamicMutationObserver();
+        }
+
         function handleVideoMirrorMetadata(event) {
           if (
             !event.target?.matches?.("video.html5-main-video") ||
             !event.target.closest("#movie_player") ||
             event.target.closest("ytd-miniplayer, ytd-video-preview, ytd-reel-video-renderer")
           ) return;
+          if (playerControlsNavigationPending) recoverPlayerControls(event.target);
           scheduleVideoMirrorSync();
           scheduleLiveChatSync();
         }
@@ -21950,7 +21967,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           event.stopPropagation();
           const target = getLiveChatTarget(getVideoMirrorRouteId());
           if (event.currentTarget !== liveChatButton || !target?.valid || target.frame !== liveChatFrame ||
-              videoMirrorPageSuspended || liveChatNavigationPending || !canPresentLiveChat()) return;
+              videoMirrorPageSuspended || playerControlsNavigationPending || !canPresentLiveChat()) return;
           liveChatOpenFailed = false;
           if (isLiveChatShown() || liveChatOpeningFrame) {
             closeLiveChat();
@@ -22020,7 +22037,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (liveChatSyncFrame) cancelAnimationFrame(liveChatSyncFrame);
           liveChatSyncFrame = 0;
           const videoId = getVideoMirrorRouteId();
-          if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || liveChatNavigationPending || !videoId) {
+          if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || playerControlsNavigationPending || !videoId) {
             resetLiveChat();
             return;
           }
@@ -22096,12 +22113,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function scheduleLiveChatSync() {
-          if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || liveChatNavigationPending || liveChatSyncFrame) return;
+          if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || playerControlsNavigationPending || liveChatSyncFrame) return;
           liveChatSyncFrame = requestAnimationFrame(syncLiveChat);
         }
 
         function mutationAffectsLiveChat(mutation) {
-          if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || liveChatNavigationPending ||
+          if (!CONFIG.enableLiveChatButton || videoMirrorPageSuspended || playerControlsNavigationPending ||
               !isWatchPath() || mutation.type !== "childList") return false;
           if (mutation.target?.closest?.("ytd-comments, .ytp-caption-window-container, .ytp-progress-bar-container")) return false;
           const selector = `ytd-live-chat-frame#chat, iframe#chatframe, #movie_player, .ytp-right-controls, #ytsmp-player-placeholder, #${VIDEO_MIRROR_BUTTON_ID}, #ytms-player-settings-button, ${VIDEO_MIRROR_ANCHOR_SELECTOR}`;
@@ -23024,7 +23041,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         function handleNavigateFinish() {
           if (videoMirrorPageSuspended) return;
           dynamicNavigationPending = false;
-          liveChatNavigationPending = false;
+          playerControlsNavigationPending = false;
           preferredQualityNavigationPending = false;
           theaterModeUserDisabled = false;
           theaterModeAttemptKey = "";
@@ -23035,7 +23052,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
         function handleNavigateStart() {
           dynamicNavigationPending = true;
-          liveChatNavigationPending = true;
+          playerControlsNavigationPending = { from: getVideoMirrorRouteId() };
           resetLiveChat();
           preferredQualityNavigationPending = true;
           pendingManualQuality = null;
@@ -23924,7 +23941,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         applyRoutePreferences();
 
         const observer = new MutationObserver((mutations) => {
-          if (dynamicNavigationPending || videoMirrorPageSuspended) return;
+          if (playerControlsNavigationPending || videoMirrorPageSuspended) return;
+          if (dynamicNavigationPending) {
+            if (mutations.some(mutationAffectsVideoMirror)) scheduleVideoMirrorSync();
+            if (mutations.some(mutationAffectsLiveChat)) scheduleLiveChatSync();
+            return;
+          }
           const roots = new Set();
           let watchDynamicRootsChanged = false;
           let videoMirrorChanged = false;
@@ -24028,7 +24050,13 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         suite.addWindowListener(
           "yt-page-data-updated",
           () => {
-            if (dynamicNavigationPending || videoMirrorPageSuspended) return;
+            if (videoMirrorPageSuspended) return;
+            if (dynamicNavigationPending) {
+              recoverPlayerControls();
+              scheduleVideoMirrorSync();
+              scheduleLiveChatSync();
+              return;
+            }
             if (CONFIG.convertShortsToWatch && window.navigation) confirmShortsWatchResult();
             scheduleVideoMirrorSync();
             scheduleLiveChatSync();
@@ -24065,7 +24093,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (videoMirrorPageSuspended) {
               dynamicNavigationPending = false;
               preferredQualityNavigationPending = false;
-              liveChatNavigationPending = false;
+              playerControlsNavigationPending = false;
             }
             videoMirrorPageSuspended = false;
             // An initial pageshow can arrive after SPA navigation has begun. Only

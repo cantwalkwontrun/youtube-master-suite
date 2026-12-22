@@ -17,7 +17,8 @@ const SIBLING = "data-ytppl-live-chat-sibling-hidden";
 let browser;
 
 before(async () => { browser = await launchFixtureBrowser(); }, { timeout: 30000 });
-after(async () => { await browser?.close(); }, { timeout: 10000 });
+// Zen can take about 30 seconds to close a disposable BiDi session.
+after(async () => { await browser?.close(); }, { timeout: process.env.YT_SUITE_TEST_BROWSER === "zen" ? 45000 : 10000 });
 
 // Only the native chat/frame contracts are modelled. The iframe has a real,
 // locally intercepted browsing context; popovers, focus, input and fullscreen
@@ -1207,6 +1208,41 @@ test("a late initial pageshow cannot resume Live chat and Mirror during unfinish
   await page.locator("#ytppl-video-mirror-button").waitFor();
   await page.locator(BUTTON).click(); await assertOpen(page);
   await assertPreservedChat(page);
+});
+
+test("Mirror and Live chat recover on a confirmed new video without navigation finish", async t => {
+  const page = await openFixture(t, { values: { mirrorButton: true } });
+  const mirror = page.locator("#ytppl-video-mirror-button");
+  await mirror.waitFor();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("yt-navigate-start"));
+    window.dispatchEvent(new Event("yt-page-data-updated"));
+  });
+  await settle(page);
+  assert.equal(await mirror.count(), 0);
+  await page.evaluate(() => {
+    history.replaceState({}, "", "/watch?v=bbbbbbbbbbb");
+    window.dispatchEvent(new Event("yt-page-data-updated"));
+  });
+  await settle(page);
+  assert.equal(await mirror.count(), 0);
+  await page.evaluate(() => {
+    fixture.playerId = "bbbbbbbbbbb";
+    liveChatFixture.frame.remove();
+    installNativeChat();
+    document.querySelector("#movie_player video").dispatchEvent(new Event("loadedmetadata"));
+  });
+  await waitForChatDocument(page);
+  await settle(page);
+  assert.equal(await mirror.count(), 1);
+  await mirror.click();
+  assert.equal(await page.locator("#movie_player video").getAttribute("data-ytppl-video-mirrored"), "1");
+  await page.locator(BUTTON).click();
+  await assertOpen(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("yt-navigate-start")));
+  await settle(page);
+  assert.equal(await mirror.count(), 0);
+  assert.equal(await page.locator(BUTTON).count(), 0);
 });
 
 test("actual BFCache restoration resumes Live chat after interrupted navigation", async t => {
