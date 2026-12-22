@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.205
+// @version      1.2.206
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.205";
+  const MASTER_VERSION = "1.2.206";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -2475,7 +2475,7 @@
     watchedThreshold: "90", yellowCaptions: true, mirrorButton: true, liveChatButton: true, theatreMode: true,
     preferredVideoQuality: "off", timelinePreviewSize: "auto", hideFullscreenQuickActions: false,
     keepHoverPreviews: false, timeDisplayMode: "native",
-    wheelVolume: true, wheelStep: "5", hideRelated: true, hideChat: true, hideInfoCards: true,
+    wheelVolume: true, wheelStep: "5", wheelSeek: false, wheelSeekStep: "5", hideRelated: true, hideChat: true, hideInfoCards: true,
     hideEndScreens: true, fullscreenComments: true, disableTitleHashtagLinks: false, miniplayerEnabled: true,
     corner: "top-right", queueInfo: true, miniplayerSizeMode: "auto", miniplayerWidth: 720,
     headerSettingsIcon: "colour", playerSettingsIcon: "monochrome",
@@ -2491,7 +2491,7 @@
     ...catalogue.choices,
     colourMode: ["default", "preset", "custom", "off"],
     palette: ["teal-coral", "lavender-gold", "cyan-rose"],
-    watchedThreshold: ["5", "10", "25", "50", "75", "80", "90", "95", "100"], wheelStep: ["1", "2", "5", "10"],
+    watchedThreshold: ["5", "10", "25", "50", "75", "80", "90", "95", "100"], wheelStep: ["1", "2", "5", "10"], wheelSeekStep: ["2", "5", "10", "20"],
     preferredVideoQuality: ["off", "highest", "tiny", "small", "medium", "large", "hd720", "hd1080", "hd1440", "hd2160"],
     timelinePreviewSize: ["auto", "small", "medium", "large", "native"],
     timeDisplayMode: ["native", "elapsed", "remaining"],
@@ -2729,7 +2729,7 @@
       watchedVideoThresholdPercent: Number(values.watchedThreshold),
       useReadableYellowCaptions: values.yellowCaptions, enableVideoMirrorButton: values.mirrorButton,
       enableLiveChatButton: values.liveChatButton,
-      enableTheaterMode: values.theatreMode, enablePlayerWheelVolume: values.wheelVolume,
+      enableTheaterMode: values.theatreMode, enablePlayerWheelVolume: values.wheelVolume, enableTimelineWheelSeek: values.wheelSeek, timelineWheelSeekStep: Number(values.wheelSeekStep),
       preferredVideoQuality: values.preferredVideoQuality, hideFullscreenQuickActions: values.hideFullscreenQuickActions,
       timelinePreviewSize: values.timelinePreviewSize,
       keepHoverPreviews: values.keepHoverPreviews, timeDisplayMode: values.timeDisplayMode,
@@ -18007,7 +18007,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.164",
+    "Player Preferences Lite v1.165",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -18060,6 +18060,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           disableVideoPreviews: false,
           timeDisplayMode: "native",
           enablePlayerWheelVolume: true,
+          enableTimelineWheelSeek: false,
+          timelineWheelSeekStep: 5,
           enableVideoMirrorButton: true,
           enableLiveChatButton: true,
           enableFullscreenComments: true,
@@ -22710,6 +22712,22 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return nextPercent;
         }
 
+        function handleTimelineWheelSeek(event) {
+          if (!CONFIG.enableTimelineWheelSeek || event.defaultPrevented || !event.cancelable ||
+              event.buttons || rightButtonHeldOnPlayer || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+              !Number.isFinite(event.deltaY) || !event.deltaY || Math.abs(event.deltaY) <= Math.abs(event.deltaX || 0)) return;
+          const timeline = closestElement(event.target, ".ytp-progress-bar-container");
+          const player = timeline && getPlayerFromTarget(timeline);
+          if (!player || player.classList.contains("ad-showing") || player.classList.contains("ytp-live")) return;
+          const video = getPlayerVideo(player);
+          if (!video || !Number.isFinite(video.duration) || video.duration <= 0 || !Number.isFinite(video.currentTime)) return;
+          const step = [2, 5, 10, 20].includes(CONFIG.timelineWheelSeekStep) ? CONFIG.timelineWheelSeekStep : 5;
+          const nextTime = clamp(video.currentTime + (event.deltaY < 0 ? step : -step), 0, video.duration);
+          try { video.currentTime = nextTime; } catch { return; }
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+
         function handleWheelVolume(event) {
           if (!CONFIG.enablePlayerWheelVolume || event.defaultPrevented || !event.cancelable ||
               event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
@@ -23972,6 +23990,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         document.addEventListener("click", handleCleanVideoUrlSelection, true);
         document.addEventListener("keydown", handleCleanVideoUrlSelection, true);
         document.addEventListener("copy", handleCleanVideoUrlCopy, true);
+        if (CONFIG.enableTimelineWheelSeek) document.addEventListener("wheel", handleTimelineWheelSeek, {
+          capture: true,
+          passive: false,
+        });
         if (CONFIG.enableFullscreenComments) document.addEventListener("wheel", handleFullscreenCommentsWheel, {
           capture: true,
           passive: false,
@@ -30205,7 +30227,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.99",
+    "Suite Settings v1.100",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -30291,7 +30313,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 value => ({ native: 'YouTube default', elapsed: 'Elapsed / total', remaining: 'Remaining / total' })[value]],
               ['timelinePreviewSize', 'Timeline preview size', ['auto', 'small', 'medium', 'large', 'native'],
                 value => ({ auto: 'Automatic (fit player)', small: 'Small', medium: 'Medium', large: 'Large', native: 'YouTube default' })[value]],
-              ['theatreMode', 'Automatic theatre mode'], ['wheelVolume', 'Mouse wheel volume'],
+              ['theatreMode', 'Automatic theatre mode'], ['wheelSeek', 'Mouse wheel timeline seeking'],
+              ['wheelSeekStep', 'Timeline seek step', ['2', '5', '10', '20'], value => `${value} seconds`], ['wheelVolume', 'Mouse wheel volume'],
               ['wheelStep', 'Volume step', ['1', '2', '5', '10'], value => `${value}%`],
               ['preferredVideoQuality', 'Preferred video quality', ['off', 'highest', 'tiny', 'small', 'medium', 'large', 'hd720', 'hd1080', 'hd1440', 'hd2160'],
                 value => ({ off: 'YouTube default', highest: 'Highest available', tiny: '144p', small: '240p', medium: '360p', large: '480p',
@@ -30333,6 +30356,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             timeDisplayMode: 'Choose elapsed or remaining time beside the total duration using YouTube’s native timer toggle. Live streams, adverts and unsupported timers are unchanged. Applies after reload.',
             timelinePreviewSize: 'Size of the thumbnail shown when hovering over the timeline. Automatic adapts to the visible player, including fullscreen and browser zoom. Larger sizes enlarge YouTube’s existing image, not its detail. The preview may briefly flicker or resize near SponsorBlock segments or chapter boundaries. Applies after reload.',
             theatreMode: 'Start watch videos in YouTube’s theatre view.',
+            wheelSeek: 'Scroll up or down over the timeline to seek forward or backward. Does not apply to live streams or adverts. Applies after reload.',
+            wheelSeekStep: 'Choose how many seconds each wheel step seeks over the timeline. Applies after reload.',
             wheelVolume: 'Scroll over the player to adjust volume. The right mouse button is required by default. Plain vertical scrolling takes you to comments when scrollable fullscreen comments are active.',
             wheelStep: 'Choose the volume change for each wheel step during the right-button gesture.',
             preferredVideoQuality: 'Request this quality on each new video, or the nearest lower available resolution. Opening native player settings stops pending attempts. Higher quality uses more bandwidth. Applies after reload.',

@@ -19,7 +19,7 @@ and a more useful queue.
 
 | Area | Features |
 | --- | --- |
-| Playback | Toggle live chat, mirror videos, adjust volume with right-click + wheel, choose a preferred starting quality and customise captions. |
+| Playback | Toggle live chat, mirror videos, seek over the timeline with the mouse wheel, adjust volume with right-click + wheel, choose a preferred starting quality and customise captions. |
 | Queue | Play next in queue, one-step up/down controls, improved native dragging and clearer queue labels. |
 | Feeds | Hide watched videos, Shorts and other unwanted cards; set upload-age limits for individual channels. |
 | Comments | Reduce clutter, distinguish creator names and guard against stale comments after video changes. |

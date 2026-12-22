@@ -128,6 +128,35 @@ test("disabled card filters clear existing markers without scanning ordinary car
   assert.equal(writes.find(write => write.card === ancestor).hidden, false);
 });
 
+test("timeline wheel seeks only eligible videos and preserves other gestures", () => {
+  const classes = new Set();
+  const player = { classList: { contains: name => classes.has(name) } };
+  const timeline = {}, video = { currentTime: 20, duration: 100 };
+  const context = vm.createContext({
+    CONFIG: { enableTimelineWheelSeek: true }, rightButtonHeldOnPlayer: false,
+    closestElement: target => target === timeline ? timeline : null,
+    getPlayerFromTarget: () => player, getPlayerVideo: () => video,
+    clamp: (n, low, high) => Math.max(low, Math.min(high, n)),
+  });
+  vm.runInContext(extractFunction(PLAYER_PREFERENCES_SOURCE, "handleTimelineWheelSeek"), context);
+  const wheel = (overrides = {}) => {
+    const event = { target: timeline, deltaY: -100, deltaX: 0, buttons: 0, cancelable: true,
+      preventDefault() { this.prevented = true; }, stopImmediatePropagation() { this.stopped = true; }, ...overrides };
+    context.handleTimelineWheelSeek(event); return event;
+  };
+  assert.equal(wheel().prevented, true); assert.equal(video.currentTime, 25);
+  assert.equal(wheel({ deltaY: 100 }).stopped, true); assert.equal(video.currentTime, 20);
+  video.currentTime = 99; wheel(); assert.equal(video.currentTime, 100);
+  video.currentTime = 2; wheel({ deltaY: 1 }); assert.equal(video.currentTime, 0);
+  for (const overrides of [{ target: {} }, { buttons: 2 }, { ctrlKey: true }, { shiftKey: true },
+    { deltaX: 100 }, { deltaY: 0 }, { defaultPrevented: true }, { cancelable: false }]) {
+    assert.equal(wheel(overrides).prevented, undefined);
+  }
+  for (const name of ['ad-showing', 'ytp-live']) { classes.add(name); assert.equal(wheel().prevented, undefined); classes.delete(name); }
+  video.duration = Infinity; assert.equal(wheel().prevented, undefined);
+  video.duration = 100; context.CONFIG.enableTimelineWheelSeek = false; assert.equal(wheel().prevented, undefined);
+});
+
 function createWheelVolumeHarness({ player, video }) {
   const overlays = [];
   const context = vm.createContext({

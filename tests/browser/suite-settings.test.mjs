@@ -1174,7 +1174,9 @@ test("panel dimensions stay fixed across every tab, colour picker, field errors 
   await saveFixtureSettings(page);
   assert.equal(await page.locator('#ytms-settings-status').isVisible(), true);
   assert.deepEqual(await dialog.boundingBox(), bounds);
-  assert.equal(await page.locator('#ytms-section-player .row .description').count(), 10 + createFeatureCatalogue().definitions.filter(item => item.tab === 'player').length);
+  assert.equal(await page.locator('#ytms-section-player .row .description').count(), 12 + createFeatureCatalogue().definitions.filter(item => item.tab === 'player').length);
+  assert.equal(await page.locator('#ytms-wheelSeek').isChecked(), false);
+  assert.equal(await page.locator('#ytms-wheelSeekStep').inputValue(), '5');
   assert.equal(await page.locator('#ytms-liveChatButton').isChecked(), true);
   assert.equal(await page.locator('#ytms-section-interface .row .description').count(), 5 + createFeatureCatalogue().definitions.filter(item => item.tab === 'interface').length);
 });
