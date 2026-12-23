@@ -607,7 +607,7 @@ export function createFeatureCatalogue() {
     "tab": "interface",
     "section": "Sidebar",
     "label": "Tidy extra sidebar sections",
-    "description": "Hide the secondary native sidebar sections currently removed by the Suite.",
+    "description": "Hide sections containing only YouTube Music, Kids or Studio links. Keep navigation and mixed sections visible.",
     "default": true
   },
   {

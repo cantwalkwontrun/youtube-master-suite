@@ -1868,7 +1868,7 @@
     "tab": "interface",
     "section": "Sidebar",
     "label": "Tidy extra sidebar sections",
-    "description": "Hide the secondary native sidebar sections currently removed by the Suite.",
+    "description": "Hide sections containing only YouTube Music, Kids or Studio links. Keep navigation and mixed sections visible.",
     "default": true
   },
   {
@@ -15164,7 +15164,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.54",
+    "Feed UI Cleaner v2.55",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -15205,12 +15205,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const channelAge = typeof suite !== 'undefined' ? suite.channelAge : null;
 
         const STATIC_HIDE_SELECTORS = [
-          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(2)',
-          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(4)',
-          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(5)',
-          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(6)',
-          'ytd-guide-collapsible-entry-renderer.ytd-guide-collapsible-section-entry-renderer.style-scope',
-          'ytd-guide-entry-renderer.ytd-guide-collapsible-section-entry-renderer.style-scope:nth-of-type(1)',
+          // Guide order varies by account and layout. Never remove a group heading,
+          // its first entry or an expander by position. Keep mixed groups intact.
+          'ytd-guide-renderer #sections > ytd-guide-section-renderer' +
+            ':has(a[href^="https://music.youtube.com/"],a[href^="https://www.youtubekids.com/"],a[href^="https://studio.youtube.com/"])' +
+            ':not(:has(a:not([href^="https://music.youtube.com/"],[href^="https://www.youtubekids.com/"],[href^="https://studio.youtube.com/"]),' +
+            'button,[role="button"],ytd-guide-collapsible-entry-renderer,ytd-guide-collapsible-section-entry-renderer))',
           '#guide-links-primary',
           '#guide-links-secondary',
           'ytd-guide-renderer #footer',
@@ -15486,7 +15486,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (selector.includes('create-button') || selector.includes('[aria-label="Create"]')) return CONFIG.hideCreateButton !== false;
             if (selector.includes('feed-nudge')) return CONFIG.hideFeedNudges !== false;
             if (selector.includes('ytd-rich-section-renderer')) return CONFIG.hideFeedShelves !== false;
-            if (selector.includes('guide-section') || selector.includes('guide-collapsible') || selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections !== false;
+            if (selector.includes('guide-section')) return CONFIG.hideSidebarSections !== false;
             return CONFIG.hideGuideFooter !== false;
           });
           return enabled.length ? buildHideCss(enabled.map(selector =>

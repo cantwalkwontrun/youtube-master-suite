@@ -9,6 +9,48 @@ const fixture=readFileSync(new URL('./watch-page.html',import.meta.url),'utf8');
 let browser,browserLaunch;
 before(async()=>{browser=await(browserLaunch=launchFixtureBrowser());});
 after(async()=>{await(await browserLaunch)?.close();});
+for (const tidy of [true, false]) test('sidebar navigation survives reordered and mixed sections, tidy '+tidy, async t => {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const url = 'https://www.youtube.com/';
+  await context.route('**/*', route => route.request().url() === url
+    ? route.fulfill({ contentType: 'text/html', body: fixture }) : route.abort());
+  await context.addInitScript(enabled => {
+    if (location.origin === 'https://www.youtube.com' && !enabled)
+      localStorage.setItem('yt-master-suite.settings.v1', JSON.stringify({version:1,values:{hideSidebarSections:false}}));
+  }, tidy);
+  await context.addInitScript({content:source});
+  const page = await context.newPage();
+  await page.goto(url);
+  await waitForSuiteHealth(page, manifest.registeredModules, {requireReady:true});
+  await page.evaluate(() => {
+    const guide = document.createElement('ytd-guide-renderer');
+    const group = content => '<ytd-guide-section-renderer class="style-scope ytd-guide-renderer" style="display:block">'+content+'</ytd-guide-section-renderer>';
+    const row = (id, href, label) => '<ytd-guide-entry-renderer class="style-scope ytd-guide-collapsible-section-entry-renderer"><a id="'+id+'" href="'+href+'">'+label+'</a></ytd-guide-entry-renderer>';
+    guide.innerHTML = '<div id="sections">'+group('<ytd-guide-entry-renderer><a id="side-home" href="/">Home</a></ytd-guide-entry-renderer>')+
+      group('<ytd-guide-collapsible-section-entry-renderer>'+row('side-you','/feed/you','You')+
+        '<button>Toggle</button><div>'+row('side-history','/feed/history','History')+
+        '<ytd-guide-collapsible-entry-renderer class="style-scope ytd-guide-collapsible-section-entry-renderer"><button id="side-more">Show more</button></ytd-guide-collapsible-entry-renderer></div></ytd-guide-collapsible-section-entry-renderer>')+
+      group(row('side-music','https://music.youtube.com/','Music'))+
+      group(row('side-subs','/feed/subscriptions','Subscriptions')+row('side-channel','/@fixture','Channel'))+'</div>';
+    document.querySelector('ytd-app').prepend(guide);
+  });
+  const visible = async () => {
+    for (const id of ['home','you','history','more','subs','channel'])
+      assert.equal(await page.locator('#side-'+id).isVisible(), true, id);
+  };
+  await visible();
+  assert.equal(await page.locator('#side-music').isVisible(), !tidy);
+  await page.evaluate(() => {
+    const music = document.querySelector('#side-music').closest('ytd-guide-section-renderer');
+    music.parentElement.prepend(music);
+    music.insertAdjacentHTML('beforeend','<a id="side-library" href="/feed/library">Library</a>');
+  });
+  await visible();
+  assert.equal(await page.locator('#side-library').isVisible(), true);
+  assert.equal(await page.locator('#side-music').isVisible(), true);
+});
+
 test('the generated Suite counts and reveals filtered cards without exposing hidden AI or sidebar surfaces',async t=>{
   const context=await browser.newContext({serviceWorkers:'block'});
   await context.route('**/*',route=>route.request().url().startsWith('https://www.youtube.com/watch?')?route.fulfill({contentType:'text/html',body:fixture}):route.abort());
