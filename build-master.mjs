@@ -43,7 +43,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.208";
+const MASTER_VERSION = "1.2.209";
 const featureInstallers = {
   playerControls: installPlayerControls, discoveryControls: installDiscoveryControls,
   deArrowGuard: installDeArrowGuard, layoutControls: installLayoutControls,

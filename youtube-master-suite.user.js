@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.208
+// @version      1.2.209
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.208";
+  const MASTER_VERSION = "1.2.209";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -1868,7 +1868,7 @@
     "tab": "interface",
     "section": "Sidebar",
     "label": "Tidy extra sidebar sections",
-    "description": "Hide individual YouTube Music, Kids and Studio shortcuts. Keep sidebar groups and their navigation controls visible.",
+    "description": "Hide individual YouTube Music, Kids and Studio shortcuts from the flat sidebar.",
     "default": false
   },
   {
@@ -15164,7 +15164,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.56",
+    "Feed UI Cleaner v2.57",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -15492,6 +15492,40 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             selector.startsWith('ytd-browse ') ? `:root:not([${OUTSIDE_HOME}]) ${selector}` : selector)) : '';
         }
 
+        function buildFlatGuideCss() {
+          if (!CONFIG.hideStaticUi) return '';
+          // Keep YouTube's own links and handlers. Flatten only the full desktop
+          // guide, and only once its library rows exist. Never click a disclosure.
+          const guide = 'ytd-guide-renderer #sections:has(ytd-guide-entry-renderer a[href="/feed/history"])';
+          const entry = 'ytd-guide-entry-renderer';
+          const group = 'ytd-guide-collapsible-section-entry-renderer';
+          const priority = [
+            'a[href="/"]',
+            'a[href="/feed/history"]',
+            'a[href="/feed/playlists"]',
+            'a[href="/playlist?list=WL"],a[href^="/playlist?list=WL&"]',
+          ];
+          return `
+            ${guide} { display: flex !important; flex-direction: column !important; }
+            ${guide} :where(ytd-guide-section-renderer, ${group}, ytd-guide-collapsible-entry-renderer,
+                div, section, iron-collapse, tp-yt-iron-collapse):has(${entry}) {
+              display: contents !important;
+            }
+            ${guide} ${entry} { flex: none; margin-inline-start: 0 !important; }
+            ${guide} ${entry} > a { padding-inline-start: 12px !important; }
+            ${guide} ${group} ${entry}:has(> a[href="/feed/you"], > a[href="/feed/library"]),
+            ${guide} ${group} :is(button, [role="button"], yt-icon-button, #expand-button, #collapse-button, #expander, #collapser):not(:has(a[href])):not(a),
+            ${guide} ytd-guide-collapsible-entry-renderer:not(:has(a[href])),
+            ${guide} ${group} :is(#connector, #line, #expand-icon, #collapse-icon),
+            ${guide} #guide-section-title:not(:has(a[href])) {
+              display: none !important;
+            }
+            ${priority.map((selector, index) =>
+              `${guide} ${entry}:has(${selector}) { order: ${index - priority.length} !important; }`
+            ).join(' ')}
+          `;
+        }
+
         function buildFeedGridCss() {
           if (!CONFIG.tightenFeedGrid) return '';
 
@@ -15584,6 +15618,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         function buildCss() {
           return [
             buildStaticCss(),
+            buildFlatGuideCss(),
             buildFeedGridCss(),
             buildFilteredCardCss(),
             CONFIG.hideStaticUi && CONFIG.hideHistoryAuxActions !== false ? `[${HISTORY_AUX_ATTRIBUTE}="1"] { display: none !important; }` : '',

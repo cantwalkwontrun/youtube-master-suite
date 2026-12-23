@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.56
+// @version      2.57
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -329,6 +329,40 @@
       selector.startsWith('ytd-browse ') ? `:root:not([${OUTSIDE_HOME}]) ${selector}` : selector)) : '';
   }
 
+  function buildFlatGuideCss() {
+    if (!CONFIG.hideStaticUi) return '';
+    // Keep YouTube's own links and handlers. Flatten only the full desktop
+    // guide, and only once its library rows exist. Never click a disclosure.
+    const guide = 'ytd-guide-renderer #sections:has(ytd-guide-entry-renderer a[href="/feed/history"])';
+    const entry = 'ytd-guide-entry-renderer';
+    const group = 'ytd-guide-collapsible-section-entry-renderer';
+    const priority = [
+      'a[href="/"]',
+      'a[href="/feed/history"]',
+      'a[href="/feed/playlists"]',
+      'a[href="/playlist?list=WL"],a[href^="/playlist?list=WL&"]',
+    ];
+    return `
+      ${guide} { display: flex !important; flex-direction: column !important; }
+      ${guide} :where(ytd-guide-section-renderer, ${group}, ytd-guide-collapsible-entry-renderer,
+          div, section, iron-collapse, tp-yt-iron-collapse):has(${entry}) {
+        display: contents !important;
+      }
+      ${guide} ${entry} { flex: none; margin-inline-start: 0 !important; }
+      ${guide} ${entry} > a { padding-inline-start: 12px !important; }
+      ${guide} ${group} ${entry}:has(> a[href="/feed/you"], > a[href="/feed/library"]),
+      ${guide} ${group} :is(button, [role="button"], yt-icon-button, #expand-button, #collapse-button, #expander, #collapser):not(:has(a[href])):not(a),
+      ${guide} ytd-guide-collapsible-entry-renderer:not(:has(a[href])),
+      ${guide} ${group} :is(#connector, #line, #expand-icon, #collapse-icon),
+      ${guide} #guide-section-title:not(:has(a[href])) {
+        display: none !important;
+      }
+      ${priority.map((selector, index) =>
+        `${guide} ${entry}:has(${selector}) { order: ${index - priority.length} !important; }`
+      ).join(' ')}
+    `;
+  }
+
   function buildFeedGridCss() {
     if (!CONFIG.tightenFeedGrid) return '';
 
@@ -421,6 +455,7 @@
   function buildCss() {
     return [
       buildStaticCss(),
+      buildFlatGuideCss(),
       buildFeedGridCss(),
       buildFilteredCardCss(),
       CONFIG.hideStaticUi && CONFIG.hideHistoryAuxActions !== false ? `[${HISTORY_AUX_ATTRIBUTE}="1"] { display: none !important; }` : '',

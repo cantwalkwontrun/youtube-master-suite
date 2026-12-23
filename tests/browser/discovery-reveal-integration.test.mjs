@@ -39,35 +39,37 @@ for (const tidy of ['default', true, false]) test('sidebar navigation survives r
         '<button aria-label="Toggle explore">Toggle</button><div>'+row('side-live','/live','Live')+
         row('side-gaming','/gaming','Gaming')+'</div></ytd-guide-collapsible-section-entry-renderer>')+'</div>';
     document.querySelector('ytd-app').prepend(guide);
-    const toggle = guide.querySelector('#side-toggle');
-    toggle.onclick = () => {
-      const items = guide.querySelector('#side-items');
-      items.hidden = !items.hidden;
-      toggle.setAttribute('aria-expanded', String(!items.hidden));
+    guide.querySelector('#side-items').hidden = true;
+    guide.querySelector('#side-toggle').setAttribute('aria-expanded', 'false');
+    guide.querySelector('#side-history').onclick = event => {
+      event.preventDefault();
+      window.historyClicks = (window.historyClicks || 0) + 1;
     };
-    guide.querySelector('#side-more').onclick = event => { event.currentTarget.textContent = 'Show less'; };
   });
   const visible = async () => {
-    for (const id of ['home','you','history','playlists','later','more','subs','channel','toggle','explore','live','gaming'])
+    for (const id of ['home','history','playlists','later','subs','channel','explore','live','gaming'])
       assert.equal(await page.locator('#side-'+id).isVisible(), true, id);
+    assert.equal(await page.locator('ytd-guide-renderer button:visible, #side-you:visible').count(), 0);
+    const rows = await page.locator('ytd-guide-renderer a:visible').evaluateAll(links =>
+      links.map(a => ({id:a.id, top:a.getBoundingClientRect().top, left:a.getBoundingClientRect().left}))
+        .sort((a,b) => a.top - b.top));
+    assert.deepEqual(rows.slice(0,4).map(row => row.id), ['side-home','side-history','side-playlists','side-later']);
+    assert.ok(rows.every((row,i) => row.left === rows[0].left && (!i || row.top > rows[i-1].top)));
+    assert.deepEqual(rows.filter(row => ['side-subs','side-channel','side-explore','side-live','side-gaming'].includes(row.id))
+      .map(row => row.id), ['side-subs','side-channel','side-explore','side-live','side-gaming']);
   };
   await visible();
-  await page.bringToFront();
-  await page.locator('#side-toggle').click();
-  assert.equal(await page.locator('#side-history').isVisible(), false);
-  await page.locator('#side-toggle').focus();
-  await page.waitForFunction(() => document.hasFocus() && document.activeElement.id === 'side-toggle', null, {timeout:3000});
-  await page.keyboard.press('Enter');
-  await page.locator('#side-history').waitFor({state:'visible',timeout:3000});
-  await visible();
-  await page.locator('#side-more').press('Space');
-  await page.locator('#side-more', {hasText:'Show less'}).waitFor({timeout:3000});
+  await page.locator('#side-history').click();
+  await page.locator('#side-history').press('Enter');
+  await page.waitForFunction(() => window.historyClicks === 2, null, {timeout:3000});
   assert.equal(await page.locator('#side-music').isVisible(), tidy !== true);
   await page.evaluate(() => {
     window.dispatchEvent(new Event('yt-navigate-start'));
     history.pushState({}, '', '/results?search_query=fixture');
     const music = document.querySelector('#side-music').closest('ytd-guide-section-renderer');
     music.parentElement.prepend(music);
+    const items = document.querySelector('#side-items');
+    items.prepend(document.querySelector('#side-later').parentElement);
     music.insertAdjacentHTML('beforeend','<div id="side-library" role="link" tabindex="0">Library</div>');
     window.dispatchEvent(new Event('yt-navigate-finish'));
   });
