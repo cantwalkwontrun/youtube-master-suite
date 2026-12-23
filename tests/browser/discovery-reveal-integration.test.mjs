@@ -9,6 +9,75 @@ const fixture=readFileSync(new URL('./watch-page.html',import.meta.url),'utf8');
 let browser,browserLaunch;
 before(async()=>{browser=await(browserLaunch=launchFixtureBrowser());});
 after(async()=>{await(await browserLaunch)?.close();});
+for (const tidy of ['default', true, false]) test('sidebar navigation survives reordered and mixed sections, tidy '+tidy, async t => {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const url = 'https://www.youtube.com/';
+  await context.route('**/*', route => route.request().url() === url
+    ? route.fulfill({ contentType: 'text/html', body: fixture }) : route.abort());
+  await context.addInitScript(enabled => {
+    if (location.origin === 'https://www.youtube.com' && enabled !== 'default')
+      localStorage.setItem('yt-master-suite.settings.v1', JSON.stringify({version:1,values:{hideSidebarSections:enabled}}));
+  }, tidy);
+  await context.addInitScript({content:source});
+  const page = await context.newPage();
+  await page.goto(url);
+  await waitForSuiteHealth(page, manifest.registeredModules, {requireReady:true});
+  await page.evaluate(() => {
+    const guide = document.createElement('ytd-guide-renderer');
+    const group = content => '<ytd-guide-section-renderer class="style-scope ytd-guide-renderer" style="display:block">'+content+'</ytd-guide-section-renderer>';
+    const row = (id, href, label) => '<ytd-guide-entry-renderer class="style-scope ytd-guide-collapsible-section-entry-renderer"><a id="'+id+'" href="'+href+'">'+label+'</a></ytd-guide-entry-renderer>';
+    guide.innerHTML = '<div id="sections">'+group('<ytd-guide-entry-renderer><a id="side-home" href="/">Home</a></ytd-guide-entry-renderer>')+
+      group('<ytd-guide-collapsible-section-entry-renderer>'+row('side-you','/feed/you','You')+
+        '<button id="side-toggle" aria-expanded="true">Toggle</button><div id="side-items">'+row('side-history','/feed/history','History')+
+        row('side-playlists','/feed/playlists','Playlists')+row('side-later','/playlist?list=WL','Watch later')+
+        '<ytd-guide-collapsible-entry-renderer class="style-scope ytd-guide-collapsible-section-entry-renderer"><button id="side-more">Show more</button></ytd-guide-collapsible-entry-renderer></div></ytd-guide-collapsible-section-entry-renderer>')+
+      group(row('side-music','https://music.youtube.com/','Music'))+
+      group('<ytd-guide-collapsible-section-entry-renderer>'+row('side-subs','/feed/subscriptions','Subscriptions')+
+        '<button aria-label="Toggle subscriptions">Toggle</button><div>'+row('side-channel','/@fixture','Channel')+'</div></ytd-guide-collapsible-section-entry-renderer>')+
+      group('<ytd-guide-collapsible-section-entry-renderer>'+row('side-explore','/feed/explore','Explore')+
+        '<button aria-label="Toggle explore">Toggle</button><div>'+row('side-live','/live','Live')+
+        row('side-gaming','/gaming','Gaming')+'</div></ytd-guide-collapsible-section-entry-renderer>')+'</div>';
+    document.querySelector('ytd-app').prepend(guide);
+    const toggle = guide.querySelector('#side-toggle');
+    toggle.onclick = () => {
+      const items = guide.querySelector('#side-items');
+      items.hidden = !items.hidden;
+      toggle.setAttribute('aria-expanded', String(!items.hidden));
+    };
+    guide.querySelector('#side-more').onclick = event => { event.currentTarget.textContent = 'Show less'; };
+  });
+  const visible = async () => {
+    for (const id of ['home','you','history','playlists','later','more','subs','channel','toggle','explore','live','gaming'])
+      assert.equal(await page.locator('#side-'+id).isVisible(), true, id);
+  };
+  await visible();
+  await page.bringToFront();
+  await page.locator('#side-toggle').click();
+  assert.equal(await page.locator('#side-history').isVisible(), false);
+  await page.locator('#side-toggle').focus();
+  await page.waitForFunction(() => document.hasFocus() && document.activeElement.id === 'side-toggle', null, {timeout:3000});
+  await page.keyboard.press('Enter');
+  await page.locator('#side-history').waitFor({state:'visible',timeout:3000});
+  await visible();
+  await page.locator('#side-more').press('Space');
+  await page.locator('#side-more', {hasText:'Show less'}).waitFor({timeout:3000});
+  assert.equal(await page.locator('#side-music').isVisible(), tidy !== true);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('yt-navigate-start'));
+    history.pushState({}, '', '/results?search_query=fixture');
+    const music = document.querySelector('#side-music').closest('ytd-guide-section-renderer');
+    music.parentElement.prepend(music);
+    music.insertAdjacentHTML('beforeend','<div id="side-library" role="link" tabindex="0">Library</div>');
+    window.dispatchEvent(new Event('yt-navigate-finish'));
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await visible();
+  assert.equal(await page.locator('#side-library').isVisible(), true);
+  await page.locator('#side-music').evaluate(link => link.href = '/feed/library');
+  assert.equal(await page.locator('#side-music').isVisible(), true);
+});
+
 test('the generated Suite counts and reveals filtered cards without exposing hidden AI or sidebar surfaces',async t=>{
   const context=await browser.newContext({serviceWorkers:'block'});
   await context.route('**/*',route=>route.request().url().startsWith('https://www.youtube.com/watch?')?route.fulfill({contentType:'text/html',body:fixture}):route.abort());

@@ -157,7 +157,7 @@ Compact queues retain the native corner alignment, including the bottom inset. N
 | interface / Header cleanup | Hide Notifications button | On | Hide the native header Notifications button. |
 | interface / Header cleanup | Hide Voice search button | On | Hide the native header Voice search button. |
 | interface / Header cleanup | Hide Create button | On | Hide the native Create or upload button. |
-| interface / Sidebar | Tidy extra sidebar sections | On | Hide the secondary native sidebar sections currently removed by the Suite. |
+| interface / Sidebar | Tidy extra sidebar sections | Off | Hide individual YouTube Music, Kids and Studio shortcuts. Keep sidebar groups and their navigation controls visible. |
 | interface / Sidebar | Hide sidebar footer | On | Hide the native guide footer links. |
 | feed / Feed cleanup | Hide rich feed shelves | On | Hide native rich-section shelves. Turn this off to retain shelves alongside individual card filters. |
 | feed / Feed cleanup | Hide feed nudges | On | Hide native recommendation nudges and prompt shelves. |

@@ -607,8 +607,8 @@ export function createFeatureCatalogue() {
     "tab": "interface",
     "section": "Sidebar",
     "label": "Tidy extra sidebar sections",
-    "description": "Hide the secondary native sidebar sections currently removed by the Suite.",
-    "default": true
+    "description": "Hide individual YouTube Music, Kids and Studio shortcuts. Keep sidebar groups and their navigation controls visible.",
+    "default": false
   },
   {
     "key": "hideGuideFooter",

@@ -144,7 +144,22 @@ Remove-Item Env:YT_SUITE_TEST_BROWSER
 Supported selectors are `chrome`, `edge`, `installed-firefox` and `zen`. Unset
 the variable for the default patched Firefox. The helper validates the browser's
 product metadata and uses a fresh headless profile, never an existing session.
-Installed Firefox and Zen use WebDriver BiDi.
+Installed Firefox and Zen use WebDriver BiDi. For a focused Zen check with
+Node 24 and the pinned Playwright 1.66.0, use a disposable profile:
+
+```powershell
+$env:YT_SUITE_TEST_BROWSER = "zen"
+try {
+  node --test --test-name-pattern "Player recovery|competing toolbar|late chat insertion|confirmed new video" tests/browser/live-chat-toggle.test.mjs
+} finally {
+  Remove-Item Env:YT_SUITE_TEST_BROWSER
+}
+```
+
+Zen rejects BiDi window creation. The fixture loader changes that request to a
+tab in memory for this test process only, preserving the isolated user context
+and network interception. Recheck the adapter when upgrading Playwright. Allow
+about 30 seconds for Zen to close. This check covers disposable profiles only.
 
 For retained test profiles, the optional `YT_SUITE_TEST_ROOT` must be an existing
 absolute local directory whose final component matches the selected browser.

@@ -89,6 +89,7 @@ function createHarness(options = {}) {
     rightButtonHeldOnPlayer: false,
     getComputedStyle: (element) => element,
     isWatchPath: () => context.watchRoute,
+    confirmedControlsRoute: "aaaaaaaaaaa", playerControlsNavigationPending: false,
     getVideoMirrorRouteId: () => context.watchRoute ? "aaaaaaaaaaa" : "",
     isExcludedSurface: () => false,
     getWatchFlexy: () => flexy,
