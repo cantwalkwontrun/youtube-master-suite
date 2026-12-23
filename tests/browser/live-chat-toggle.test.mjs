@@ -192,7 +192,7 @@ function installNativeVideoLayout(mode) {
 }
 
 async function openFixture(t, {
-  values = {}, nativeChat = true, collapsed = false, hiddenAncestors = false,
+  source = SUITE, values = {}, nativeChat = true, collapsed = false, hiddenAncestors = false,
   chatEngagement = false, popoverApi = true, countChatRaf = false, nativeVideoLayout = null,
   viewport = { width: 1280, height: 900 },
 } = {}) {
@@ -221,7 +221,7 @@ async function openFixture(t, {
       }
     }
   }, { key: SETTINGS_KEY, values: { theatreMode: false, ...values }, popoverApi });
-  await context.addInitScript({ content: countChatRaf ? `(${installChatRafCounter.toString()})();\n${SUITE}` : SUITE });
+  await context.addInitScript({ content: countChatRaf ? `(${installChatRafCounter.toString()})();\n${source}` : source });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -884,7 +884,6 @@ test("late chat insertion and replaced playback controls install exactly one wor
   await page.evaluate(() => {
     const controls = document.querySelector("#movie_player .ytp-right-controls");
     const replacement = controls.cloneNode(true);
-    replacement.querySelector("#ytppl-live-chat-button")?.remove();
     controls.replaceWith(replacement);
   });
   await page.locator(BUTTON).waitFor();
@@ -1208,6 +1207,115 @@ test("a late initial pageshow cannot resume Live chat and Mirror during unfinish
   await page.locator("#ytppl-video-mirror-button").waitFor();
   await page.locator(BUTTON).click(); await assertOpen(page);
   await assertPreservedChat(page);
+});
+
+for (const order of ["URL first", "duplicate start", "hidden player"]) {
+  test(`Player recovery requires fresh page data and visibility: ${order}`, async t => {
+    const page = await openFixture(t, { values: { mirrorButton: true } });
+    const buttons = page.locator(BUTTON + ", #ytppl-video-mirror-button");
+    await page.locator(BUTTON).waitFor();
+    await page.evaluate(order => {
+      const signal = type => window.dispatchEvent(new Event(type));
+      if (order !== "URL first") signal("yt-navigate-start");
+      history.replaceState({}, "", "/watch?v=bbbbbbbbbbb");
+      if (order === "duplicate start") signal("yt-page-data-updated");
+      if (order !== "hidden player") signal("yt-navigate-start");
+      fixture.playerId = "bbbbbbbbbbb";
+      liveChatFixture.frame.remove();
+      installNativeChat();
+      const player = document.querySelector("#movie_player");
+      if (order === "hidden player") {
+        player.style.display = "none";
+        signal("yt-page-data-updated");
+      }
+      player.querySelector("video").dispatchEvent(new Event("loadedmetadata"));
+      signal("resize");
+    }, order);
+    await waitForChatDocument(page);
+    await settle(page);
+    assert.equal(await buttons.count(), 0);
+    await page.evaluate(order => {
+      if (order === "hidden player") document.querySelector("#movie_player").style.display = "";
+      else window.dispatchEvent(new Event("yt-page-data-updated"));
+    }, order);
+    await settle(page);
+    await settle(page);
+    assert.equal(await buttons.count(), 2);
+    await page.locator("#ytppl-video-mirror-button").click();
+    await page.locator(BUTTON).click();
+    await assertOpen(page);
+  });
+}
+
+test("Player recovery ignores unrelated mutations and cancels stale visibility retries", async t => {
+  const page = await openFixture(t, { values: { mirrorButton: true } });
+  await page.locator(BUTTON).waitFor();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("yt-navigate-start"));
+    history.replaceState({}, "", "/watch?v=bbbbbbbbbbb");
+    fixture.playerId = "bbbbbbbbbbb";
+    const player = document.querySelector("#movie_player");
+    player.style.display = "none";
+    window.dispatchEvent(new Event("yt-page-data-updated"));
+  });
+  await settle(page);
+  const reads = await page.evaluate(async () => {
+    const player = document.querySelector("#movie_player");
+    const original = player.getVideoData;
+    let calls = 0;
+    player.getVideoData = function (...args) { calls++; return original.apply(this, args); };
+    try {
+      for (let i = 0; i < 100; i++) document.body.appendChild(document.createElement("span")).remove();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return calls;
+    } finally { player.getVideoData = original; }
+  });
+  assert.equal(reads, 0);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("yt-navigate-start"));
+    document.querySelector("#movie_player").style.display = "";
+    document.querySelector("#movie_player video").dispatchEvent(new Event("loadedmetadata"));
+  });
+  await settle(page);
+  assert.equal(await page.locator(BUTTON + ", #ytppl-video-mirror-button").count(), 0);
+});
+
+test("Player recovery skips disabled controls", async t => {
+  const hook = "const target = getVideoMirrorTarget(id);";
+  assert.equal(SUITE.split(hook).length, 2);
+  const source = SUITE.replace(hook, "window.probes = (window.probes || 0) + 1; " + hook);
+  const page = await openFixture(t, { source, values: { mirrorButton: false, liveChatButton: false } });
+  const probes = await page.evaluate(() => {
+    window.dispatchEvent(new Event("yt-navigate-start"));
+    history.replaceState({}, "", "/watch?v=bbbbbbbbbbb");
+    for (let i = 0; i < 100; i++) window.dispatchEvent(new Event("yt-page-data-updated"));
+    return window.probes || 0;
+  });
+  assert.equal(probes, 0);
+});
+
+test("Player controls follow competing toolbar visibility", async t => {
+  const page = await openFixture(t, { values: { mirrorButton: true } });
+  await page.locator(BUTTON).waitFor();
+  await page.evaluate(() => {
+    const row = document.querySelector("#movie_player .ytp-right-controls");
+    const copy = row.cloneNode(true);
+    copy.querySelectorAll("#ytppl-live-chat-button, #ytppl-video-mirror-button").forEach(node => node.remove());
+    copy.style.display = "none";
+    row.after(copy);
+  });
+  await settle(page);
+  for (const active of [1, 0]) {
+    await page.evaluate(active => {
+      document.querySelectorAll("#movie_player .ytp-right-controls").forEach((row, i) => {
+        row.style.display = i === active ? "" : "none";
+      });
+    }, active);
+    await settle(page);
+    const row = page.locator("#movie_player .ytp-right-controls").nth(active);
+    assert.equal(await row.locator(BUTTON + ", #ytppl-video-mirror-button").count(), 2);
+  }
 });
 
 test("Mirror and Live chat recover on a confirmed new video without navigation finish", async t => {

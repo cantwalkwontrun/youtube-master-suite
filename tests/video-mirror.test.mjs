@@ -271,7 +271,7 @@ function createHarness({ enabled = true } = {}) {
     videoMirrorTooltipObserver: null,
     videoControlsRecoveryObserver: null, videoControlsRecoveryTargets: [],
     applyFrame: 0, dynamicNavigationPending: false, playerLayoutRefreshFrame: 0, pendingApplyRoots: new Set(),
-    liveChatSyncFrame: 0, playerControlsNavigationPending: false,
+    liveChatSyncFrame: 0, playerControlsNavigationPending: false, confirmedControlsRoute: "aaaaaaaaaaa",
     mutationAffectsLiveChat: () => false,
     requestAnimationFrame(callback) {
       const id = nextFrame++;
@@ -319,7 +319,7 @@ function createHarness({ enabled = true } = {}) {
     "showVideoMirrorTooltip", "handleVideoMirrorKeyDown", "replaceObserverRegistrations",
     "clearVideoControlsRecovery", "watchUnavailableVideoControls", "getVideoPlayerControls",
     "placeVideoMirrorButton", "syncVideoMirror", "scheduleVideoMirrorSync", "mutationAffectsVideoMirror",
-    "recoverPlayerControls", "handleVideoMirrorMetadata", "handleNavigateStart", "handleNavigateFinish",
+    "watchPendingPlayerVisibility", "recoverPlayerControls", "handleVideoMirrorMetadata", "handleNavigateStart", "handleNavigateFinish",
     "applyRoutePreferences", "cancelScheduledAnimationWork",
   ];
   vm.runInContext(names.map(extractFunction).join("\n"), context);

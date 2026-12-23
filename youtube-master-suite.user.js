@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.207
+// @version      1.2.208
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.207";
+  const MASTER_VERSION = "1.2.208";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -18007,7 +18007,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.166",
+    "Player Preferences Lite v1.167",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -18522,6 +18522,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         let liveChatNeedsExpand = false;
         let liveChatOpenFailed = false;
         let playerControlsNavigationPending = false;
+        let confirmedControlsRoute = getVideoMirrorRouteId();
         let liveChatStateObserver = null;
         let liveChatObservedBranch = [];
         let liveChatObservedIframe = null;
@@ -21451,8 +21452,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           // Ordinary native autohide fades the sole toolbar without removing it.
           const selected = visible || (candidates.length === 1 ? candidates[0] : null);
           // Native transitions can reveal an existing row with attributes alone.
-          // Watch only its ancestry while missing, never the player's busy subtree.
-          if (selected) clearVideoControlsRecovery();
+          // Competing rows can exchange visibility without a child-list change.
+          if (selected && rows.length === 1) clearVideoControlsRecovery();
           else watchUnavailableVideoControls(player, rows);
           return selected;
         }
@@ -21590,18 +21591,78 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           });
         }
 
+        function watchPendingPlayerVisibility(pending, id) {
+          const targets = new Set();
+          for (const video of document.querySelectorAll("#movie_player video.html5-main-video")) {
+            const player = video.closest("#movie_player");
+            if (player.closest("ytd-miniplayer, ytd-video-preview, ytd-reel-video-renderer")) continue;
+            try { if (player.getVideoData?.()?.video_id !== id) continue; }
+            catch { continue; }
+            for (let node = video; node; node = node.parentElement) targets.add(node);
+          }
+          if (pending !== playerControlsNavigationPending || videoMirrorPageSuspended ||
+              pending.destination !== id || getVideoMirrorRouteId() !== id) return;
+          if (pending.targets?.size === targets.size && [...targets].every(node => pending.targets.has(node))) return;
+          pending.stop?.();
+          if (!targets.size) return;
+          pending.targets = targets;
+          let frame = 0;
+          const retry = () => {
+            if (frame || pending !== playerControlsNavigationPending || videoMirrorPageSuspended) return;
+            frame = requestAnimationFrame(() => {
+              frame = 0;
+              if (pending !== playerControlsNavigationPending || pending.destination !== id) return;
+              recoverPlayerControls(null, false);
+              scheduleVideoMirrorSync();
+              scheduleLiveChatSync();
+            });
+          };
+          const visibility = new MutationObserver(records => {
+            // Ignore unrelated siblings added or removed along the watch ancestry.
+            if (records.some(record => record.type === "attributes" ||
+                Array.from(record.removedNodes).some(node => targets.has(node)))) retry();
+          });
+          const onTransition = event => {
+            if (targets.has(event.target)) retry();
+          };
+          suite.addWindowListener("transitionend", onTransition, true);
+          for (const node of targets) visibility.observe(node, {
+            attributes: true, attributeFilter: ["hidden", "inert", "aria-hidden", "style", "class"],
+            childList: true,
+          });
+          suite.addWindowListener("resize", retry);
+          pending.stop = () => {
+            visibility.disconnect();
+            suite.removeWindowListener("resize", retry);
+            suite.removeWindowListener("transitionend", onTransition, true);
+            pending.targets = null;
+            if (frame) cancelAnimationFrame(frame);
+            pending.stop = null;
+          };
+        }
+
         // A watch transition may deliver page data without a finish event. Only
         // restore controls. Playback preferences still require normal completion.
-        function recoverPlayerControls(video) {
+        function recoverPlayerControls(video, pageData = false) {
           const pending = playerControlsNavigationPending;
-          if (!pending || videoMirrorPageSuspended) return;
+          if (!pending || videoMirrorPageSuspended ||
+              (!CONFIG.enableVideoMirrorButton && !CONFIG.enableLiveChatButton)) return;
           const id = getVideoMirrorRouteId();
-          if (!video) pending.destination = id;
+          if (pageData) {
+            if (pending.destination !== id) pending.stop?.();
+            pending.destination = id;
+          }
           if (!id || id === pending.from || pending.destination !== id) return;
           const target = getVideoMirrorTarget(id);
-          if (!target || (video && video !== target.video) ||
-              playerControlsNavigationPending !== pending || videoMirrorPageSuspended ||
+          if (playerControlsNavigationPending !== pending || videoMirrorPageSuspended ||
               getVideoMirrorRouteId() !== id) return;
+          if (!target) {
+            watchPendingPlayerVisibility(pending, id);
+            return;
+          }
+          if (video && video !== target.video) return;
+          pending.stop?.();
+          confirmedControlsRoute = id;
           playerControlsNavigationPending = false;
           configureDynamicMutationObserver();
         }
@@ -22077,6 +22138,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             liveChatButton = null;
             setLiveChatVisibility();
             return;
+          }
+          // A native toolbar clone copies IDs but not our event listeners.
+          for (const copy of target.controls.querySelectorAll(`#${LIVE_CHAT_BUTTON_ID}`)) {
+            if (copy !== liveChatButton) copy.remove();
           }
           liveChatButton ||= createLiveChatButton();
           const mirror = target.controls.querySelector(`#${VIDEO_MIRROR_BUTTON_ID}`);
@@ -23041,6 +23106,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         function handleNavigateFinish() {
           if (videoMirrorPageSuspended) return;
           dynamicNavigationPending = false;
+          playerControlsNavigationPending?.stop?.();
+          confirmedControlsRoute = getVideoMirrorRouteId();
           playerControlsNavigationPending = false;
           preferredQualityNavigationPending = false;
           theaterModeUserDisabled = false;
@@ -23052,7 +23119,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
         function handleNavigateStart() {
           dynamicNavigationPending = true;
-          playerControlsNavigationPending = { from: getVideoMirrorRouteId() };
+          playerControlsNavigationPending?.stop?.();
+          playerControlsNavigationPending = { from: confirmedControlsRoute };
           resetLiveChat();
           preferredQualityNavigationPending = true;
           pendingManualQuality = null;
@@ -24052,7 +24120,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           () => {
             if (videoMirrorPageSuspended) return;
             if (dynamicNavigationPending) {
-              recoverPlayerControls();
+              recoverPlayerControls(null, true);
               scheduleVideoMirrorSync();
               scheduleLiveChatSync();
               return;
@@ -24074,6 +24142,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           () => {
             dynamicNavigationPending = true;
             videoMirrorPageSuspended = true;
+            playerControlsNavigationPending?.stop?.();
             clearTheaterModeAttempts();
             resetLiveChat();
             clearPreferredQualityAttempts(true);
@@ -24093,6 +24162,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (videoMirrorPageSuspended) {
               dynamicNavigationPending = false;
               preferredQualityNavigationPending = false;
+              confirmedControlsRoute = getVideoMirrorRouteId();
               playerControlsNavigationPending = false;
             }
             videoMirrorPageSuspended = false;

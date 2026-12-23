@@ -2,8 +2,44 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import { chromium, firefox } from "playwright";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { installFixtureGMStorage } from "./fixture-gm-storage.mjs";
+
+// Zen supports BiDi tab creation but rejects openWindow(). Keep Playwright's
+// userContext and routing intact. Adapt only the pinned bundle in this test
+// process, with no edits to the installation or the user's browser profile.
+async function loadFixturePlaywright() {
+  if (process.env.YT_SUITE_TEST_BROWSER !== "zen") return import("playwright");
+  const { registerHooks } = await import("node:module");
+  const requireCore = createRequire(createRequire(import.meta.url).resolve("playwright"));
+  const manifest = requireCore.resolve("playwright-core/package.json");
+  const bundle = pathToFileURL(path.join(path.dirname(manifest), "lib/coreBundle.js")).href;
+  const signature = "type: BrowsingContext.CreateType.Window,";
+  if (requireCore(manifest).version !== "1.66.0" || !registerHooks) {
+    throw new Error("Zen fixtures require Node 24 and the pinned Playwright 1.66.0");
+  }
+  let adapted = false;
+  const hook = registerHooks({
+    load(url, context, nextLoad) {
+      const result = nextLoad(url, context);
+      if (url !== bundle) return result;
+      const source = Buffer.from(result.source).toString("utf8");
+      if (source.split(signature).length !== 2) throw new Error("Unexpected Playwright BiDi page creation code");
+      adapted = true;
+      return { ...result, source: source.replace(signature, 'type: "tab",') };
+    },
+  });
+  try {
+    const playwright = await import("playwright");
+    if (!adapted) throw new Error("Zen fixtures must load before any other Playwright import");
+    return playwright;
+  } finally {
+    hook.deregister();
+  }
+}
+
+const { chromium, firefox } = await loadFixturePlaywright();
 
 const INSTALLED_BROWSERS = {
   chrome: { folders: ["Google", "Chrome", "Application"], executable: "chrome.exe", product: "Google Chrome", engine: "chromium" },
@@ -142,7 +178,7 @@ export async function launchFixtureBrowser() {
   if (definition.engine === "chromium") {
     return launch(chromium, { executablePath, headless: true }, name);
   }
-  // The pinned Playwright 1.64 dispatches moz-* channels to native WebDriver
+  // The pinned Playwright 1.66 dispatches moz-* channels to native WebDriver
   // BiDi. Ordinary installed Firefox/Zen do not provide its patched Juggler API.
   // Test-only isolation prevents browser remoting to an existing user session.
   return launch(firefox, {
