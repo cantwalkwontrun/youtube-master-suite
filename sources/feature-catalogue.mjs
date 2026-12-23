@@ -607,8 +607,8 @@ export function createFeatureCatalogue() {
     "tab": "interface",
     "section": "Sidebar",
     "label": "Tidy extra sidebar sections",
-    "description": "Hide sections containing only YouTube Music, Kids or Studio links. Keep navigation and mixed sections visible.",
-    "default": true
+    "description": "Hide individual YouTube Music, Kids and Studio shortcuts. Keep sidebar groups and their navigation controls visible.",
+    "default": false
   },
   {
     "key": "hideGuideFooter",

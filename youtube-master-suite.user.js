@@ -1868,8 +1868,8 @@
     "tab": "interface",
     "section": "Sidebar",
     "label": "Tidy extra sidebar sections",
-    "description": "Hide sections containing only YouTube Music, Kids or Studio links. Keep navigation and mixed sections visible.",
-    "default": true
+    "description": "Hide individual YouTube Music, Kids and Studio shortcuts. Keep sidebar groups and their navigation controls visible.",
+    "default": false
   },
   {
     "key": "hideGuideFooter",
@@ -15164,7 +15164,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.55",
+    "Feed UI Cleaner v2.56",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -15184,7 +15184,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           hideNotifications: true,
           hideVoiceSearch: true,
           hideCreateButton: true,
-          hideSidebarSections: true,
+          hideSidebarSections: false,
           hideGuideFooter: true,
           hideFeedShelves: true,
           hideFeedNudges: true,
@@ -15205,12 +15205,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const channelAge = typeof suite !== 'undefined' ? suite.channelAge : null;
 
         const STATIC_HIDE_SELECTORS = [
-          // Guide order varies by account and layout. Never remove a group heading,
-          // its first entry or an expander by position. Keep mixed groups intact.
-          'ytd-guide-renderer #sections > ytd-guide-section-renderer' +
-            ':has(a[href^="https://music.youtube.com/"],a[href^="https://www.youtubekids.com/"],a[href^="https://studio.youtube.com/"])' +
-            ':not(:has(a:not([href^="https://music.youtube.com/"],[href^="https://www.youtubekids.com/"],[href^="https://studio.youtube.com/"]),' +
-            'button,[role="button"],ytd-guide-collapsible-entry-renderer,ytd-guide-collapsible-section-entry-renderer))',
+          // Only opt-in service rows with a single link. Never hide a group or
+          // assume a fixed position for native navigation and expansion controls.
+          'ytd-guide-renderer #sections ytd-guide-entry-renderer' +
+            ':has(> a:only-child:is([href^="https://music.youtube.com/"],[href^="https://www.youtubekids.com/"],[href^="https://studio.youtube.com/"]))' +
+            ':not(:has(button,[role="button"],[aria-expanded],ytd-guide-entry-renderer))',
           '#guide-links-primary',
           '#guide-links-secondary',
           'ytd-guide-renderer #footer',
@@ -15486,7 +15485,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (selector.includes('create-button') || selector.includes('[aria-label="Create"]')) return CONFIG.hideCreateButton !== false;
             if (selector.includes('feed-nudge')) return CONFIG.hideFeedNudges !== false;
             if (selector.includes('ytd-rich-section-renderer')) return CONFIG.hideFeedShelves !== false;
-            if (selector.includes('guide-section')) return CONFIG.hideSidebarSections !== false;
+            if (selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections === true;
             return CONFIG.hideGuideFooter !== false;
           });
           return enabled.length ? buildHideCss(enabled.map(selector =>

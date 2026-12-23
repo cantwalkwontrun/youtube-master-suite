@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.55
+// @version      2.56
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -22,7 +22,7 @@
     hideNotifications: true,
     hideVoiceSearch: true,
     hideCreateButton: true,
-    hideSidebarSections: true,
+    hideSidebarSections: false,
     hideGuideFooter: true,
     hideFeedShelves: true,
     hideFeedNudges: true,
@@ -42,12 +42,11 @@
   const channelAge = typeof suite !== 'undefined' ? suite.channelAge : null;
 
   const STATIC_HIDE_SELECTORS = [
-    // Guide order varies by account and layout. Never remove a group heading,
-    // its first entry or an expander by position. Keep mixed groups intact.
-    'ytd-guide-renderer #sections > ytd-guide-section-renderer' +
-      ':has(a[href^="https://music.youtube.com/"],a[href^="https://www.youtubekids.com/"],a[href^="https://studio.youtube.com/"])' +
-      ':not(:has(a:not([href^="https://music.youtube.com/"],[href^="https://www.youtubekids.com/"],[href^="https://studio.youtube.com/"]),' +
-      'button,[role="button"],ytd-guide-collapsible-entry-renderer,ytd-guide-collapsible-section-entry-renderer))',
+    // Only opt-in service rows with a single link. Never hide a group or
+    // assume a fixed position for native navigation and expansion controls.
+    'ytd-guide-renderer #sections ytd-guide-entry-renderer' +
+      ':has(> a:only-child:is([href^="https://music.youtube.com/"],[href^="https://www.youtubekids.com/"],[href^="https://studio.youtube.com/"]))' +
+      ':not(:has(button,[role="button"],[aria-expanded],ytd-guide-entry-renderer))',
     '#guide-links-primary',
     '#guide-links-secondary',
     'ytd-guide-renderer #footer',
@@ -323,7 +322,7 @@
       if (selector.includes('create-button') || selector.includes('[aria-label="Create"]')) return CONFIG.hideCreateButton !== false;
       if (selector.includes('feed-nudge')) return CONFIG.hideFeedNudges !== false;
       if (selector.includes('ytd-rich-section-renderer')) return CONFIG.hideFeedShelves !== false;
-      if (selector.includes('guide-section')) return CONFIG.hideSidebarSections !== false;
+      if (selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections === true;
       return CONFIG.hideGuideFooter !== false;
     });
     return enabled.length ? buildHideCss(enabled.map(selector =>

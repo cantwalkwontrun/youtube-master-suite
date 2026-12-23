@@ -181,11 +181,26 @@ export async function launchFixtureBrowser() {
   // The pinned Playwright 1.66 dispatches moz-* channels to native WebDriver
   // BiDi. Ordinary installed Firefox/Zen do not provide its patched Juggler API.
   // Test-only isolation prevents browser remoting to an existing user session.
-  return launch(firefox, {
+  const browser = await launch(firefox, {
     channel: "moz-firefox", executablePath, headless: true,
     args: ["-no-remote", "-new-instance"],
     firefoxUserPrefs: { "browser.shell.checkDefaultBrowser": false, "zen.welcome-screen.seen": true },
   }, name);
+  if (name === "zen") {
+    // Zen's first headless BiDi tab receives key events without document
+    // focus, so Enter does not activate native buttons. Discard that blank
+    // context before creating any fixture pages.
+    try {
+      const blank = await browser.newContext({ serviceWorkers: "block" });
+      await blank.route("**/*", route => route.abort());
+      await blank.newPage();
+      await blank.close();
+    } catch (error) {
+      await browser.close();
+      throw error;
+    }
+  }
+  return browser;
 }
 
 function fixtureDiagnosticText(value, limit = 4000) {
