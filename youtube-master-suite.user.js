@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.209
+// @version      1.2.210
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.209";
+  const MASTER_VERSION = "1.2.210";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -1868,8 +1868,8 @@
     "tab": "interface",
     "section": "Sidebar",
     "label": "Tidy extra sidebar sections",
-    "description": "Hide individual YouTube Music, Kids and Studio shortcuts from the flat sidebar.",
-    "default": false
+    "description": "Hide the secondary native sidebar sections currently removed by the Suite.",
+    "default": true
   },
   {
     "key": "hideGuideFooter",
@@ -15164,7 +15164,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.57",
+    "Feed UI Cleaner v2.58",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -15184,7 +15184,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           hideNotifications: true,
           hideVoiceSearch: true,
           hideCreateButton: true,
-          hideSidebarSections: false,
+          hideSidebarSections: true,
           hideGuideFooter: true,
           hideFeedShelves: true,
           hideFeedNudges: true,
@@ -15205,11 +15205,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const channelAge = typeof suite !== 'undefined' ? suite.channelAge : null;
 
         const STATIC_HIDE_SELECTORS = [
-          // Only opt-in service rows with a single link. Never hide a group or
-          // assume a fixed position for native navigation and expansion controls.
-          'ytd-guide-renderer #sections ytd-guide-entry-renderer' +
-            ':has(> a:only-child:is([href^="https://music.youtube.com/"],[href^="https://www.youtubekids.com/"],[href^="https://studio.youtube.com/"]))' +
-            ':not(:has(button,[role="button"],[aria-expanded],ytd-guide-entry-renderer))',
+          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(2)',
+          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(4)',
+          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(5)',
+          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(6)',
+          'ytd-guide-collapsible-entry-renderer.ytd-guide-collapsible-section-entry-renderer.style-scope',
+          'ytd-guide-entry-renderer.ytd-guide-collapsible-section-entry-renderer.style-scope:nth-of-type(1)',
           '#guide-links-primary',
           '#guide-links-secondary',
           'ytd-guide-renderer #footer',
@@ -15485,45 +15486,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (selector.includes('create-button') || selector.includes('[aria-label="Create"]')) return CONFIG.hideCreateButton !== false;
             if (selector.includes('feed-nudge')) return CONFIG.hideFeedNudges !== false;
             if (selector.includes('ytd-rich-section-renderer')) return CONFIG.hideFeedShelves !== false;
-            if (selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections === true;
+            if (selector.includes('guide-section') || selector.includes('guide-collapsible') || selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections !== false;
             return CONFIG.hideGuideFooter !== false;
           });
           return enabled.length ? buildHideCss(enabled.map(selector =>
             selector.startsWith('ytd-browse ') ? `:root:not([${OUTSIDE_HOME}]) ${selector}` : selector)) : '';
-        }
-
-        function buildFlatGuideCss() {
-          if (!CONFIG.hideStaticUi) return '';
-          // Keep YouTube's own links and handlers. Flatten only the full desktop
-          // guide, and only once its library rows exist. Never click a disclosure.
-          const guide = 'ytd-guide-renderer #sections:has(ytd-guide-entry-renderer a[href="/feed/history"])';
-          const entry = 'ytd-guide-entry-renderer';
-          const group = 'ytd-guide-collapsible-section-entry-renderer';
-          const priority = [
-            'a[href="/"]',
-            'a[href="/feed/history"]',
-            'a[href="/feed/playlists"]',
-            'a[href="/playlist?list=WL"],a[href^="/playlist?list=WL&"]',
-          ];
-          return `
-            ${guide} { display: flex !important; flex-direction: column !important; }
-            ${guide} :where(ytd-guide-section-renderer, ${group}, ytd-guide-collapsible-entry-renderer,
-                div, section, iron-collapse, tp-yt-iron-collapse):has(${entry}) {
-              display: contents !important;
-            }
-            ${guide} ${entry} { flex: none; margin-inline-start: 0 !important; }
-            ${guide} ${entry} > a { padding-inline-start: 12px !important; }
-            ${guide} ${group} ${entry}:has(> a[href="/feed/you"], > a[href="/feed/library"]),
-            ${guide} ${group} :is(button, [role="button"], yt-icon-button, #expand-button, #collapse-button, #expander, #collapser):not(:has(a[href])):not(a),
-            ${guide} ytd-guide-collapsible-entry-renderer:not(:has(a[href])),
-            ${guide} ${group} :is(#connector, #line, #expand-icon, #collapse-icon),
-            ${guide} #guide-section-title:not(:has(a[href])) {
-              display: none !important;
-            }
-            ${priority.map((selector, index) =>
-              `${guide} ${entry}:has(${selector}) { order: ${index - priority.length} !important; }`
-            ).join(' ')}
-          `;
         }
 
         function buildFeedGridCss() {
@@ -15618,7 +15585,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         function buildCss() {
           return [
             buildStaticCss(),
-            buildFlatGuideCss(),
             buildFeedGridCss(),
             buildFilteredCardCss(),
             CONFIG.hideStaticUi && CONFIG.hideHistoryAuxActions !== false ? `[${HISTORY_AUX_ATTRIBUTE}="1"] { display: none !important; }` : '',

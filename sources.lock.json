@@ -8,8 +8,8 @@
     },
     "feedUiCleaner": {
       "path": "sources/modules/youtube-feed-ui-cleaner.user.js",
-      "version": "2.57",
-      "sha256": "57c22556e2dece81b3c8f1329687f7a3d7def7bf0eeb3138808540bdecdf05c2"
+      "version": "2.58",
+      "sha256": "0fc77889f8ff9e6301262283771fd5d8ff4de22884ac8f1de65bdc6eea29adcb"
     },
     "miniplayerButtonRestorer": {
       "path": "sources/modules/youtube-miniplayer-button-restorer.user.js",
