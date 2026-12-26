@@ -157,7 +157,9 @@ Compact queues retain the native corner alignment, including the bottom inset. N
 | interface / Header cleanup | Hide Notifications button | On | Hide the native header Notifications button. |
 | interface / Header cleanup | Hide Voice search button | On | Hide the native header Voice search button. |
 | interface / Header cleanup | Hide Create button | On | Hide the native Create or upload button. |
-| interface / Sidebar | Tidy extra sidebar sections | Off | Hide individual YouTube Music, Kids and Studio shortcuts from the flat sidebar. |
+| interface / Sidebar | Tidy extra sidebar sections | On | Show a flat desktop list when YouTube supplies library links. Turn off to use native groups. |
+| interface / Sidebar | Show Home, History, Playlists and Watch Later | On | Each link has its own switch. The list keeps this order when YouTube moves sections. |
+| interface / Sidebar | Additional sidebar links | Off | Select individual shortcuts and channels currently loaded in the full guide. Use Restore Subscriptions link for the main Subscriptions shortcut. Save and reload to apply. |
 | interface / Sidebar | Hide sidebar footer | On | Hide the native guide footer links. |
 | feed / Feed cleanup | Hide rich feed shelves | On | Hide native rich-section shelves. Turn this off to retain shelves alongside individual card filters. |
 | feed / Feed cleanup | Hide feed nudges | On | Hide native recommendation nudges and prompt shelves. |

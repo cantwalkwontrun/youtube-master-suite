@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.100
+// @version      1.101
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -314,6 +314,46 @@
         });
       }
     }
+    const sidebarGroup = featureDestination(featureByKey.get('hideSidebarSections'));
+    const extras = document.createElement('div');
+    extras.id = 'ytms-sidebarExtras';
+    extras.tabIndex = -1;
+    sidebarGroup.append(extras);
+    function renderSidebarExtras() {
+      const links = new Map();
+      for (const sections of document.querySelectorAll('ytd-guide-renderer #sections')) {
+        for (const [id, link] of settings.sidebarLinks(sections)) {
+          if (!/^[0-9a-f]{12}$/.test(id)) continue;
+          const label = (link.getAttribute('title') || link.getAttribute('aria-label') || link.textContent || '').trim();
+          if (label) links.set(id,label);
+        }
+      }
+      extras.replaceChildren();
+      const note = document.createElement('p');
+      note.className = 'section-note';
+      note.textContent = links.size ? 'Additional links loaded by YouTube. Select each shortcut or channel to include in the flat sidebar.' :
+        'Open the full YouTube sidebar, then reopen this section to choose additional links.';
+      extras.append(note);
+      const selected = new Set(draft.sidebarExtras.match(/.{12}/g));
+      for (const [id, title] of links) {
+        const row = document.createElement('div'); row.className = 'row';
+        const label = document.createElement('label'); label.textContent = title;
+        const input = document.createElement('input'); input.type = 'checkbox'; input.className = 'switch';
+        input.setAttribute('role','switch'); input.id = label.htmlFor = 'ytms-extra-'+id;
+        input.checked = selected.has(id);
+        input.addEventListener('click',event => { if (!event.isTrusted) event.preventDefault(); });
+        input.addEventListener('change',event => {
+          if (!event.isTrusted) { input.checked = selected.has(id); return; }
+          if (input.checked && selected.size >= 170) {
+            input.checked = false; note.textContent = 'Remove another selection before adding more links.'; return;
+          }
+          if (input.checked) selected.add(id); else selected.delete(id);
+          draft.sidebarExtras = [...selected].sort().join('');
+        });
+        row.append(label,input); extras.append(row);
+      }
+    }
+    sidebarGroup.addEventListener('toggle', () => { if (sidebarGroup.open) renderSidebarExtras(); });
     const ageRow = document.createElement('div'); ageRow.className = 'row';
     const ageLabel = document.createElement('div'); ageLabel.className = 'row-label';
     ageLabel.textContent = 'Channel upload filters';
@@ -649,6 +689,7 @@
     }
     function populate(keys) {
       const selected = keys ? new Set(keys) : null;
+      if (sidebarGroup.open && (!selected || selected.has('sidebarExtras'))) renderSidebarExtras();
       for (const [key, value] of Object.entries(draft)) {
         if (selected && !selected.has(key)) continue;
         const input = $(key); if (!input) continue;
@@ -801,7 +842,7 @@
         ? ['colourMode', 'palette', 'viewerColour', 'ownerColour', 'compactComments', 'hideCommentControls', ...(GROUPS.comments || []).map(([key]) => key)]
         : (GROUPS[currentTab] || []).map(([key]) => key);
       if (!keys.length) return;
-      if (currentTab === 'interface') keys.push(...menuKeys);
+      if (currentTab === 'interface') keys.push(...menuKeys,'sidebarExtras');
       if (currentTab === 'miniplayer') keys.push('miniplayerWidth');
       restoreDraftDefaults(keys, `${$(`tab-${currentTab}`).textContent} defaults restored in this draft. Save to apply. Saved channel filters are unchanged.`);
     });
@@ -988,6 +1029,7 @@
         addSearchEntry(group, key, label, DESCRIPTIONS[key] || '', [featureByKey.get(key)?.section, ...(choices ? choices.map(format) : [])].join(' '));
       }
     }
+    addSearchEntry('interface','sidebarExtras','Additional sidebar links','Choose individual channels and shortcuts in the flat sidebar.','subscriptions history playlists');
     addSearchEntry('interface', 'menu-order', 'Video context menu editor', menuOrderNote.textContent,
       Object.entries(menuLabels).filter(([id]) => id !== 'hype').map(([,label]) => label).join(' '));
     const menuSearchActions = { ...suite.menuLayout.preferenceActions };

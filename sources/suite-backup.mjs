@@ -14,7 +14,7 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
     name !== "hideLiveVideos" && name !== "hideUpcomingStreams" && name !== "timelinePreviewSize" &&
     name !== "keepHoverPreviews" && name !== "timeDisplayMode" &&
     name !== "miniplayerSizeMode" && name !== "miniplayerWidth" && name !== "menuLayout" &&
-    name !== "menuShowHype");
+    name !== "sidebarExtras" && name !== "menuShowHype");
   const ruleNames = ["channelId", "name", "maxAge", "unit", "enabled", "blocked"];
   const previews = new WeakMap();
   const confirmations = new WeakMap();

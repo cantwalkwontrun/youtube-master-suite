@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { before, after, test } from 'node:test';
-import { launchFixtureBrowser, waitForSuiteHealth } from './fixture-browser.mjs';
+import { launchFixtureBrowser, waitForSuiteHealth, saveFixtureSettings } from './fixture-browser.mjs';
 const source=readFileSync(new URL('../../youtube-master-suite.user.js',import.meta.url),'utf8');
 const manifest=JSON.parse(readFileSync(new URL('../../release-manifest.json',import.meta.url),'utf8'));
 const fixture=readFileSync(new URL('./watch-page.html',import.meta.url),'utf8');
 let browser,browserLaunch;
 before(async()=>{browser=await(browserLaunch=launchFixtureBrowser());});
 after(async()=>{await(await browserLaunch)?.close();});
-for (const tidy of ['default', true, false]) test('legacy sidebar keeps sections one and three, tidy '+tidy, async t => {
+for (const tidy of ['default', true, false]) test('compact sidebar follows native links across layouts, tidy '+tidy, async t => {
   const context = await browser.newContext({ serviceWorkers: 'block' });
   t.after(() => context.close());
   const url = 'https://www.youtube.com/';
@@ -23,29 +23,37 @@ for (const tidy of ['default', true, false]) test('legacy sidebar keeps sections
   const page = await context.newPage();
   await page.goto(url);
   await waitForSuiteHealth(page, manifest.registeredModules, {requireReady:true});
-  await page.evaluate(() => {
+  const insertGuide = () => page.evaluate(() => {
     const guide = document.createElement('ytd-guide-renderer');
     const group = content => '<ytd-guide-section-renderer class="style-scope ytd-guide-renderer" style="display:block">'+content+'</ytd-guide-section-renderer>';
     const row = (id, href, label) => '<ytd-guide-entry-renderer class="style-scope ytd-guide-collapsible-section-entry-renderer"><a id="'+id+'" href="'+href+'">'+label+'</a></ytd-guide-entry-renderer>';
     guide.id = 'legacy-guide';
+    const library = '<ytd-guide-collapsible-section-entry-renderer>'+row('side-you','/feed/you','You')+
+      '<button id="side-arrow">Toggle</button><div id="library-items"><span id="connector">Line</span>'+
+      row('side-history','/feed/history','History')+row('side-playlists','/feed/playlists','Playlists')+
+      row('side-later','/playlist?list=WL','Watch Later')+
+      '<ytd-guide-collapsible-entry-renderer class="style-scope ytd-guide-collapsible-section-entry-renderer"><button id="side-more">More</button></ytd-guide-collapsible-entry-renderer></div></ytd-guide-collapsible-section-entry-renderer>';
     guide.innerHTML = '<div id="sections">'+
-      group('<a id="side-home" href="/">Home</a>')+
-      group('<a id="side-channel" href="/@fixture">Channel</a>')+
-      group(row('side-you','/feed/you','You')+row('side-history','/feed/history','History')+
-        row('side-playlists','/feed/playlists','Playlists')+row('side-later','/playlist?list=WL','Watch Later')+
-        '<ytd-guide-collapsible-entry-renderer class="style-scope ytd-guide-collapsible-section-entry-renderer"><button id="side-more">More</button></ytd-guide-collapsible-entry-renderer>')+
-      group('<a id="side-music" href="https://music.youtube.com/">Music</a>')+
-      group('<a id="side-gaming" href="/gaming">Gaming</a>')+
-      group('<a id="side-extra" href="/extra">Extra</a>')+'</div>';
+      group('<ytd-guide-entry-renderer><a id="side-home" href="/">Home</a></ytd-guide-entry-renderer>'+library)+
+      group(row('side-music','https://music.youtube.com/','Music'))+
+      group('<ytd-guide-collapsible-section-entry-renderer>'+row('side-subs','/feed/subscriptions','Subscriptions')+
+        '<button id="subs-arrow">Toggle</button><div>'+row('side-first','/@first','First')+
+        row('side-channel','/@fixture','Channel')+'</div></ytd-guide-collapsible-section-entry-renderer>')+
+      group(row('side-gaming','/gaming','Gaming'))+group(row('side-extra','/extra','Extra'))+'</div>';
     document.querySelector('ytd-app').prepend(guide);
     guide.querySelector('#side-history').onclick = event => {
       event.preventDefault();
       window.historyClicks = (window.historyClicks || 0) + 1;
     };
   });
-  const visible = () => page.locator('#legacy-guide :is(a,button):visible').evaluateAll(nodes => nodes.map(n => n.id));
+  await insertGuide();
+  const visible = () => page.locator('#legacy-guide :is(a,button,#connector):visible').evaluateAll((nodes,flat) => {
+    if (flat) nodes.sort((a,b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    return nodes.map(n => n.id);
+  },tidy !== false);
+  if (tidy !== false) await page.waitForSelector('#legacy-guide [data-ytms-guide="root"]',{timeout:3000});
   const expected = tidy === false
-    ? ['side-home','side-channel','side-you','side-history','side-playlists','side-later','side-more','side-music','side-gaming','side-extra']
+    ? ['side-home','side-you','side-arrow','connector','side-history','side-playlists','side-later','side-more','side-music','side-subs','subs-arrow','side-first','side-channel','side-gaming','side-extra']
     : ['side-home','side-history','side-playlists','side-later'];
   assert.deepEqual(await visible(), expected);
   await page.locator('#side-history').click();
@@ -56,9 +64,48 @@ for (const tidy of ['default', true, false]) test('legacy sidebar keeps sections
     history.pushState({}, '', '/results?search_query=fixture');
     const sections = document.querySelector('#legacy-guide #sections');
     sections.replaceChildren(...Array.from(sections.children, section => section.cloneNode(true)));
+    if (sections.hasAttribute('data-ytms-guide')) {
+      sections.prepend(sections.lastElementChild);
+      const library = sections.querySelector('#library-items');
+      library.hidden = true;
+      library.prepend(library.querySelector('#side-later').parentElement);
+      for (const node of sections.querySelectorAll('[data-ytms-guide]')) node.removeAttribute('data-ytms-guide');
+    }
     window.dispatchEvent(new Event('yt-navigate-finish'));
   });
+  if (tidy !== false) await page.waitForSelector('#side-history',{timeout:3000});
   assert.deepEqual(await visible(), expected);
+  if (tidy === true) {
+    await page.locator('#legacy-guide').evaluate(guide => { window.detachedGuide = guide; guide.remove(); });
+    await page.waitForFunction(() => !window.detachedGuide.querySelector('[data-ytms-guide]'),null,{timeout:3000});
+  }
+  if (tidy !== 'default') return;
+  page.setDefaultTimeout(5000);
+  await page.locator('#ytms-settings-button').click();
+  await page.locator('#ytms-tab-interface').click();
+  await page.locator('#ytms-section-interface summary').filter({hasText:/^Sidebar$/}).click();
+  await page.locator('#ytms-sidebarPlaylists').uncheck();
+  await page.locator('#ytms-restoreSubscriptionsLink').check();
+  await page.locator('#ytms-sidebarExtras').getByRole('switch',{name:'Channel',exact:true}).check();
+  await saveFixtureSettings(page);
+  await page.goto(url);
+  await waitForSuiteHealth(page,manifest.registeredModules,{requireReady:true});
+  await insertGuide();
+  await page.waitForSelector('#legacy-guide [data-ytms-guide="root"]');
+  assert.deepEqual(await visible(),['side-home','side-history','side-later','side-subs','side-channel']);
+  await page.locator('#side-channel').evaluate(a => a.href = '/@new');
+  await page.locator('#side-channel').waitFor({state:'hidden'});
+  assert.deepEqual(await visible(),['side-home','side-history','side-later','side-subs']);
+  await page.locator('#side-home').evaluate(a => a.parentElement.remove());
+  await page.locator('#side-history').waitFor({state:'visible'});
+  assert.deepEqual(await visible(),['side-history','side-later','side-subs']);
+  await page.locator('#legacy-guide').evaluate(guide => {
+    const clone = guide.cloneNode(true);
+    clone.querySelector('#library-items').remove();
+    guide.replaceWith(clone);
+  });
+  await page.locator('#legacy-guide [data-ytms-guide]').first().waitFor({state:'detached'});
+  assert.equal(await page.locator('#side-gaming').isVisible(),true);
 });
 
 test('the generated Suite counts and reveals filtered cards without exposing hidden AI or sidebar surfaces',async t=>{

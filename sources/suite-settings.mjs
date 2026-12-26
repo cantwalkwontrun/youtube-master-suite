@@ -7,7 +7,7 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
   const key = "yt-master-suite.settings.v1";
   const cornerKey = "yt-master-suite.scroll-miniplayer.corner.v1";
   const defaults = Object.freeze({
-    ...catalogue.defaults,
+    ...catalogue.defaults, sidebarExtras: "",
     colourMode: "default", palette: "teal-coral", viewerColour: "#82A3E6", ownerColour: "#FF9F1C",
     compactComments: true, hideCommentControls: true,
     hideShorts: true, hideWatchedVideos: true, hideLiveVideos: false, hideUpcomingStreams: true,
@@ -90,6 +90,38 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
     if (!Object.hasOwn(result, 'filmVisibility') && result.hidePayToWatchCards === false) result.filmVisibility = 'all';
     return result;
   }
+  // Store only short, stable destination identifiers, never channel names or raw URLs.
+  const validExtras = value => typeof value === 'string' && value.length <= 2048 && /^(?:[0-9a-f]{12})*$/.test(value);
+  function sidebarLinks(sections) {
+    const links = new Map();
+    for (const anchor of sections.querySelectorAll('a[href]')) {
+      const href = anchor.getAttribute('href');
+      if (!href || href.startsWith('#')) continue;
+      let url;
+      try { url = new URL(href, 'https://www.youtube.com'); } catch { continue; }
+      if (url.protocol !== 'https:') continue;
+      const path = url.pathname;
+      const list = url.searchParams.get('list');
+      let id;
+      if (url.hostname === 'www.youtube.com') {
+        id = ({'/':'sidebarHome', '/feed/history':'sidebarHistory', '/feed/playlists':'sidebarPlaylists',
+          '/feed/subscriptions':'restoreSubscriptionsLink'})[path];
+        if (path === '/playlist' && list === 'WL') id = 'sidebarWatchLater';
+      }
+      if (!id) {
+        // Non-security checksum for matching the same native entry after navigation.
+        const identity = url.origin + path + (list ? '?list=' + list : url.searchParams.has('bp') ? url.search : '');
+        let a = 2166136261, b = 5381;
+        for (const ch of identity) {
+          a = Math.imul(a ^ ch.codePointAt(0), 16777619);
+          b = Math.imul(b, 33) ^ ch.codePointAt(0);
+        }
+        id = (a >>> 0).toString(16).padStart(8,'0') + (b & 65535).toString(16).padStart(4,'0');
+      }
+      if (!links.has(id)) links.set(id, anchor);
+    }
+    return links;
+  }
   function validate(input) {
     const result = { ...defaults, menuItemOrder: [...defaults.menuItemOrder] };
     if (!input || typeof input !== "object" || Array.isArray(input)) return result;
@@ -99,6 +131,8 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
       const value = input[name];
       if (typeof fallback === "boolean") {
         if (typeof value === "boolean") result[name] = value;
+      } else if (name === "sidebarExtras") {
+        if (validExtras(value)) result[name] = value;
       } else if (name === "miniplayerWidth") {
         if (Number.isInteger(value) && value >= 320 && value <= 1200) result[name] = value;
       } else if (name === "menuItemOrder") {
@@ -169,6 +203,8 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
         const fallback = defaults[name];
         if (typeof fallback === "boolean") {
           if (typeof value !== "boolean") return false;
+        } else if (name === "sidebarExtras") {
+          if (!validExtras(value)) return false;
         } else if (name === "miniplayerWidth") {
           if (!Number.isInteger(value) || value < 320 || value > 1200) return false;
         } else if (name === "menuItemOrder") {
@@ -298,5 +334,5 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
   }
   const isValidMenuLayout = value => value === null || menuLayouts.validate(value) !== null;
   return Object.freeze({ key, cornerKey, defaults, initial, read, save, validate, migrateLegacySettings, colours, normaliseHex, overrides, isPreviousDefaultMenuOrder,
-    isValidMenuLayout, features: catalogue.definitions });
+    isValidMenuLayout, sidebarLinks, features: catalogue.definitions });
 }

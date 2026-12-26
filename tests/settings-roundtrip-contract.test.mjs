@@ -9,6 +9,7 @@ import { createChannelAgeService } from '../sources/channel-age.mjs';
 
 const defaults = createSuiteSettings(()=>null,()=>true).defaults;
 const choices = {
+  sidebarExtras:['','0123456789abcdef01234567'],
   ...Object.fromEntries(createFeatureCatalogue().definitions.filter(item=>item.options).map(item=>[item.key,item.options.map(([value])=>value)])),
   colourMode:['default','preset','custom','off'], palette:['teal-coral','lavender-gold','cyan-rose'],
   watchedThreshold:['5','10','25','50','75','80','90','95','100'], wheelStep:['1','2','5','10'], wheelSeekStep:['2','5','10','20'],

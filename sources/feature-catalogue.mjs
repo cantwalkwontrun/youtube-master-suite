@@ -607,8 +607,24 @@ export function createFeatureCatalogue() {
     "tab": "interface",
     "section": "Sidebar",
     "label": "Tidy extra sidebar sections",
-    "description": "Hide the secondary native sidebar sections currently removed by the Suite.",
+    "description": "Use a flat desktop sidebar with only the links selected below. Turn off to use YouTube’s own groups.",
     "default": true
+  },
+  {
+    "key": "sidebarHome", "tab": "interface", "section": "Sidebar",
+    "label": "Show Home", "description": "Include Home in the flat sidebar.", "default": true
+  },
+  {
+    "key": "sidebarHistory", "tab": "interface", "section": "Sidebar",
+    "label": "Show History", "description": "Include History in the flat sidebar.", "default": true
+  },
+  {
+    "key": "sidebarPlaylists", "tab": "interface", "section": "Sidebar",
+    "label": "Show Playlists", "description": "Include Playlists in the flat sidebar.", "default": true
+  },
+  {
+    "key": "sidebarWatchLater", "tab": "interface", "section": "Sidebar",
+    "label": "Show Watch Later", "description": "Include Watch Later in the flat sidebar.", "default": true
   },
   {
     "key": "hideGuideFooter",

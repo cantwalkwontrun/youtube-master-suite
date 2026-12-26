@@ -1,9 +1,10 @@
 // Language: en-GB. Optional native-page presentation and discovery controls.
 // All markers, styles and links are owned; native content and extension data stay intact.
 import { classifyCatalogueFilm } from './catalogue-film.mjs';
-export function installDiscoveryControls({ document, window, preferences = {}, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
+export function installDiscoveryControls({ document, window, preferences = {}, sidebarLinks, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
   const p = preferences, root = document.documentElement;
-  const keys = ['homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
+  const compactGuide = p.hideSidebarSections && typeof sidebarLinks === 'function';
+  const keys = ['hideSidebarSections','homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
   if (!root || (!['free','paid','none'].includes(p.filmVisibility) && !keys.some(key => p[key] === true) && !['dark','light'].includes(p.interfaceTheme) && !/^[2-6]$/.test(p.feedColumns || '') && !/^[3-6]$/.test(p.shortsColumns || '') && !['small','medium','large'].includes(p.searchThumbnailSize))) return () => {};
   const attr = 'data-ytms-discovery-hidden', uiAttr = 'data-ytms-discovery-ui-hidden', reasonAttr = 'data-ytms-discovery-reason';
   const owned = new Set(), filteredCards = new Set(), pendingCards = new Set(), badgeNodes = new Set(), viewNodes = new Set(), headings = new Set(), restoredNavigation = new Set(), cardHeadings = new WeakMap(), cardDecorations = new WeakMap(), decorationOwners = new WeakMap(), rootOwned = new Map(), logoRecords = new Map(), attemptedRoutes = new Set();
@@ -108,6 +109,55 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   for (const [theme, bg, raised, fg, secondary] of [['dark','#0f0f0f','#272727','#f1f1f1','#aaa'],['light','#fff','#f2f2f2','#0f0f0f','#606060']]) {
     add(true, `[data-ytms-discovery-theme="${theme}"]`, `color-scheme:${theme};--yt-spec-base-background:${bg}!important;--yt-spec-raised-background:${raised}!important;--yt-spec-menu-background:${bg}!important;--yt-spec-text-primary:${fg}!important;--yt-spec-text-secondary:${secondary}!important;--yt-spec-wordmark-text:${fg}!important;--yt-spec-general-background-a:${bg}!important;--yt-spec-general-background-b:${raised}!important`);
     add(true, `[data-ytms-discovery-theme="${theme}"] ytd-app`, `background:${bg}!important;color:${fg}!important`);
+  }
+  // Only flatten ancestors of selected links. Leave the native anchors, handlers,
+  // icons and collapsed state intact. No generated links or simulated clicks.
+  const marker = 'data-ytms-guide';
+  const guide = 'html ytd-guide-renderer #sections['+marker+'="root"]';
+  const row = guide+' ['+marker+']:not(['+marker+'="path"])';
+  const primary = ['sidebarHome','sidebarHistory','sidebarPlaylists','sidebarWatchLater','restoreSubscriptionsLink'];
+  const selectedExtras = new Set(p.sidebarExtras?.match(/.{12}/g));
+  const marked = new Set(), guideRoots = new Set();
+  let guideDirty = true;
+  if (compactGuide) {
+    add(true,guide,'display:flex!important;flex-direction:column!important');
+    add(true,guide+' ['+marker+'="path"]','display:contents!important');
+    add(true,guide+' > :not(['+marker+']),'+guide+' ['+marker+'="path"] > :not(['+marker+'])');
+    add(true,row,'display:block!important;margin:0 12px!important;padding:0!important');
+    add(true,row+' > a','padding-inline-start:12px!important');
+    add(true,row+' :is(#connector,#line,#expand-button,#collapse-button,#expand-icon,#collapse-icon,button[aria-expanded])');
+    primary.forEach((key,i) => add(true,guide+' ['+marker+'="'+key+'"]','order:'+(i-primary.length)+'!important'));
+  }
+  function syncGuide() {
+    if (!compactGuide || !guideDirty) return;
+    guideDirty = false;
+    guideRoots.clear();
+    const next = new Map();
+    for (const sections of document.querySelectorAll('ytd-guide-renderer #sections')) {
+      const links = sidebarLinks(sections);
+      // Wait for a recognised desktop library, leaving signed-out layouts alone.
+      if (!primary.slice(1,4).some(key => links.has(key))) {
+        sections.removeAttribute(marker);
+        for (const stale of sections.querySelectorAll('['+marker+']')) stale.removeAttribute(marker);
+        continue;
+      }
+      guideRoots.add(sections);
+      next.set(sections,'root');
+      for (const [key,anchor] of links) {
+        if (!(primary.includes(key) ? p[key] : selectedExtras.has(key))) continue;
+        const entry = anchor.closest('ytd-guide-entry-renderer');
+        const node = entry && !entry.querySelector('ytd-guide-entry-renderer') ? entry : anchor;
+        next.set(node,primary.includes(key) ? key : 'extra');
+        for (let parent=node.parentElement; parent && parent!==sections; parent=parent.parentElement) next.set(parent,'path');
+      }
+      for (const stale of sections.querySelectorAll('['+marker+']')) if (!next.has(stale)) stale.removeAttribute(marker);
+    }
+    for (const node of marked) if (!next.has(node)) node.removeAttribute(marker);
+    marked.clear();
+    for (const [node,value] of next) {
+      if (node.getAttribute(marker)!==value) node.setAttribute(marker,value);
+      marked.add(node);
+    }
   }
   style.textContent = rules.join('\n'); (document.head || root).append(style);
 
@@ -373,7 +423,9 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
       if (p.hideAIChapters) for (const panel of document.querySelectorAll('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) {
         if ([...panel.querySelectorAll('#header,.ytd-macro-markers-list-renderer')].some(el => /^(?:AI-generated chapters|Chapters generated with AI)$/i.test(text(el)))) { found.add(panel); owned.add(panel); if (panel.getAttribute(uiAttr) !== '1') panel.setAttribute(uiAttr,'1'); }
       }
+      syncGuide();
       if (p.hideSidebarSubscriptions) for (const section of document.querySelectorAll('ytd-guide-section-renderer')) {
+        if (compactGuide && section.closest(guide)) continue;
         if (!/^Subscriptions$/i.test(text(section.querySelector('#guide-section-title')))) continue;
         const link = 'a[href="/feed/subscriptions"]';
         if (!section.querySelector(link)) hide(section,'Subscribed channels',found);
@@ -398,7 +450,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
       syncObservation();
     } catch (error) { reportError('discoveryControls','reconcile',error); }
   }
-  function schedule(full = true) { if (full !== false) { scanAllCards = true; filmResults = new WeakMap(); } if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile); }
+  function schedule(full = true) { if (full !== false) { guideDirty = true; scanAllCards = true; filmResults = new WeakMap(); } if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile); }
   const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
   const otherFilters = ['hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','listChannelHeaders'].some(key=>p[key]) || decorateChannel;
   const filters = watchFilm || otherFilters;
@@ -419,7 +471,23 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
     return record.type === 'childList' && [...record.addedNodes,...record.removedNodes].some(node =>
       node.nodeType === 1 && (node.matches(filmStructure) || node.querySelector(filmStructure)));
   }
+  // When only sidebar work is needed, skip the feed and player mutation paths.
+  let guideOnly = false;
   const observer = new MutationObserver(mutations => {
+    for (const sections of guideRoots) {
+      if (!sections.isConnected) { guideDirty = true; schedule(false); break; }
+    }
+    if (guideOnly) {
+      for (const m of mutations) {
+        if (m.target.closest?.('ytd-guide-renderer') ||
+            [...m.addedNodes].some(n => n.nodeType === 1 && (n.matches('ytd-guide-renderer') || n.querySelector('ytd-guide-renderer')))) {
+          guideDirty = true;
+          schedule(false);
+          break;
+        }
+      }
+      return;
+    }
     const targets = new Map(), checkedSurfaces = new Set();
     const watchTheme = ['dark','light'].includes(p.interfaceTheme);
     const onSearch = p.hideSearchAI && routeKind() === 'search';
@@ -482,10 +550,14 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
         if (filmOnly && !filmChanged) continue;
         pendingCards.add(card); changed = true;
       }
-      if (scope.isNavigation) changed = true;
+      if (scope.isNavigation) {
+        if (compactGuide && (m.type === 'childList' || m.attributeName === 'href') && el.closest('ytd-guide-renderer')) guideDirty = true;
+        changed = true;
+      }
       for (const node of m.addedNodes) if (node.nodeType === 1) {
         if (feedIsEligible && node.matches(cardSelector)) { const card = canonicalCard(node); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
         if (feedIsEligible) for (const child of node.querySelectorAll(cardSelector)) { const card = canonicalCard(child); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
+        if (compactGuide && !guideDirty && (node.matches('ytd-guide-renderer') || node.querySelector('ytd-guide-renderer'))) guideDirty = true;
         if (node.matches('ytd-browse,ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || node.querySelector('ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab')) changed = true;
         if (p.hideAIChapters && node.querySelector('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) changed = true;
         if (onSearch && (node.matches(searchAiSurfaces) || node.querySelector(searchAiSurfaces))) changed = true;
@@ -504,8 +576,12 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
     if (changed) schedule(false);
   });
   function syncObservation() {
-    const needed = !disposed && !suspended && (filters && eligibleFeed() || p.logoToSubscriptions || p.restoreSubscriptionsLink || p.homeRedirect && routeKind() === 'home' || p.channelDefaultVideos && channelBase() || p.hideSearchAI && routeKind() === 'search' || p.hideAIChapters || p.hideSidebarSubscriptions || ['dark','light'].includes(p.interfaceTheme));
-    if (needed && !observerActive) { observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
+    const full = filters && eligibleFeed() || p.logoToSubscriptions || p.restoreSubscriptionsLink || p.homeRedirect && routeKind() === 'home' || p.channelDefaultVideos && channelBase() || p.hideSearchAI && routeKind() === 'search' || p.hideAIChapters || p.hideSidebarSubscriptions || ['dark','light'].includes(p.interfaceTheme);
+    const needed = !disposed && !suspended && (compactGuide || full);
+    const nextGuideOnly = Boolean(compactGuide && !full);
+    if (observerActive && guideOnly !== nextGuideOnly) { observer.disconnect(); observerActive = false; }
+    guideOnly = nextGuideOnly;
+    if (needed && !observerActive) { observer.observe(root,guideOnly ? {subtree:true,childList:true,attributes:true,attributeFilter:['href']} : {subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
     else if (!needed && observerActive) { observer.disconnect(); observerActive = false; }
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };
@@ -547,6 +623,8 @@ export function installDiscoveryControls({ document, window, preferences = {}, c
   }
   reconcile();
   return () => {
+    for (const node of marked) node.removeAttribute(marker);
+    marked.clear(); guideRoots.clear();
     disposed = true; cancel(); restoreLogos(); style.remove();
     for (const node of restoredNavigation) if (node.getAttribute('data-ytms-subscriptions-restore') === '1') node.removeAttribute('data-ytms-subscriptions-restore'); restoredNavigation.clear();
     for (const [target,type,handler] of listeners) target.removeEventListener(type,handler,true);

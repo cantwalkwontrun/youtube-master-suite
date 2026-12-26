@@ -43,7 +43,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.210";
+const MASTER_VERSION = "1.2.211";
 const featureInstallers = {
   playerControls: installPlayerControls, discoveryControls: installDiscoveryControls,
   deArrowGuard: installDeArrowGuard, layoutControls: installLayoutControls,
@@ -2587,7 +2587,7 @@ ${registrationHelper || ""}
   suite.startFeatureControls = () => {
     if (featureControlsStarted) return;
     featureControlsStarted = true;
-    const options = { document, window, preferences: suite.settings.initial, menuLayout: suite.menuLayout, classifyFilm: suite.classifyFilm,
+    const options = { document, window, preferences: suite.settings.initial, sidebarLinks: suite.settings.sidebarLinks, menuLayout: suite.menuLayout, classifyFilm: suite.classifyFilm,
       ownsVideoMenuAction: (popup, target) => suite.ownsVideoMenuAction?.(popup, target),
       isUnrelatedFeedDecorationMutation: suite.isUnrelatedFeedDecorationMutation,
       MutationObserver: SharedMutationObserver,

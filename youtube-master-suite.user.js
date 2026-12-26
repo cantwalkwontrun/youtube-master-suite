@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.210
+// @version      1.2.211
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.210";
+  const MASTER_VERSION = "1.2.211";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -1868,8 +1868,24 @@
     "tab": "interface",
     "section": "Sidebar",
     "label": "Tidy extra sidebar sections",
-    "description": "Hide the secondary native sidebar sections currently removed by the Suite.",
+    "description": "Use a flat desktop sidebar with only the links selected below. Turn off to use YouTube’s own groups.",
     "default": true
+  },
+  {
+    "key": "sidebarHome", "tab": "interface", "section": "Sidebar",
+    "label": "Show Home", "description": "Include Home in the flat sidebar.", "default": true
+  },
+  {
+    "key": "sidebarHistory", "tab": "interface", "section": "Sidebar",
+    "label": "Show History", "description": "Include History in the flat sidebar.", "default": true
+  },
+  {
+    "key": "sidebarPlaylists", "tab": "interface", "section": "Sidebar",
+    "label": "Show Playlists", "description": "Include Playlists in the flat sidebar.", "default": true
+  },
+  {
+    "key": "sidebarWatchLater", "tab": "interface", "section": "Sidebar",
+    "label": "Show Watch Later", "description": "Include Watch Later in the flat sidebar.", "default": true
   },
   {
     "key": "hideGuideFooter",
@@ -2467,7 +2483,7 @@
   const key = "yt-master-suite.settings.v1";
   const cornerKey = "yt-master-suite.scroll-miniplayer.corner.v1";
   const defaults = Object.freeze({
-    ...catalogue.defaults,
+    ...catalogue.defaults, sidebarExtras: "",
     colourMode: "default", palette: "teal-coral", viewerColour: "#82A3E6", ownerColour: "#FF9F1C",
     compactComments: true, hideCommentControls: true,
     hideShorts: true, hideWatchedVideos: true, hideLiveVideos: false, hideUpcomingStreams: true,
@@ -2550,6 +2566,38 @@
     if (!Object.hasOwn(result, 'filmVisibility') && result.hidePayToWatchCards === false) result.filmVisibility = 'all';
     return result;
   }
+  // Store only short, stable destination identifiers, never channel names or raw URLs.
+  const validExtras = value => typeof value === 'string' && value.length <= 2048 && /^(?:[0-9a-f]{12})*$/.test(value);
+  function sidebarLinks(sections) {
+    const links = new Map();
+    for (const anchor of sections.querySelectorAll('a[href]')) {
+      const href = anchor.getAttribute('href');
+      if (!href || href.startsWith('#')) continue;
+      let url;
+      try { url = new URL(href, 'https://www.youtube.com'); } catch { continue; }
+      if (url.protocol !== 'https:') continue;
+      const path = url.pathname;
+      const list = url.searchParams.get('list');
+      let id;
+      if (url.hostname === 'www.youtube.com') {
+        id = ({'/':'sidebarHome', '/feed/history':'sidebarHistory', '/feed/playlists':'sidebarPlaylists',
+          '/feed/subscriptions':'restoreSubscriptionsLink'})[path];
+        if (path === '/playlist' && list === 'WL') id = 'sidebarWatchLater';
+      }
+      if (!id) {
+        // Non-security checksum for matching the same native entry after navigation.
+        const identity = url.origin + path + (list ? '?list=' + list : url.searchParams.has('bp') ? url.search : '');
+        let a = 2166136261, b = 5381;
+        for (const ch of identity) {
+          a = Math.imul(a ^ ch.codePointAt(0), 16777619);
+          b = Math.imul(b, 33) ^ ch.codePointAt(0);
+        }
+        id = (a >>> 0).toString(16).padStart(8,'0') + (b & 65535).toString(16).padStart(4,'0');
+      }
+      if (!links.has(id)) links.set(id, anchor);
+    }
+    return links;
+  }
   function validate(input) {
     const result = { ...defaults, menuItemOrder: [...defaults.menuItemOrder] };
     if (!input || typeof input !== "object" || Array.isArray(input)) return result;
@@ -2559,6 +2607,8 @@
       const value = input[name];
       if (typeof fallback === "boolean") {
         if (typeof value === "boolean") result[name] = value;
+      } else if (name === "sidebarExtras") {
+        if (validExtras(value)) result[name] = value;
       } else if (name === "miniplayerWidth") {
         if (Number.isInteger(value) && value >= 320 && value <= 1200) result[name] = value;
       } else if (name === "menuItemOrder") {
@@ -2629,6 +2679,8 @@
         const fallback = defaults[name];
         if (typeof fallback === "boolean") {
           if (typeof value !== "boolean") return false;
+        } else if (name === "sidebarExtras") {
+          if (!validExtras(value)) return false;
         } else if (name === "miniplayerWidth") {
           if (!Number.isInteger(value) || value < 320 || value > 1200) return false;
         } else if (name === "menuItemOrder") {
@@ -2758,7 +2810,7 @@
   }
   const isValidMenuLayout = value => value === null || menuLayouts.validate(value) !== null;
   return Object.freeze({ key, cornerKey, defaults, initial, read, save, validate, migrateLegacySettings, colours, normaliseHex, overrides, isPreviousDefaultMenuOrder,
-    isValidMenuLayout, features: catalogue.definitions });
+    isValidMenuLayout, sidebarLinks, features: catalogue.definitions });
 };
   const createChannelAgeService = function createChannelAgeService(getStorage, now = () => Date.now()) {
   const key = "yt-master-suite.channel-age.v1";
@@ -7594,7 +7646,7 @@
     name !== "hideLiveVideos" && name !== "hideUpcomingStreams" && name !== "timelinePreviewSize" &&
     name !== "keepHoverPreviews" && name !== "timeDisplayMode" &&
     name !== "miniplayerSizeMode" && name !== "miniplayerWidth" && name !== "menuLayout" &&
-    name !== "menuShowHype");
+    name !== "sidebarExtras" && name !== "menuShowHype");
   const ruleNames = ["channelId", "name", "maxAge", "unit", "enabled", "blocked"];
   const previews = new WeakMap();
   const confirmations = new WeakMap();
@@ -9099,7 +9151,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   suite.startFeatureControls = () => {
     if (featureControlsStarted) return;
     featureControlsStarted = true;
-    const options = { document, window, preferences: suite.settings.initial, menuLayout: suite.menuLayout, classifyFilm: suite.classifyFilm,
+    const options = { document, window, preferences: suite.settings.initial, sidebarLinks: suite.settings.sidebarLinks, menuLayout: suite.menuLayout, classifyFilm: suite.classifyFilm,
       ownsVideoMenuAction: (popup, target) => suite.ownsVideoMenuAction?.(popup, target),
       isUnrelatedFeedDecorationMutation: suite.isUnrelatedFeedDecorationMutation,
       MutationObserver: SharedMutationObserver,
@@ -9599,9 +9651,10 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     for (const [target, type, callback] of listeners) target.removeEventListener(type, callback, true);
   };
 },
-      discoveryControls: function installDiscoveryControls({ document, window, preferences = {}, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
+      discoveryControls: function installDiscoveryControls({ document, window, preferences = {}, sidebarLinks, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
   const p = preferences, root = document.documentElement;
-  const keys = ['homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
+  const compactGuide = p.hideSidebarSections && typeof sidebarLinks === 'function';
+  const keys = ['hideSidebarSections','homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
   if (!root || (!['free','paid','none'].includes(p.filmVisibility) && !keys.some(key => p[key] === true) && !['dark','light'].includes(p.interfaceTheme) && !/^[2-6]$/.test(p.feedColumns || '') && !/^[3-6]$/.test(p.shortsColumns || '') && !['small','medium','large'].includes(p.searchThumbnailSize))) return () => {};
   const attr = 'data-ytms-discovery-hidden', uiAttr = 'data-ytms-discovery-ui-hidden', reasonAttr = 'data-ytms-discovery-reason';
   const owned = new Set(), filteredCards = new Set(), pendingCards = new Set(), badgeNodes = new Set(), viewNodes = new Set(), headings = new Set(), restoredNavigation = new Set(), cardHeadings = new WeakMap(), cardDecorations = new WeakMap(), decorationOwners = new WeakMap(), rootOwned = new Map(), logoRecords = new Map(), attemptedRoutes = new Set();
@@ -9706,6 +9759,55 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   for (const [theme, bg, raised, fg, secondary] of [['dark','#0f0f0f','#272727','#f1f1f1','#aaa'],['light','#fff','#f2f2f2','#0f0f0f','#606060']]) {
     add(true, `[data-ytms-discovery-theme="${theme}"]`, `color-scheme:${theme};--yt-spec-base-background:${bg}!important;--yt-spec-raised-background:${raised}!important;--yt-spec-menu-background:${bg}!important;--yt-spec-text-primary:${fg}!important;--yt-spec-text-secondary:${secondary}!important;--yt-spec-wordmark-text:${fg}!important;--yt-spec-general-background-a:${bg}!important;--yt-spec-general-background-b:${raised}!important`);
     add(true, `[data-ytms-discovery-theme="${theme}"] ytd-app`, `background:${bg}!important;color:${fg}!important`);
+  }
+  // Only flatten ancestors of selected links. Leave the native anchors, handlers,
+  // icons and collapsed state intact. No generated links or simulated clicks.
+  const marker = 'data-ytms-guide';
+  const guide = 'html ytd-guide-renderer #sections['+marker+'="root"]';
+  const row = guide+' ['+marker+']:not(['+marker+'="path"])';
+  const primary = ['sidebarHome','sidebarHistory','sidebarPlaylists','sidebarWatchLater','restoreSubscriptionsLink'];
+  const selectedExtras = new Set(p.sidebarExtras?.match(/.{12}/g));
+  const marked = new Set(), guideRoots = new Set();
+  let guideDirty = true;
+  if (compactGuide) {
+    add(true,guide,'display:flex!important;flex-direction:column!important');
+    add(true,guide+' ['+marker+'="path"]','display:contents!important');
+    add(true,guide+' > :not(['+marker+']),'+guide+' ['+marker+'="path"] > :not(['+marker+'])');
+    add(true,row,'display:block!important;margin:0 12px!important;padding:0!important');
+    add(true,row+' > a','padding-inline-start:12px!important');
+    add(true,row+' :is(#connector,#line,#expand-button,#collapse-button,#expand-icon,#collapse-icon,button[aria-expanded])');
+    primary.forEach((key,i) => add(true,guide+' ['+marker+'="'+key+'"]','order:'+(i-primary.length)+'!important'));
+  }
+  function syncGuide() {
+    if (!compactGuide || !guideDirty) return;
+    guideDirty = false;
+    guideRoots.clear();
+    const next = new Map();
+    for (const sections of document.querySelectorAll('ytd-guide-renderer #sections')) {
+      const links = sidebarLinks(sections);
+      // Wait for a recognised desktop library, leaving signed-out layouts alone.
+      if (!primary.slice(1,4).some(key => links.has(key))) {
+        sections.removeAttribute(marker);
+        for (const stale of sections.querySelectorAll('['+marker+']')) stale.removeAttribute(marker);
+        continue;
+      }
+      guideRoots.add(sections);
+      next.set(sections,'root');
+      for (const [key,anchor] of links) {
+        if (!(primary.includes(key) ? p[key] : selectedExtras.has(key))) continue;
+        const entry = anchor.closest('ytd-guide-entry-renderer');
+        const node = entry && !entry.querySelector('ytd-guide-entry-renderer') ? entry : anchor;
+        next.set(node,primary.includes(key) ? key : 'extra');
+        for (let parent=node.parentElement; parent && parent!==sections; parent=parent.parentElement) next.set(parent,'path');
+      }
+      for (const stale of sections.querySelectorAll('['+marker+']')) if (!next.has(stale)) stale.removeAttribute(marker);
+    }
+    for (const node of marked) if (!next.has(node)) node.removeAttribute(marker);
+    marked.clear();
+    for (const [node,value] of next) {
+      if (node.getAttribute(marker)!==value) node.setAttribute(marker,value);
+      marked.add(node);
+    }
   }
   style.textContent = rules.join('\n'); (document.head || root).append(style);
 
@@ -9971,7 +10073,9 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       if (p.hideAIChapters) for (const panel of document.querySelectorAll('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) {
         if ([...panel.querySelectorAll('#header,.ytd-macro-markers-list-renderer')].some(el => /^(?:AI-generated chapters|Chapters generated with AI)$/i.test(text(el)))) { found.add(panel); owned.add(panel); if (panel.getAttribute(uiAttr) !== '1') panel.setAttribute(uiAttr,'1'); }
       }
+      syncGuide();
       if (p.hideSidebarSubscriptions) for (const section of document.querySelectorAll('ytd-guide-section-renderer')) {
+        if (compactGuide && section.closest(guide)) continue;
         if (!/^Subscriptions$/i.test(text(section.querySelector('#guide-section-title')))) continue;
         const link = 'a[href="/feed/subscriptions"]';
         if (!section.querySelector(link)) hide(section,'Subscribed channels',found);
@@ -9996,7 +10100,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       syncObservation();
     } catch (error) { reportError('discoveryControls','reconcile',error); }
   }
-  function schedule(full = true) { if (full !== false) { scanAllCards = true; filmResults = new WeakMap(); } if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile); }
+  function schedule(full = true) { if (full !== false) { guideDirty = true; scanAllCards = true; filmResults = new WeakMap(); } if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile); }
   const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
   const otherFilters = ['hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','listChannelHeaders'].some(key=>p[key]) || decorateChannel;
   const filters = watchFilm || otherFilters;
@@ -10017,7 +10121,23 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     return record.type === 'childList' && [...record.addedNodes,...record.removedNodes].some(node =>
       node.nodeType === 1 && (node.matches(filmStructure) || node.querySelector(filmStructure)));
   }
+  // When only sidebar work is needed, skip the feed and player mutation paths.
+  let guideOnly = false;
   const observer = new MutationObserver(mutations => {
+    for (const sections of guideRoots) {
+      if (!sections.isConnected) { guideDirty = true; schedule(false); break; }
+    }
+    if (guideOnly) {
+      for (const m of mutations) {
+        if (m.target.closest?.('ytd-guide-renderer') ||
+            [...m.addedNodes].some(n => n.nodeType === 1 && (n.matches('ytd-guide-renderer') || n.querySelector('ytd-guide-renderer')))) {
+          guideDirty = true;
+          schedule(false);
+          break;
+        }
+      }
+      return;
+    }
     const targets = new Map(), checkedSurfaces = new Set();
     const watchTheme = ['dark','light'].includes(p.interfaceTheme);
     const onSearch = p.hideSearchAI && routeKind() === 'search';
@@ -10080,10 +10200,14 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
         if (filmOnly && !filmChanged) continue;
         pendingCards.add(card); changed = true;
       }
-      if (scope.isNavigation) changed = true;
+      if (scope.isNavigation) {
+        if (compactGuide && (m.type === 'childList' || m.attributeName === 'href') && el.closest('ytd-guide-renderer')) guideDirty = true;
+        changed = true;
+      }
       for (const node of m.addedNodes) if (node.nodeType === 1) {
         if (feedIsEligible && node.matches(cardSelector)) { const card = canonicalCard(node); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
         if (feedIsEligible) for (const child of node.querySelectorAll(cardSelector)) { const card = canonicalCard(child); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
+        if (compactGuide && !guideDirty && (node.matches('ytd-guide-renderer') || node.querySelector('ytd-guide-renderer'))) guideDirty = true;
         if (node.matches('ytd-browse,ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || node.querySelector('ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab')) changed = true;
         if (p.hideAIChapters && node.querySelector('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) changed = true;
         if (onSearch && (node.matches(searchAiSurfaces) || node.querySelector(searchAiSurfaces))) changed = true;
@@ -10102,8 +10226,12 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (changed) schedule(false);
   });
   function syncObservation() {
-    const needed = !disposed && !suspended && (filters && eligibleFeed() || p.logoToSubscriptions || p.restoreSubscriptionsLink || p.homeRedirect && routeKind() === 'home' || p.channelDefaultVideos && channelBase() || p.hideSearchAI && routeKind() === 'search' || p.hideAIChapters || p.hideSidebarSubscriptions || ['dark','light'].includes(p.interfaceTheme));
-    if (needed && !observerActive) { observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
+    const full = filters && eligibleFeed() || p.logoToSubscriptions || p.restoreSubscriptionsLink || p.homeRedirect && routeKind() === 'home' || p.channelDefaultVideos && channelBase() || p.hideSearchAI && routeKind() === 'search' || p.hideAIChapters || p.hideSidebarSubscriptions || ['dark','light'].includes(p.interfaceTheme);
+    const needed = !disposed && !suspended && (compactGuide || full);
+    const nextGuideOnly = Boolean(compactGuide && !full);
+    if (observerActive && guideOnly !== nextGuideOnly) { observer.disconnect(); observerActive = false; }
+    guideOnly = nextGuideOnly;
+    if (needed && !observerActive) { observer.observe(root,guideOnly ? {subtree:true,childList:true,attributes:true,attributeFilter:['href']} : {subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
     else if (!needed && observerActive) { observer.disconnect(); observerActive = false; }
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };
@@ -10145,6 +10273,8 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   }
   reconcile();
   return () => {
+    for (const node of marked) node.removeAttribute(marker);
+    marked.clear(); guideRoots.clear();
     disposed = true; cancel(); restoreLogos(); style.remove();
     for (const node of restoredNavigation) if (node.getAttribute('data-ytms-subscriptions-restore') === '1') node.removeAttribute('data-ytms-subscriptions-restore'); restoredNavigation.clear();
     for (const [target,type,handler] of listeners) target.removeEventListener(type,handler,true);
@@ -15164,7 +15294,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.58",
+    "Feed UI Cleaner v2.59",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -15205,12 +15335,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const channelAge = typeof suite !== 'undefined' ? suite.channelAge : null;
 
         const STATIC_HIDE_SELECTORS = [
-          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(2)',
-          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(4)',
-          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(5)',
-          'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(6)',
-          'ytd-guide-collapsible-entry-renderer.ytd-guide-collapsible-section-entry-renderer.style-scope',
-          'ytd-guide-entry-renderer.ytd-guide-collapsible-section-entry-renderer.style-scope:nth-of-type(1)',
           '#guide-links-primary',
           '#guide-links-secondary',
           'ytd-guide-renderer #footer',
@@ -15486,7 +15610,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             if (selector.includes('create-button') || selector.includes('[aria-label="Create"]')) return CONFIG.hideCreateButton !== false;
             if (selector.includes('feed-nudge')) return CONFIG.hideFeedNudges !== false;
             if (selector.includes('ytd-rich-section-renderer')) return CONFIG.hideFeedShelves !== false;
-            if (selector.includes('guide-section') || selector.includes('guide-collapsible') || selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections !== false;
             return CONFIG.hideGuideFooter !== false;
           });
           return enabled.length ? buildHideCss(enabled.map(selector =>
@@ -30325,7 +30448,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.100",
+    "Suite Settings v1.101",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -30638,6 +30761,46 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               });
             }
           }
+          const sidebarGroup = featureDestination(featureByKey.get('hideSidebarSections'));
+          const extras = document.createElement('div');
+          extras.id = 'ytms-sidebarExtras';
+          extras.tabIndex = -1;
+          sidebarGroup.append(extras);
+          function renderSidebarExtras() {
+            const links = new Map();
+            for (const sections of document.querySelectorAll('ytd-guide-renderer #sections')) {
+              for (const [id, link] of settings.sidebarLinks(sections)) {
+                if (!/^[0-9a-f]{12}$/.test(id)) continue;
+                const label = (link.getAttribute('title') || link.getAttribute('aria-label') || link.textContent || '').trim();
+                if (label) links.set(id,label);
+              }
+            }
+            extras.replaceChildren();
+            const note = document.createElement('p');
+            note.className = 'section-note';
+            note.textContent = links.size ? 'Additional links loaded by YouTube. Select each shortcut or channel to include in the flat sidebar.' :
+              'Open the full YouTube sidebar, then reopen this section to choose additional links.';
+            extras.append(note);
+            const selected = new Set(draft.sidebarExtras.match(/.{12}/g));
+            for (const [id, title] of links) {
+              const row = document.createElement('div'); row.className = 'row';
+              const label = document.createElement('label'); label.textContent = title;
+              const input = document.createElement('input'); input.type = 'checkbox'; input.className = 'switch';
+              input.setAttribute('role','switch'); input.id = label.htmlFor = 'ytms-extra-'+id;
+              input.checked = selected.has(id);
+              input.addEventListener('click',event => { if (!event.isTrusted) event.preventDefault(); });
+              input.addEventListener('change',event => {
+                if (!event.isTrusted) { input.checked = selected.has(id); return; }
+                if (input.checked && selected.size >= 170) {
+                  input.checked = false; note.textContent = 'Remove another selection before adding more links.'; return;
+                }
+                if (input.checked) selected.add(id); else selected.delete(id);
+                draft.sidebarExtras = [...selected].sort().join('');
+              });
+              row.append(label,input); extras.append(row);
+            }
+          }
+          sidebarGroup.addEventListener('toggle', () => { if (sidebarGroup.open) renderSidebarExtras(); });
           const ageRow = document.createElement('div'); ageRow.className = 'row';
           const ageLabel = document.createElement('div'); ageLabel.className = 'row-label';
           ageLabel.textContent = 'Channel upload filters';
@@ -30973,6 +31136,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           function populate(keys) {
             const selected = keys ? new Set(keys) : null;
+            if (sidebarGroup.open && (!selected || selected.has('sidebarExtras'))) renderSidebarExtras();
             for (const [key, value] of Object.entries(draft)) {
               if (selected && !selected.has(key)) continue;
               const input = $(key); if (!input) continue;
@@ -31125,7 +31289,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               ? ['colourMode', 'palette', 'viewerColour', 'ownerColour', 'compactComments', 'hideCommentControls', ...(GROUPS.comments || []).map(([key]) => key)]
               : (GROUPS[currentTab] || []).map(([key]) => key);
             if (!keys.length) return;
-            if (currentTab === 'interface') keys.push(...menuKeys);
+            if (currentTab === 'interface') keys.push(...menuKeys,'sidebarExtras');
             if (currentTab === 'miniplayer') keys.push('miniplayerWidth');
             restoreDraftDefaults(keys, `${$(`tab-${currentTab}`).textContent} defaults restored in this draft. Save to apply. Saved channel filters are unchanged.`);
           });
@@ -31312,6 +31476,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               addSearchEntry(group, key, label, DESCRIPTIONS[key] || '', [featureByKey.get(key)?.section, ...(choices ? choices.map(format) : [])].join(' '));
             }
           }
+          addSearchEntry('interface','sidebarExtras','Additional sidebar links','Choose individual channels and shortcuts in the flat sidebar.','subscriptions history playlists');
           addSearchEntry('interface', 'menu-order', 'Video context menu editor', menuOrderNote.textContent,
             Object.entries(menuLabels).filter(([id]) => id !== 'hype').map(([,label]) => label).join(' '));
           const menuSearchActions = { ...suite.menuLayout.preferenceActions };

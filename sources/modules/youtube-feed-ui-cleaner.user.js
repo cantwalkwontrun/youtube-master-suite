@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.58
+// @version      2.59
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -42,12 +42,6 @@
   const channelAge = typeof suite !== 'undefined' ? suite.channelAge : null;
 
   const STATIC_HIDE_SELECTORS = [
-    'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(2)',
-    'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(4)',
-    'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(5)',
-    'ytd-guide-section-renderer.ytd-guide-renderer.style-scope:nth-of-type(6)',
-    'ytd-guide-collapsible-entry-renderer.ytd-guide-collapsible-section-entry-renderer.style-scope',
-    'ytd-guide-entry-renderer.ytd-guide-collapsible-section-entry-renderer.style-scope:nth-of-type(1)',
     '#guide-links-primary',
     '#guide-links-secondary',
     'ytd-guide-renderer #footer',
@@ -323,7 +317,6 @@
       if (selector.includes('create-button') || selector.includes('[aria-label="Create"]')) return CONFIG.hideCreateButton !== false;
       if (selector.includes('feed-nudge')) return CONFIG.hideFeedNudges !== false;
       if (selector.includes('ytd-rich-section-renderer')) return CONFIG.hideFeedShelves !== false;
-      if (selector.includes('guide-section') || selector.includes('guide-collapsible') || selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections !== false;
       return CONFIG.hideGuideFooter !== false;
     });
     return enabled.length ? buildHideCss(enabled.map(selector =>
