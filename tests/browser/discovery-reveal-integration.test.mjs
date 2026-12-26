@@ -17,7 +17,7 @@ for (const tidy of ['default', true, false]) test('compact sidebar follows nativ
     ? route.fulfill({ contentType: 'text/html', body: fixture }) : route.abort());
   await context.addInitScript(enabled => {
     if (location.origin === 'https://www.youtube.com' && enabled !== 'default')
-      localStorage.setItem('yt-master-suite.settings.v1', JSON.stringify({version:1,values:{hideSidebarSections:enabled}}));
+      localStorage.setItem('yt-master-suite.settings.v1', JSON.stringify({version:1,values:{hideSidebarSections:enabled,restoreSubscriptionsLink:false}}));
   }, tidy);
   await context.addInitScript({content:source});
   const page = await context.newPage();
@@ -28,11 +28,11 @@ for (const tidy of ['default', true, false]) test('compact sidebar follows nativ
     const group = content => '<ytd-guide-section-renderer class="style-scope ytd-guide-renderer" style="display:block">'+content+'</ytd-guide-section-renderer>';
     const row = (id, href, label) => '<ytd-guide-entry-renderer class="style-scope ytd-guide-collapsible-section-entry-renderer"><a id="'+id+'" href="'+href+'">'+label+'</a></ytd-guide-entry-renderer>';
     guide.id = 'legacy-guide';
-    const library = '<ytd-guide-collapsible-section-entry-renderer>'+row('side-you','/feed/you','You')+
-      '<button id="side-arrow">Toggle</button><div id="library-items"><span id="connector">Line</span>'+
+    const library = '<ytd-guide-collapsible-section-entry-renderer is-collapsible is-expanded>'+row('side-you','/feed/you','You')+
+      '<button id="side-arrow">Toggle</button><div id="section-items-wrapper"><div id="section-items"><span id="connector">Line</span>'+
       row('side-history','/feed/history','History')+row('side-playlists','/feed/playlists','Playlists')+
       row('side-later','/playlist?list=WL','Watch Later')+
-      '<ytd-guide-collapsible-entry-renderer class="style-scope ytd-guide-collapsible-section-entry-renderer"><button id="side-more">More</button></ytd-guide-collapsible-entry-renderer></div></ytd-guide-collapsible-section-entry-renderer>';
+      '<ytd-guide-collapsible-entry-renderer class="style-scope ytd-guide-collapsible-section-entry-renderer"><button id="side-more">More</button></ytd-guide-collapsible-entry-renderer></div></div></ytd-guide-collapsible-section-entry-renderer>';
     guide.innerHTML = '<div id="sections">'+
       group('<ytd-guide-entry-renderer><a id="side-home" href="/">Home</a></ytd-guide-entry-renderer>'+library)+
       group(row('side-music','https://music.youtube.com/','Music'))+
@@ -40,12 +40,36 @@ for (const tidy of ['default', true, false]) test('compact sidebar follows nativ
         '<button id="subs-arrow">Toggle</button><div>'+row('side-first','/@first','First')+
         row('side-channel','/@fixture','Channel')+'</div></ytd-guide-collapsible-section-entry-renderer>')+
       group(row('side-gaming','/gaming','Gaming'))+group(row('side-extra','/extra','Extra'))+'</div>';
+    // Native paper items have their own inset, including group headers.
+    for (const anchor of guide.querySelectorAll('a')) {
+      const item = document.createElement('tp-yt-paper-item');
+      const icon = document.createElement('span'), title = document.createElement('span');
+      icon.className = 'guide-icon';
+      title.className = 'title';
+      title.textContent = anchor.textContent;
+      item.append(icon,title);
+      anchor.replaceChildren(item);
+    }
+    guide.querySelector('#side-subs').parentElement.setAttribute('is-header','');
     document.querySelector('ytd-app').prepend(guide);
     guide.querySelector('#side-history').onclick = event => {
       event.preventDefault();
       window.historyClicks = (window.historyClicks || 0) + 1;
     };
   });
+  await page.addStyleTag({content: `
+    #legacy-guide {display:block;width:240px;--paper-item-min-height:40px;font-size:14px}
+    #legacy-guide ytd-guide-entry-renderer {display:block;width:calc(100% - 12px)}
+    #legacy-guide a {display:flex;align-items:center;min-height:40px}
+    #legacy-guide tp-yt-paper-item {display:flex;align-items:center;padding:0 12px}
+    #legacy-guide .guide-icon {width:24px;margin-right:24px;height:24px;display:block}
+    #legacy-guide [is-header] .guide-icon {display:none}
+    #legacy-guide [is-header] .title {font-size:16px}
+    #section-items::before {content:"";position:absolute;left:0;width:7px;border-left:1px solid gray;border-bottom-left-radius:6px 12px}
+    #section-items ytd-guide-entry-renderer::before {content:"";background-color:gray}
+    [is-collapsible]:not([is-expanded]) #section-items-wrapper {visibility:hidden}
+    [is-collapsible]:not([is-expanded]) #section-items > ytd-guide-entry-renderer {opacity:0}
+  `});
   await insertGuide();
   const visible = () => page.locator('#legacy-guide :is(a,button,#connector):visible').evaluateAll((nodes,flat) => {
     if (flat) nodes.sort((a,b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
@@ -54,8 +78,27 @@ for (const tidy of ['default', true, false]) test('compact sidebar follows nativ
   if (tidy !== false) await page.waitForSelector('#legacy-guide [data-ytms-guide="root"]',{timeout:3000});
   const expected = tidy === false
     ? ['side-home','side-you','side-arrow','connector','side-history','side-playlists','side-later','side-more','side-music','side-subs','subs-arrow','side-first','side-channel','side-gaming','side-extra']
-    : ['side-home','side-history','side-playlists','side-later'];
+    : ['side-home','side-history','side-playlists','side-later','side-subs'];
+  const decoration = await page.locator('#side-history').evaluate(link => [
+    getComputedStyle(link.closest('#section-items'),'::before').content,
+    getComputedStyle(link.parentElement,'::before').content,
+  ]);
+  assert.deepEqual(decoration,tidy === false ? ['""','""'] : ['none','""']);
   assert.deepEqual(await visible(), expected);
+  if (tidy !== false) {
+    const positions = await page.locator('#legacy-guide').evaluate((guide, ids) => {
+      const origin = guide.querySelector('#sections').getBoundingClientRect();
+      return ids.map(id => {
+        const anchor = guide.querySelector('#'+id);
+        const rect = anchor.getBoundingClientRect();
+        return [rect.x-origin.x,rect.y-origin.y,rect.width,rect.height,
+          anchor.querySelector('.guide-icon').getBoundingClientRect().x-origin.x,
+          anchor.querySelector('.title').getBoundingClientRect().x-origin.x];
+      });
+    }, expected);
+    assert.deepEqual(positions,expected.map((_,i) => [12,40*i,216,40,24,72]));
+    await page.locator('#side-subs').click({trial:true,timeout:2000});
+  }
   await page.locator('#side-history').click();
   await page.locator('#side-history').press('Enter');
   await page.waitForFunction(() => window.historyClicks === 2, null, {timeout:3000});
@@ -66,8 +109,9 @@ for (const tidy of ['default', true, false]) test('compact sidebar follows nativ
     sections.replaceChildren(...Array.from(sections.children, section => section.cloneNode(true)));
     if (sections.hasAttribute('data-ytms-guide')) {
       sections.prepend(sections.lastElementChild);
-      const library = sections.querySelector('#library-items');
+      const library = sections.querySelector('#section-items');
       library.hidden = true;
+      library.closest('[is-collapsible]').removeAttribute('is-expanded');
       library.prepend(library.querySelector('#side-later').parentElement);
       for (const node of sections.querySelectorAll('[data-ytms-guide]')) node.removeAttribute('data-ytms-guide');
     }
@@ -75,7 +119,28 @@ for (const tidy of ['default', true, false]) test('compact sidebar follows nativ
   });
   if (tidy !== false) await page.waitForSelector('#side-history',{timeout:3000});
   assert.deepEqual(await visible(), expected);
+  if (tidy !== false) {
+    assert.equal(await page.locator('#side-history').evaluate(a => getComputedStyle(a.parentElement).opacity), '1');
+    await page.locator('#side-history').click({trial:true,timeout:2000});
+  }
   if (tidy === true) {
+    await page.locator('#side-subs').evaluate(a => {
+      a.href = 'https://youtube.com/feed/subscriptions/?flow=1';
+      const duplicate = a.parentElement.cloneNode(true);
+      duplicate.setAttribute('inert','');
+      duplicate.querySelector('a').id = 'duplicate-sub';
+      a.parentElement.before(duplicate);
+      const other = document.createElement('a');
+      other.href = '/@unselected'; other.id = 'other-link'; other.textContent = 'Other';
+      a.after(other);
+    });
+    await page.locator('#side-subs[data-ytms-guide="sidebarSubscriptions"]').waitFor({timeout:2500});
+    assert.deepEqual(await visible(), expected);
+    await page.locator('#duplicate-sub').evaluate(a => a.parentElement.removeAttribute('inert'));
+    await page.locator('#duplicate-sub').waitFor({state:'visible',timeout:2500});
+    await page.locator('#duplicate-sub').evaluate(a => a.hidden = true);
+    await page.locator('#side-subs').waitFor({state:'visible',timeout:2500});
+    assert.deepEqual(await visible(), expected);
     await page.locator('#legacy-guide').evaluate(guide => { window.detachedGuide = guide; guide.remove(); });
     await page.waitForFunction(() => !window.detachedGuide.querySelector('[data-ytms-guide]'),null,{timeout:3000});
   }
@@ -85,23 +150,31 @@ for (const tidy of ['default', true, false]) test('compact sidebar follows nativ
   await page.locator('#ytms-tab-interface').click();
   await page.locator('#ytms-section-interface summary').filter({hasText:/^Sidebar$/}).click();
   await page.locator('#ytms-sidebarPlaylists').uncheck();
-  await page.locator('#ytms-restoreSubscriptionsLink').check();
+  await page.locator('#ytms-sidebarSubscriptions').uncheck();
   await page.locator('#ytms-sidebarExtras').getByRole('switch',{name:'Channel',exact:true}).check();
+  await page.locator('#ytms-review-changes').click();
+  const review = page.locator('[data-preference="sidebarExtras"]');
+  assert.match(await review.innerText(), /0 links → 1 link \(1 added, 0 removed\)/);
+  await review.getByRole('button').click();
+  await page.locator('#ytms-review-changes').click();
+  const channel = page.locator('#ytms-sidebarExtras').getByRole('switch',{name:'Channel',exact:true});
+  assert.equal(await channel.isChecked(),false);
+  await channel.check();
   await saveFixtureSettings(page);
   await page.goto(url);
   await waitForSuiteHealth(page,manifest.registeredModules,{requireReady:true});
   await insertGuide();
   await page.waitForSelector('#legacy-guide [data-ytms-guide="root"]');
-  assert.deepEqual(await visible(),['side-home','side-history','side-later','side-subs','side-channel']);
+  assert.deepEqual(await visible(),['side-home','side-history','side-later','side-channel']);
   await page.locator('#side-channel').evaluate(a => a.href = '/@new');
   await page.locator('#side-channel').waitFor({state:'hidden'});
-  assert.deepEqual(await visible(),['side-home','side-history','side-later','side-subs']);
+  assert.deepEqual(await visible(),['side-home','side-history','side-later']);
   await page.locator('#side-home').evaluate(a => a.parentElement.remove());
   await page.locator('#side-history').waitFor({state:'visible'});
-  assert.deepEqual(await visible(),['side-history','side-later','side-subs']);
+  assert.deepEqual(await visible(),['side-history','side-later']);
   await page.locator('#legacy-guide').evaluate(guide => {
     const clone = guide.cloneNode(true);
-    clone.querySelector('#library-items').remove();
+    clone.querySelector('#section-items').remove();
     guide.replaceWith(clone);
   });
   await page.locator('#legacy-guide [data-ytms-guide]').first().waitFor({state:'detached'});

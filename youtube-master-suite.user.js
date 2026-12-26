@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.211
+// @version      1.2.212
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.211";
+  const MASTER_VERSION = "1.2.212";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -1644,7 +1644,7 @@
     "tab": "interface",
     "section": "Sidebar",
     "label": "Hide sidebar subscription list",
-    "description": "Hide the native subscription-channel list in the sidebar while preserving the Subscriptions navigation link.",
+    "description": "Hide channels in native sidebar groups while keeping the Subscriptions link. The flat sidebar uses your individual choices.",
     "default": false
   },
   {
@@ -1652,7 +1652,7 @@
     "tab": "interface",
     "section": "Sidebar",
     "label": "Hide Explore link",
-    "description": "Hide the native Explore navigation entry.",
+    "description": "Hide Explore in native sidebar groups. The flat sidebar uses your individual choices.",
     "default": false
   },
   {
@@ -1667,8 +1667,8 @@
     "key": "restoreSubscriptionsLink",
     "tab": "interface",
     "section": "Sidebar",
-    "label": "Restore Subscriptions link",
-    "description": "Show the existing native Subscriptions navigation entry where the current layout hides it. No fake entry is created.",
+    "label": "Restore Subscriptions in native groups",
+    "description": "Restore the link in the native or mini sidebar. The flat sidebar has its own Show Subscriptions switch.",
     "default": false
   },
   {
@@ -1886,6 +1886,10 @@
   {
     "key": "sidebarWatchLater", "tab": "interface", "section": "Sidebar",
     "label": "Show Watch Later", "description": "Include Watch Later in the flat sidebar.", "default": true
+  },
+  {
+    "key": "sidebarSubscriptions", "tab": "interface", "section": "Sidebar",
+    "label": "Show Subscriptions", "description": "Include the Subscriptions link after Watch Later without adding the channel list.", "default": true
   },
   {
     "key": "hideGuideFooter",
@@ -2481,6 +2485,8 @@
   const menuLayout = createMenuLayout();
   const createSuiteSettings = function createSuiteSettings(getStorage, isDarkTheme, catalogue = createFeatureCatalogue(), menuLayouts = createMenuLayout()) {
   const key = "yt-master-suite.settings.v1";
+  // Reserve space for the optional 2 KiB sidebar selection alongside existing settings.
+  const maxRecordLength = 8192 + 2048;
   const cornerKey = "yt-master-suite.scroll-miniplayer.corner.v1";
   const defaults = Object.freeze({
     ...catalogue.defaults, sidebarExtras: "",
@@ -2570,23 +2576,37 @@
   const validExtras = value => typeof value === 'string' && value.length <= 2048 && /^(?:[0-9a-f]{12})*$/.test(value);
   function sidebarLinks(sections) {
     const links = new Map();
+    const rank = link => {
+      const entry = link.closest('ytd-guide-entry-renderer');
+      const concealed = link.closest('[hidden],[aria-hidden="true"]') || link.style.display === 'none' || entry?.style.display === 'none';
+      return (concealed ? 0 : 4) + (entry ? 2 : 0) + (link.textContent.trim() || link.title || link.getAttribute('aria-label') ? 1 : 0);
+    };
     for (const anchor of sections.querySelectorAll('a[href]')) {
       const href = anchor.getAttribute('href');
       if (!href || href.startsWith('#')) continue;
       let url;
       try { url = new URL(href, 'https://www.youtube.com'); } catch { continue; }
       if (url.protocol !== 'https:') continue;
-      const path = url.pathname;
+      const unavailable = anchor.closest('[inert]');
+      if (unavailable && sections.contains(unavailable)) continue;
+      const path = url.pathname.replace(/\/$/, '') || '/';
       const list = url.searchParams.get('list');
       let id;
-      if (url.hostname === 'www.youtube.com') {
+      if (url.hostname === 'www.youtube.com' || url.hostname === 'youtube.com') {
         id = ({'/':'sidebarHome', '/feed/history':'sidebarHistory', '/feed/playlists':'sidebarPlaylists',
-          '/feed/subscriptions':'restoreSubscriptionsLink'})[path];
+          '/feed/subscriptions':'sidebarSubscriptions'})[path];
         if (path === '/playlist' && list === 'WL') id = 'sidebarWatchLater';
       }
       if (!id) {
         // Non-security checksum for matching the same native entry after navigation.
-        const identity = url.origin + path + (list ? '?list=' + list : url.searchParams.has('bp') ? url.search : '');
+        const video = url.searchParams.get('v');
+        const converted = path === '/watch' && video && anchor.getAttribute('data-ytppl-shorts-converted') === video;
+        const itemPath = converted ? '/shorts/' + video : url.pathname;
+        const query = new URLSearchParams();
+        for (const key of ['list','v','search_query','q']) {
+          if (!converted && url.searchParams.has(key)) query.set(key,url.searchParams.get(key));
+        }
+        const identity = url.origin + itemPath + (url.searchParams.has('bp') ? url.search : query.size ? '?' + query : '');
         let a = 2166136261, b = 5381;
         for (const ch of identity) {
           a = Math.imul(a ^ ch.codePointAt(0), 16777619);
@@ -2594,7 +2614,7 @@
         }
         id = (a >>> 0).toString(16).padStart(8,'0') + (b & 65535).toString(16).padStart(4,'0');
       }
-      if (!links.has(id)) links.set(id, anchor);
+      if (!links.has(id) || rank(anchor) > rank(links.get(id))) links.set(id, anchor);
     }
     return links;
   }
@@ -2644,7 +2664,7 @@
       const storage = getStorage();
       const raw = storage.getItem(key);
       let record = null;
-      if (raw && raw.length <= 8192) {
+      if (raw && raw.length <= maxRecordLength) {
         try { record = JSON.parse(raw); } catch { /* Keep defaults, but still read the existing corner. */ }
       }
       const values = validate(record?.version === 1 ? record.values : null);
@@ -2666,7 +2686,7 @@
   // damaged saved record into a valid-looking new one by silently discarding it.
   function savedSettingsAreWritable(raw) {
     if (raw === null) return true;
-    if (typeof raw !== "string" || raw.length > 8192) return false;
+    if (typeof raw !== "string" || raw.length > maxRecordLength) return false;
     try {
       const record = JSON.parse(raw);
       if (!record || typeof record !== "object" || Array.isArray(record) ||
@@ -2704,7 +2724,7 @@
     }
     const values = validate(input);
     const desired = JSON.stringify({ version: 1, values });
-    if (desired.length > 8192) return { ok: false, error: "Saved settings would exceed the supported size. Shorten submenu names or remove unused submenus." };
+    if (desired.length > maxRecordLength) return { ok: false, error: "Saved settings would exceed the supported size. Shorten submenu names or remove unused submenus." };
     let storage, previous, previousCorner;
     let cornerAttempted = false;
     try {
@@ -2809,7 +2829,7 @@
     return {};
   }
   const isValidMenuLayout = value => value === null || menuLayouts.validate(value) !== null;
-  return Object.freeze({ key, cornerKey, defaults, initial, read, save, validate, migrateLegacySettings, colours, normaliseHex, overrides, isPreviousDefaultMenuOrder,
+  return Object.freeze({ key, cornerKey, maxRecordLength, defaults, initial, read, save, validate, migrateLegacySettings, colours, normaliseHex, overrides, isPreviousDefaultMenuOrder,
     isValidMenuLayout, sidebarLinks, features: catalogue.definitions });
 };
   const createChannelAgeService = function createChannelAgeService(getStorage, now = () => Date.now()) {
@@ -7693,7 +7713,7 @@
       }
       if (!same(input[name], values[name])) fail(`The backup contains an invalid setting: ${name}.`);
     }
-    if (JSON.stringify({ version: 1, values }).length > 8192) fail("The video menu layout makes these settings too large to restore safely.");
+    if (JSON.stringify({ version: 1, values }).length > settings.maxRecordLength) fail("The video menu layout makes these settings too large to restore safely.");
     return values;
   }
 
@@ -7728,7 +7748,7 @@
     let values = settings.validate({});
     let rules = [];
     if (raw[0] !== null) {
-      if (raw[0].length > 8192) fail("Saved settings are too large to back up safely.");
+      if (raw[0].length > settings.maxRecordLength) fail("Saved settings are too large to back up safely.");
       const record = JSON.parse(raw[0]);
       checkObject(record, ["version", "values"]);
       if (record.version !== 1) fail("Saved settings use an unsupported version.");
@@ -9765,7 +9785,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   const marker = 'data-ytms-guide';
   const guide = 'html ytd-guide-renderer #sections['+marker+'="root"]';
   const row = guide+' ['+marker+']:not(['+marker+'="path"])';
-  const primary = ['sidebarHome','sidebarHistory','sidebarPlaylists','sidebarWatchLater','restoreSubscriptionsLink'];
+  const primary = ['sidebarHome','sidebarHistory','sidebarPlaylists','sidebarWatchLater','sidebarSubscriptions'];
   const selectedExtras = new Set(p.sidebarExtras?.match(/.{12}/g));
   const marked = new Set(), guideRoots = new Set();
   let guideDirty = true;
@@ -9773,9 +9793,22 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     add(true,guide,'display:flex!important;flex-direction:column!important');
     add(true,guide+' ['+marker+'="path"]','display:contents!important');
     add(true,guide+' > :not(['+marker+']),'+guide+' ['+marker+'="path"] > :not(['+marker+'])');
-    add(true,row,'display:block!important;margin:0 12px!important;padding:0!important');
-    add(true,row+' > a','padding-inline-start:12px!important');
-    add(true,row+' :is(#connector,#line,#expand-button,#collapse-button,#expand-icon,#collapse-icon,button[aria-expanded])');
+    // YouTube paints a curved tree connector on the items container. Target
+    // that decoration only. The rows' own pseudo-elements paint selection.
+    add(true,guide+' #section-items['+marker+'="path"]::before','content:none!important');
+    add(true,guide+' #section-items-wrapper['+marker+'="path"]','visibility:visible!important');
+    add(true,row,'display:block!important;margin:0 12px!important;width:auto!important;padding:0!important;opacity:1!important');
+    // Native paper items already provide 12px of padding. Add it only for
+    // plain anchors, including direct links without a renderer.
+    const link = ':is('+row+':is(a),'+row+' a[href])';
+    add(true,link,'display:flex!important;align-items:center!important;box-sizing:border-box!important;min-height:var(--paper-item-min-height,40px)!important;padding-inline:12px!important');
+    add(true,link+':has(tp-yt-paper-item)','padding-inline:0!important');
+    add(true,link+' tp-yt-paper-item','padding-inline:12px!important');
+    add(true,row+'[is-header] .guide-icon','display:inline-flex!important');
+    add(true,row+'[is-header] tp-yt-paper-item:not(:has(.guide-icon,yt-img-shadow)) .title','margin-inline-start:48px!important');
+    add(true,row+'[is-header] .title','font-size:1.4rem!important;line-height:2rem!important;font-weight:400!important');
+    add(true,row+' :is(#connector,#line,#expand-button,#collapse-button,#expand-icon,#collapse-icon,#expander-collapser-button,.arrow-icon)');
+    add(true,row+' :is(button,[role=button])[aria-expanded]:not(a):not(:has(a[href]))');
     primary.forEach((key,i) => add(true,guide+' ['+marker+'="'+key+'"]','order:'+(i-primary.length)+'!important'));
   }
   function syncGuide() {
@@ -9791,12 +9824,13 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
         for (const stale of sections.querySelectorAll('['+marker+']')) stale.removeAttribute(marker);
         continue;
       }
+      for (const stale of sections.querySelectorAll('[data-ytms-subscriptions-restore]')) stale.removeAttribute('data-ytms-subscriptions-restore');
       guideRoots.add(sections);
       next.set(sections,'root');
       for (const [key,anchor] of links) {
         if (!(primary.includes(key) ? p[key] : selectedExtras.has(key))) continue;
         const entry = anchor.closest('ytd-guide-entry-renderer');
-        const node = entry && !entry.querySelector('ytd-guide-entry-renderer') ? entry : anchor;
+        const node = entry && !entry.querySelector('ytd-guide-entry-renderer') && entry.querySelectorAll('a[href]').length === 1 ? entry : anchor;
         next.set(node,primary.includes(key) ? key : 'extra');
         for (let parent=node.parentElement; parent && parent!==sections; parent=parent.parentElement) next.set(parent,'path');
       }
@@ -10017,6 +10051,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   function syncSubscriptionsLink() {
     const found = new Set();
     if (p.restoreSubscriptionsLink) for (const anchor of document.querySelectorAll('ytd-guide-renderer a[href="/feed/subscriptions"],ytd-mini-guide-renderer a[href="/feed/subscriptions"]')) {
+      if (compactGuide && anchor.closest(guide)) continue;
       for (const node of [anchor.closest('ytd-guide-entry-renderer,ytd-mini-guide-entry-renderer'),anchor.closest('ytd-guide-section-renderer')]) if (node) { found.add(node); restoredNavigation.add(node); if (node.getAttribute('data-ytms-subscriptions-restore') !== '1') node.setAttribute('data-ytms-subscriptions-restore','1'); }
     }
     for (const node of restoredNavigation) if (!found.has(node)) { if (node.getAttribute('data-ytms-subscriptions-restore') === '1') node.removeAttribute('data-ytms-subscriptions-restore'); restoredNavigation.delete(node); }
@@ -10122,6 +10157,23 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       node.nodeType === 1 && (node.matches(filmStructure) || node.querySelector(filmStructure)));
   }
   // When only sidebar work is needed, skip the feed and player mutation paths.
+  const guideAttributes = ['href','hidden','inert','aria-hidden','id'];
+  const addsGuide = node => node.nodeType === 1 && (node.matches('ytd-guide-renderer') ||
+    (node.firstElementChild && node.querySelector('ytd-guide-renderer')));
+  function changesGuide(m) {
+    if (m.type === 'attributes') {
+      if (m.attributeName === 'id') return guideRoots.has(m.target) || (m.target.id === 'sections' && m.target.closest('ytd-guide-renderer'));
+      return guideAttributes.includes(m.attributeName) && m.target.closest('ytd-guide-renderer #sections');
+    }
+    if (m.type !== 'childList') return false;
+    if (!m.target.closest?.('ytd-guide-renderer')) return false;
+    const element = node => node.nodeType === 1;
+    if (m.target.closest('#sections')) {
+      return Array.prototype.some.call(m.addedNodes,element) || Array.prototype.some.call(m.removedNodes,element);
+    }
+    return Array.prototype.some.call(m.addedNodes,node => element(node) &&
+      (node.id === 'sections' || (node.firstElementChild && node.querySelector('#sections'))));
+  }
   let guideOnly = false;
   const observer = new MutationObserver(mutations => {
     for (const sections of guideRoots) {
@@ -10129,8 +10181,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     }
     if (guideOnly) {
       for (const m of mutations) {
-        if (m.target.closest?.('ytd-guide-renderer') ||
-            [...m.addedNodes].some(n => n.nodeType === 1 && (n.matches('ytd-guide-renderer') || n.querySelector('ytd-guide-renderer')))) {
+        if (changesGuide(m) || Array.prototype.some.call(m.addedNodes,addsGuide)) {
           guideDirty = true;
           schedule(false);
           break;
@@ -10201,14 +10252,14 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
         pendingCards.add(card); changed = true;
       }
       if (scope.isNavigation) {
-        if (compactGuide && (m.type === 'childList' || m.attributeName === 'href') && el.closest('ytd-guide-renderer')) guideDirty = true;
+        if (compactGuide && !guideDirty && changesGuide(m)) guideDirty = true;
         changed = true;
       }
       for (const node of m.addedNodes) if (node.nodeType === 1) {
         if (feedIsEligible && node.matches(cardSelector)) { const card = canonicalCard(node); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
         if (feedIsEligible) for (const child of node.querySelectorAll(cardSelector)) { const card = canonicalCard(child); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
-        if (compactGuide && !guideDirty && (node.matches('ytd-guide-renderer') || node.querySelector('ytd-guide-renderer'))) guideDirty = true;
-        if (node.matches('ytd-browse,ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || node.querySelector('ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab')) changed = true;
+        if (compactGuide && !guideDirty && addsGuide(node)) guideDirty = true;
+        if (node.matches('ytd-browse,ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || (node.firstElementChild && node.querySelector('ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab'))) changed = true;
         if (p.hideAIChapters && node.querySelector('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) changed = true;
         if (onSearch && (node.matches(searchAiSurfaces) || node.querySelector(searchAiSurfaces))) changed = true;
       }
@@ -10231,7 +10282,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const nextGuideOnly = Boolean(compactGuide && !full);
     if (observerActive && guideOnly !== nextGuideOnly) { observer.disconnect(); observerActive = false; }
     guideOnly = nextGuideOnly;
-    if (needed && !observerActive) { observer.observe(root,guideOnly ? {subtree:true,childList:true,attributes:true,attributeFilter:['href']} : {subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
+    if (needed && !observerActive) { observer.observe(root,guideOnly ? {subtree:true,childList:true,attributes:true,attributeFilter:guideAttributes} : {subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href',...(compactGuide ? ['aria-hidden','id'] : []),'aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
     else if (!needed && observerActive) { observer.disconnect(); observerActive = false; }
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };
@@ -30448,7 +30499,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.101",
+    "Suite Settings v1.103",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -30778,10 +30829,25 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             extras.replaceChildren();
             const note = document.createElement('p');
             note.className = 'section-note';
-            note.textContent = links.size ? 'Additional links loaded by YouTube. Select each shortcut or channel to include in the flat sidebar.' :
+            const instructions = links.size ? 'With Tidy extra sidebar sections on, select each shortcut or channel to include. These choices take priority over native group filters.' :
               'Open the full YouTube sidebar, then reopen this section to choose additional links.';
+            note.textContent = instructions;
             extras.append(note);
             const selected = new Set(draft.sidebarExtras.match(/.{12}/g));
+            const unavailable = [...selected].filter(id => !links.has(id));
+            if (unavailable.length) {
+              const clear = document.createElement('button');
+              clear.type = 'button'; clear.className = 'text-button outlined-button';
+              clear.textContent = 'Deselect links not currently loaded (' + unavailable.length + ')';
+              clear.addEventListener('click', event => {
+                if (!event.isTrusted) return;
+                for (const id of unavailable) selected.delete(id);
+                draft.sidebarExtras = [...selected].sort().join('');
+                note.textContent = instructions;
+                clear.remove(); markDraftChanged();
+              });
+              extras.append(clear);
+            }
             for (const [id, title] of links) {
               const row = document.createElement('div'); row.className = 'row';
               const label = document.createElement('label'); label.textContent = title;
@@ -30794,6 +30860,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 if (input.checked && selected.size >= 170) {
                   input.checked = false; note.textContent = 'Remove another selection before adding more links.'; return;
                 }
+                note.textContent = instructions;
                 if (input.checked) selected.add(id); else selected.delete(id);
                 draft.sidebarExtras = [...selected].sort().join('');
               });
@@ -31534,6 +31601,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           function reviewValue(key, value) {
             if (typeof value === 'boolean') return value ? 'On' : 'Off';
+            if (key === 'sidebarExtras') {
+              const ids = new Set(value.match(/.{12}/g));
+              const count = ids.size + (ids.size === 1 ? ' link' : ' links');
+              if (value === saved.sidebarExtras) return count;
+              const before = new Set(saved.sidebarExtras.match(/.{12}/g));
+              const added = [...ids].filter(id => !before.has(id)).length;
+              return count + ' (' + added + ' added, ' + (before.size + added - ids.size) + ' removed)';
+            }
             if (key === 'miniplayerWidth') return validSizeWidth(value) ? value + ' px' : 'Invalid width';
             const control = $(preferenceControlIds[key] || key);
             if (control?.options) return [...control.options].find(option => option.value === value)?.textContent || 'Unknown';

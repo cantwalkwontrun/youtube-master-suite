@@ -115,7 +115,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
   const marker = 'data-ytms-guide';
   const guide = 'html ytd-guide-renderer #sections['+marker+'="root"]';
   const row = guide+' ['+marker+']:not(['+marker+'="path"])';
-  const primary = ['sidebarHome','sidebarHistory','sidebarPlaylists','sidebarWatchLater','restoreSubscriptionsLink'];
+  const primary = ['sidebarHome','sidebarHistory','sidebarPlaylists','sidebarWatchLater','sidebarSubscriptions'];
   const selectedExtras = new Set(p.sidebarExtras?.match(/.{12}/g));
   const marked = new Set(), guideRoots = new Set();
   let guideDirty = true;
@@ -123,9 +123,22 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     add(true,guide,'display:flex!important;flex-direction:column!important');
     add(true,guide+' ['+marker+'="path"]','display:contents!important');
     add(true,guide+' > :not(['+marker+']),'+guide+' ['+marker+'="path"] > :not(['+marker+'])');
-    add(true,row,'display:block!important;margin:0 12px!important;padding:0!important');
-    add(true,row+' > a','padding-inline-start:12px!important');
-    add(true,row+' :is(#connector,#line,#expand-button,#collapse-button,#expand-icon,#collapse-icon,button[aria-expanded])');
+    // YouTube paints a curved tree connector on the items container. Target
+    // that decoration only. The rows' own pseudo-elements paint selection.
+    add(true,guide+' #section-items['+marker+'="path"]::before','content:none!important');
+    add(true,guide+' #section-items-wrapper['+marker+'="path"]','visibility:visible!important');
+    add(true,row,'display:block!important;margin:0 12px!important;width:auto!important;padding:0!important;opacity:1!important');
+    // Native paper items already provide 12px of padding. Add it only for
+    // plain anchors, including direct links without a renderer.
+    const link = ':is('+row+':is(a),'+row+' a[href])';
+    add(true,link,'display:flex!important;align-items:center!important;box-sizing:border-box!important;min-height:var(--paper-item-min-height,40px)!important;padding-inline:12px!important');
+    add(true,link+':has(tp-yt-paper-item)','padding-inline:0!important');
+    add(true,link+' tp-yt-paper-item','padding-inline:12px!important');
+    add(true,row+'[is-header] .guide-icon','display:inline-flex!important');
+    add(true,row+'[is-header] tp-yt-paper-item:not(:has(.guide-icon,yt-img-shadow)) .title','margin-inline-start:48px!important');
+    add(true,row+'[is-header] .title','font-size:1.4rem!important;line-height:2rem!important;font-weight:400!important');
+    add(true,row+' :is(#connector,#line,#expand-button,#collapse-button,#expand-icon,#collapse-icon,#expander-collapser-button,.arrow-icon)');
+    add(true,row+' :is(button,[role=button])[aria-expanded]:not(a):not(:has(a[href]))');
     primary.forEach((key,i) => add(true,guide+' ['+marker+'="'+key+'"]','order:'+(i-primary.length)+'!important'));
   }
   function syncGuide() {
@@ -141,12 +154,13 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
         for (const stale of sections.querySelectorAll('['+marker+']')) stale.removeAttribute(marker);
         continue;
       }
+      for (const stale of sections.querySelectorAll('[data-ytms-subscriptions-restore]')) stale.removeAttribute('data-ytms-subscriptions-restore');
       guideRoots.add(sections);
       next.set(sections,'root');
       for (const [key,anchor] of links) {
         if (!(primary.includes(key) ? p[key] : selectedExtras.has(key))) continue;
         const entry = anchor.closest('ytd-guide-entry-renderer');
-        const node = entry && !entry.querySelector('ytd-guide-entry-renderer') ? entry : anchor;
+        const node = entry && !entry.querySelector('ytd-guide-entry-renderer') && entry.querySelectorAll('a[href]').length === 1 ? entry : anchor;
         next.set(node,primary.includes(key) ? key : 'extra');
         for (let parent=node.parentElement; parent && parent!==sections; parent=parent.parentElement) next.set(parent,'path');
       }
@@ -367,6 +381,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
   function syncSubscriptionsLink() {
     const found = new Set();
     if (p.restoreSubscriptionsLink) for (const anchor of document.querySelectorAll('ytd-guide-renderer a[href="/feed/subscriptions"],ytd-mini-guide-renderer a[href="/feed/subscriptions"]')) {
+      if (compactGuide && anchor.closest(guide)) continue;
       for (const node of [anchor.closest('ytd-guide-entry-renderer,ytd-mini-guide-entry-renderer'),anchor.closest('ytd-guide-section-renderer')]) if (node) { found.add(node); restoredNavigation.add(node); if (node.getAttribute('data-ytms-subscriptions-restore') !== '1') node.setAttribute('data-ytms-subscriptions-restore','1'); }
     }
     for (const node of restoredNavigation) if (!found.has(node)) { if (node.getAttribute('data-ytms-subscriptions-restore') === '1') node.removeAttribute('data-ytms-subscriptions-restore'); restoredNavigation.delete(node); }
@@ -472,6 +487,23 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
       node.nodeType === 1 && (node.matches(filmStructure) || node.querySelector(filmStructure)));
   }
   // When only sidebar work is needed, skip the feed and player mutation paths.
+  const guideAttributes = ['href','hidden','inert','aria-hidden','id'];
+  const addsGuide = node => node.nodeType === 1 && (node.matches('ytd-guide-renderer') ||
+    (node.firstElementChild && node.querySelector('ytd-guide-renderer')));
+  function changesGuide(m) {
+    if (m.type === 'attributes') {
+      if (m.attributeName === 'id') return guideRoots.has(m.target) || (m.target.id === 'sections' && m.target.closest('ytd-guide-renderer'));
+      return guideAttributes.includes(m.attributeName) && m.target.closest('ytd-guide-renderer #sections');
+    }
+    if (m.type !== 'childList') return false;
+    if (!m.target.closest?.('ytd-guide-renderer')) return false;
+    const element = node => node.nodeType === 1;
+    if (m.target.closest('#sections')) {
+      return Array.prototype.some.call(m.addedNodes,element) || Array.prototype.some.call(m.removedNodes,element);
+    }
+    return Array.prototype.some.call(m.addedNodes,node => element(node) &&
+      (node.id === 'sections' || (node.firstElementChild && node.querySelector('#sections'))));
+  }
   let guideOnly = false;
   const observer = new MutationObserver(mutations => {
     for (const sections of guideRoots) {
@@ -479,8 +511,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     }
     if (guideOnly) {
       for (const m of mutations) {
-        if (m.target.closest?.('ytd-guide-renderer') ||
-            [...m.addedNodes].some(n => n.nodeType === 1 && (n.matches('ytd-guide-renderer') || n.querySelector('ytd-guide-renderer')))) {
+        if (changesGuide(m) || Array.prototype.some.call(m.addedNodes,addsGuide)) {
           guideDirty = true;
           schedule(false);
           break;
@@ -551,14 +582,14 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
         pendingCards.add(card); changed = true;
       }
       if (scope.isNavigation) {
-        if (compactGuide && (m.type === 'childList' || m.attributeName === 'href') && el.closest('ytd-guide-renderer')) guideDirty = true;
+        if (compactGuide && !guideDirty && changesGuide(m)) guideDirty = true;
         changed = true;
       }
       for (const node of m.addedNodes) if (node.nodeType === 1) {
         if (feedIsEligible && node.matches(cardSelector)) { const card = canonicalCard(node); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
         if (feedIsEligible) for (const child of node.querySelectorAll(cardSelector)) { const card = canonicalCard(child); if (card) { filmResults.delete(card); pendingCards.add(card); } changed = true; }
-        if (compactGuide && !guideDirty && (node.matches('ytd-guide-renderer') || node.querySelector('ytd-guide-renderer'))) guideDirty = true;
-        if (node.matches('ytd-browse,ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || node.querySelector('ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab')) changed = true;
+        if (compactGuide && !guideDirty && addsGuide(node)) guideDirty = true;
+        if (node.matches('ytd-browse,ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || (node.firstElementChild && node.querySelector('ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab'))) changed = true;
         if (p.hideAIChapters && node.querySelector('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) changed = true;
         if (onSearch && (node.matches(searchAiSurfaces) || node.querySelector(searchAiSurfaces))) changed = true;
       }
@@ -581,7 +612,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     const nextGuideOnly = Boolean(compactGuide && !full);
     if (observerActive && guideOnly !== nextGuideOnly) { observer.disconnect(); observerActive = false; }
     guideOnly = nextGuideOnly;
-    if (needed && !observerActive) { observer.observe(root,guideOnly ? {subtree:true,childList:true,attributes:true,attributeFilter:['href']} : {subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href','aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
+    if (needed && !observerActive) { observer.observe(root,guideOnly ? {subtree:true,childList:true,attributes:true,attributeFilter:guideAttributes} : {subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href',...(compactGuide ? ['aria-hidden','id'] : []),'aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
     else if (!needed && observerActive) { observer.disconnect(); observerActive = false; }
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };

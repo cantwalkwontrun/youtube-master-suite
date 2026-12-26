@@ -383,7 +383,7 @@ export function createFeatureCatalogue() {
     "tab": "interface",
     "section": "Sidebar",
     "label": "Hide sidebar subscription list",
-    "description": "Hide the native subscription-channel list in the sidebar while preserving the Subscriptions navigation link.",
+    "description": "Hide channels in native sidebar groups while keeping the Subscriptions link. The flat sidebar uses your individual choices.",
     "default": false
   },
   {
@@ -391,7 +391,7 @@ export function createFeatureCatalogue() {
     "tab": "interface",
     "section": "Sidebar",
     "label": "Hide Explore link",
-    "description": "Hide the native Explore navigation entry.",
+    "description": "Hide Explore in native sidebar groups. The flat sidebar uses your individual choices.",
     "default": false
   },
   {
@@ -406,8 +406,8 @@ export function createFeatureCatalogue() {
     "key": "restoreSubscriptionsLink",
     "tab": "interface",
     "section": "Sidebar",
-    "label": "Restore Subscriptions link",
-    "description": "Show the existing native Subscriptions navigation entry where the current layout hides it. No fake entry is created.",
+    "label": "Restore Subscriptions in native groups",
+    "description": "Restore the link in the native or mini sidebar. The flat sidebar has its own Show Subscriptions switch.",
     "default": false
   },
   {
@@ -625,6 +625,10 @@ export function createFeatureCatalogue() {
   {
     "key": "sidebarWatchLater", "tab": "interface", "section": "Sidebar",
     "label": "Show Watch Later", "description": "Include Watch Later in the flat sidebar.", "default": true
+  },
+  {
+    "key": "sidebarSubscriptions", "tab": "interface", "section": "Sidebar",
+    "label": "Show Subscriptions", "description": "Include the Subscriptions link after Watch Later without adding the channel list.", "default": true
   },
   {
     "key": "hideGuideFooter",

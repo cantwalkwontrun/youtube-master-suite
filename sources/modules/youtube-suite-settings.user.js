@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.101
+// @version      1.103
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -331,10 +331,25 @@
       extras.replaceChildren();
       const note = document.createElement('p');
       note.className = 'section-note';
-      note.textContent = links.size ? 'Additional links loaded by YouTube. Select each shortcut or channel to include in the flat sidebar.' :
+      const instructions = links.size ? 'With Tidy extra sidebar sections on, select each shortcut or channel to include. These choices take priority over native group filters.' :
         'Open the full YouTube sidebar, then reopen this section to choose additional links.';
+      note.textContent = instructions;
       extras.append(note);
       const selected = new Set(draft.sidebarExtras.match(/.{12}/g));
+      const unavailable = [...selected].filter(id => !links.has(id));
+      if (unavailable.length) {
+        const clear = document.createElement('button');
+        clear.type = 'button'; clear.className = 'text-button outlined-button';
+        clear.textContent = 'Deselect links not currently loaded (' + unavailable.length + ')';
+        clear.addEventListener('click', event => {
+          if (!event.isTrusted) return;
+          for (const id of unavailable) selected.delete(id);
+          draft.sidebarExtras = [...selected].sort().join('');
+          note.textContent = instructions;
+          clear.remove(); markDraftChanged();
+        });
+        extras.append(clear);
+      }
       for (const [id, title] of links) {
         const row = document.createElement('div'); row.className = 'row';
         const label = document.createElement('label'); label.textContent = title;
@@ -347,6 +362,7 @@
           if (input.checked && selected.size >= 170) {
             input.checked = false; note.textContent = 'Remove another selection before adding more links.'; return;
           }
+          note.textContent = instructions;
           if (input.checked) selected.add(id); else selected.delete(id);
           draft.sidebarExtras = [...selected].sort().join('');
         });
@@ -1087,6 +1103,14 @@
     }
     function reviewValue(key, value) {
       if (typeof value === 'boolean') return value ? 'On' : 'Off';
+      if (key === 'sidebarExtras') {
+        const ids = new Set(value.match(/.{12}/g));
+        const count = ids.size + (ids.size === 1 ? ' link' : ' links');
+        if (value === saved.sidebarExtras) return count;
+        const before = new Set(saved.sidebarExtras.match(/.{12}/g));
+        const added = [...ids].filter(id => !before.has(id)).length;
+        return count + ' (' + added + ' added, ' + (before.size + added - ids.size) + ' removed)';
+      }
       if (key === 'miniplayerWidth') return validSizeWidth(value) ? value + ' px' : 'Invalid width';
       const control = $(preferenceControlIds[key] || key);
       if (control?.options) return [...control.options].find(option => option.value === value)?.textContent || 'Unknown';

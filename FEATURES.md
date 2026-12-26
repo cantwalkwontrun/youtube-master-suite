@@ -129,10 +129,10 @@ Compact queues retain the native corner alignment, including the bottom inset. N
 | interface / Page appearance | Hide Open app prompts | Off | Hide native prompts to open the YouTube app. |
 | feed / Feed layout | Hide view-count icon | Off | Hide the decorative view-count icon on supported native cards. |
 | feed / Feed layout | View counts on a separate line | Off | Place native view metadata on its own line in supported feed cards. |
-| interface / Sidebar | Hide sidebar subscription list | Off | Hide the native subscription-channel list in the sidebar while preserving the Subscriptions navigation link. |
-| interface / Sidebar | Hide Explore link | Off | Hide the native Explore navigation entry. |
+| interface / Sidebar | Hide sidebar subscription list | Off | Hide channels in native sidebar groups while keeping the Subscriptions link. The flat sidebar uses your individual choices. |
+| interface / Sidebar | Hide Explore link | Off | Hide Explore in native sidebar groups. The flat sidebar uses your individual choices. |
 | feed / Feed layout | Hide Subscriptions channel strip | Off | Hide the horizontal channel selector on the Subscriptions feed. |
-| interface / Sidebar | Restore Subscriptions link | Off | Show the existing native Subscriptions navigation entry where the current layout hides it. No fake entry is created. |
+| interface / Sidebar | Restore Subscriptions in native groups | Off | Restore the link in the native or mini sidebar. The flat sidebar has its own Show Subscriptions switch. |
 | layout / Channel pages | Open channel Videos tab | Off | Use the channel’s existing Videos tab when opening its main page. |
 | layout / Channel pages | Pause automatic channel trailers | Off | Pause an automatically started channel trailer once, before user interaction. Manual playback is respected. |
 | layout / Channel pages | Hide channel banner | Off | Hide the native channel banner without removing channel controls. |
@@ -158,8 +158,8 @@ Compact queues retain the native corner alignment, including the bottom inset. N
 | interface / Header cleanup | Hide Voice search button | On | Hide the native header Voice search button. |
 | interface / Header cleanup | Hide Create button | On | Hide the native Create or upload button. |
 | interface / Sidebar | Tidy extra sidebar sections | On | Show a flat desktop list when YouTube supplies library links. Turn off to use native groups. |
-| interface / Sidebar | Show Home, History, Playlists and Watch Later | On | Each link has its own switch. The list keeps this order when YouTube moves sections. |
-| interface / Sidebar | Additional sidebar links | Off | Select individual shortcuts and channels currently loaded in the full guide. Use Restore Subscriptions link for the main Subscriptions shortcut. Save and reload to apply. |
+| interface / Sidebar | Show Home, History, Playlists, Watch Later and Subscriptions | On | Each link has its own switch. The list keeps this order when YouTube moves sections. |
+| interface / Sidebar | Additional sidebar links | Off | Select individual shortcuts and channels currently loaded in the full guide. Save and reload to apply. |
 | interface / Sidebar | Hide sidebar footer | On | Hide the native guide footer links. |
 | feed / Feed cleanup | Hide rich feed shelves | On | Hide native rich-section shelves. Turn this off to retain shelves alongside individual card filters. |
 | feed / Feed cleanup | Hide feed nudges | On | Hide native recommendation nudges and prompt shelves. |
