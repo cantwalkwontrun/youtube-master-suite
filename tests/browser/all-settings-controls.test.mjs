@@ -45,6 +45,12 @@ test('every scalar setting exposes its declared choices and saves each through i
   t.after(async () => { try { assert.deepEqual(errors, []); } finally { await context.close(); } });
   await page.goto(address);
   await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true, errors });
+  // Additional sidebar switches are populated from the loaded desktop guide.
+  await page.evaluate(() => {
+    const guide = document.createElement('ytd-guide-renderer');
+    guide.innerHTML = '<div id="sections"><a href="/@fixture">Fixture channel</a></div>';
+    document.querySelector('ytd-app').append(guide);
+  });
   await page.locator('#ytms-settings-button').click();
   const stored = () => page.evaluate(key => JSON.parse(fixtureStorage.getItem(key)).values, settings.key);
   async function control(key) {
@@ -77,6 +83,16 @@ test('every scalar setting exposes its declared choices and saves each through i
     for (const [dependency, value] of Object.entries(prerequisites[key] || {})) await change(dependency, value);
     const field = await control(key);
     assert.equal(await field.isEnabled(), true, `${key}: prerequisites expose an editable control`);
+    if (key === 'sidebarExtras') {
+      const toggle = field.getByRole('switch', { name: 'Fixture channel', exact: true });
+      await toggle.check();
+      await saveFixtureSettings(page);
+      assert.match((await stored())[key], /^[0-9a-f]{12}$/);
+      await toggle.uncheck();
+      await saveFixtureSettings(page);
+      assert.equal((await stored())[key], '');
+      return;
+    }
     const fallback = defaults[key];
     const choices = typeof fallback === 'boolean' ? [false, true]
       : key === 'miniplayerWidth' ? [320, 720, 1200]
