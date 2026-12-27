@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { before, after, test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { classifyCatalogueFilm } from '../../sources/catalogue-film.mjs';
+import { badgeVisible, classifyCatalogueFilm } from '../../sources/catalogue-film.mjs';
 import { installDiscoveryControls } from '../../sources/discovery-controls.mjs';
 import { launchFixtureBrowser } from './fixture-browser.mjs';
 let browser, browserLaunch;
@@ -24,7 +24,8 @@ async function open(t, prefs = {}, path = '/') {
   const errors = []; page.on('pageerror',e=>errors.push(e.message));
   t.after(async()=>{try{assert.deepEqual(errors,[]);}finally{await context.close();}});
   await page.goto(url);
-  await page.evaluate(({source,prefs,classifier})=>{
+  await page.evaluate(({source,prefs,classifier,badge})=>{
+    window.badgeVisible = (0,eval)("("+badge+")");
     window.discoveryPrefs = prefs; window.observerCounts={constructed:0,observed:0,disconnected:0};
     class CountedObserver extends MutationObserver {
       constructor(callback){super(callback);observerCounts.constructed++;}
@@ -44,7 +45,7 @@ async function open(t, prefs = {}, path = '/') {
       const ryd=document.createElement('span');ryd.id='return-youtube-dislike';ryd.textContent='42';
       content.append(link,meta,nativeBadge,custom,ryd);if(collaboration)card.setAttribute('is-collaboration','');card.append(content);document.querySelector('#contents').append(card);return card;
     };
-  },{source:installDiscoveryControls.toString(),prefs,classifier:classifyCatalogueFilm.toString()});
+  },{source:installDiscoveryControls.toString(),prefs,badge:badgeVisible.toString(),classifier:classifyCatalogueFilm.toString()});
   return page;
 }
 async function settle(page) {

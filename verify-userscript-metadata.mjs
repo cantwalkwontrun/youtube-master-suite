@@ -1,6 +1,12 @@
 // Language: en-GB. Explicit release-permission boundary; not a privacy audit.
 import assert from "node:assert/strict";
 
+export function extractMetadata(source, field) {
+  const match = source.match(new RegExp(`^//\\s+@${field}\\s+(.+)$`, "m"));
+  if (!match) throw new Error(`Missing @${field} metadata`);
+  return match[1].trim();
+}
+
 export function verifyMasterMetadata(source) {
   const block = source.match(/^(?:\uFEFF)?\/\/ ==UserScript==\r?\n([\s\S]*?)\r?\n\/\/ ==\/UserScript==[ \t]*(?:\r?\n|$)/);
   assert(block, "The master userscript must begin with its metadata block");

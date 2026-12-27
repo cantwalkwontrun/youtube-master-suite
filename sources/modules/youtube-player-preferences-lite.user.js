@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.167
+// @version      1.168
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -888,7 +888,7 @@
     return true;
   }
 
-  function getStreamCardState(card) {
+  function getStreamCardState(card, fields) {
     if (!card || !isStreamFilterRoute() || isExcludedSurface(card, true)) return "";
     const badgeState = value => {
       const text = String(value || "").replace(/\s+/g, " ").trim();
@@ -904,7 +904,8 @@
         if (state) domStates.add(state);
       }
     }
-    const metadata = Array.from(card.querySelectorAll(STREAM_METADATA_SELECTOR)).slice(0, 16)
+    const metadata = (fields ? fields.filter(field => field.matches(STREAM_METADATA_SELECTOR)) :
+      Array.from(card.querySelectorAll(STREAM_METADATA_SELECTOR))).slice(0, 16)
       .filter(field => isCardEvidence(field, card)).map(getElementText);
     const archived = text => /^(?:Streamed|Premiered)\s+(?:\d|yesterday\b|on\b)/i.test(text);
     // Explicit completed-stream metadata keeps recycled stale LIVE badges open.
@@ -972,14 +973,6 @@
     return !archivedModel && modelStates.size === 1 ? [...modelStates][0] : "";
   }
 
-  function isUpcomingStreamCard(card) {
-    return getStreamCardState(card) === "upcoming";
-  }
-
-  function isLiveStreamCard(card) {
-    return getStreamCardState(card) === "live";
-  }
-
   function setCardHidden(container, datasetKey, hidden) {
     if (hidden) {
       if (container.dataset[datasetKey] !== "1") {
@@ -1034,29 +1027,31 @@
     }
   }
 
-  function hideUpcomingStreams(root = document) {
-    hideMatchingCards(
-      root,
-      CONFIG.hideUpcomingStreams && isFeedFilterEnabled("upcomingStreams"),
-      UPCOMING_STREAM_SCAN_SELECTOR,
-      "ytpplUpcomingHidden",
-      isUpcomingStreamCard,
-    );
+  // Keep evidence local to one synchronous feed pass. YouTube reuses cards.
+  function streamState(card, pass) {
+    if (!pass.states.has(card)) {
+      if (pass.paid) pass.fields.set(card, Array.from(card.querySelectorAll(PAY_TO_WATCH_TEXT_SELECTOR)));
+      pass.states.set(card, getStreamCardState(card, pass.fields.get(card)));
+    }
+    return pass.states.get(card);
   }
 
-  function hideLiveVideos(root = document) {
-    const enabled = CONFIG.hideLiveVideos && isFeedFilterEnabled("liveVideos");
-    hideMatchingCards(root, enabled, enabled ? UPCOMING_STREAM_SCAN_SELECTOR : '[data-ytppl-live-hidden="1"]',
-      "ytpplLiveHidden", isLiveStreamCard);
+  function hideUpcomingStreams(root, pass) {
+    hideMatchingCards(root, CONFIG.hideUpcomingStreams && isFeedFilterEnabled("upcomingStreams"),
+      UPCOMING_STREAM_SCAN_SELECTOR, "ytpplUpcomingHidden", card => streamState(card, pass) === "upcoming");
   }
 
-  function hasPayToWatchText(card) {
+  function hideLiveVideos(root, pass) {
+    hideMatchingCards(root, CONFIG.hideLiveVideos && isFeedFilterEnabled("liveVideos"),
+      UPCOMING_STREAM_SCAN_SELECTOR, "ytpplLiveHidden", card => streamState(card, pass) === "live");
+  }
+
+  function hasPayToWatchText(card, fields) {
     const candidates = new Set();
     if (card.matches(PAY_TO_WATCH_TEXT_SELECTOR)) {
       candidates.add(card);
     }
-    card
-      .querySelectorAll(PAY_TO_WATCH_TEXT_SELECTOR)
+    (fields || card.querySelectorAll(PAY_TO_WATCH_TEXT_SELECTOR))
       .forEach((el) => candidates.add(el));
 
     return Array.from(candidates).some((el) => {
@@ -1070,20 +1065,20 @@
     });
   }
 
-  function isPayToWatchCard(card) {
+  function isPayToWatchCard(card, fields) {
     if (!card || isExcludedSurface(card, true)) {
       return false;
     }
-    return hasPayToWatchText(card);
+    return hasPayToWatchText(card, fields);
   }
 
-  function hidePayToWatchCards(root = document) {
+  function hidePayToWatchCards(root, pass) {
     hideMatchingCards(
       root,
-      CONFIG.hidePayToWatchCards && isFeedFilterEnabled("payToWatchCards"),
+      pass.paid,
       PAY_TO_WATCH_SCAN_SELECTOR,
       "ytpplPayToWatchHidden",
-      isPayToWatchCard,
+      card => isPayToWatchCard(card, pass.fields.get(card)),
     );
   }
 
@@ -1591,9 +1586,9 @@
     );
   }
 
-  function isConfiguredWatchActionMatch(actionElement, readLabels) {
+  function isConfiguredWatchActionMatch(actionElement, readLabels, rules = WATCH_ACTION_BUTTON_RULES) {
     let labels;
-    return WATCH_ACTION_BUTTON_RULES.some(({ configKey, label }) => {
+    return rules.some(({ configKey, label }) => {
       if (!CONFIG[configKey]) return false;
       labels ||= readLabels ? readLabels() : getWatchActionLabels(actionElement);
       return isWatchActionMatch(actionElement, label, labels);
@@ -1601,12 +1596,7 @@
   }
 
   function isConfiguredInlineWatchActionMatch(actionElement, readLabels) {
-    let labels;
-    return WATCH_ACTION_INLINE_BUTTON_RULES.some(({ configKey, label }) => {
-      if (!CONFIG[configKey]) return false;
-      labels ||= readLabels ? readLabels() : getWatchActionLabels(actionElement);
-      return isWatchActionMatch(actionElement, label, labels);
-    });
+    return isConfiguredWatchActionMatch(actionElement, readLabels, WATCH_ACTION_INLINE_BUTTON_RULES);
   }
 
   function hideWatchActionButtons(root = document) {
@@ -5056,9 +5046,13 @@
       }
     } else if (rootIntersectsSurface(root, FEED_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
       const feedApplyRoot = getFeedApplyRoot(root);
-      hideUpcomingStreams(feedApplyRoot);
-      hideLiveVideos(feedApplyRoot);
-      hidePayToWatchCards(feedApplyRoot);
+      const pass = {
+        paid: CONFIG.hidePayToWatchCards && isFeedFilterEnabled("payToWatchCards"),
+        states: new Map(), fields: new Map(),
+      };
+      hideUpcomingStreams(feedApplyRoot, pass);
+      hideLiveVideos(feedApplyRoot, pass);
+      hidePayToWatchCards(feedApplyRoot, pass);
       hideWatchedVideos(feedApplyRoot);
     }
     if (
@@ -5318,10 +5312,18 @@
     return Boolean(player?.closest("ytd-video-preview"));
   }
 
-  function addMutationApplyRoots(roots, mutation) {
+  function addMutationApplyRoots(roots, mutation, routedTargets) {
     // Ignore only known preview playback internals for preference routing.
     // Mirror/control discovery still receives the original mutation records.
+    if (mutation.type !== "childList" && routedTargets.has(mutation.target)) return;
     if (isPreviewPlaybackMutation(mutation)) return;
+    // A structural record may introduce a new surface even when its parent
+    // was already routed. Only deduplicate the parent fallback.
+    const routeTarget = () => {
+      if (routedTargets.has(mutation.target)) return;
+      routedTargets.add(mutation.target);
+      addScopedMutationRoot(roots, mutation.target);
+    };
     if (mutation.addedNodes && mutation.addedNodes.length) {
       let rootAdded = false;
 
@@ -5331,26 +5333,13 @@
         }
       });
 
-      if (!rootAdded) {
-        addScopedMutationRoot(roots, mutation.target);
-      }
+      if (!rootAdded) routeTarget();
       return;
     }
 
-    if (
-      mutation.type === "childList" &&
-      mutation.removedNodes &&
-      mutation.removedNodes.length
-    ) {
-      addScopedMutationRoot(roots, mutation.target);
-      return;
-    }
-
-    if (mutation.type !== "attributes" && mutation.type !== "characterData") {
-      return;
-    }
-
-    addScopedMutationRoot(roots, mutation.target);
+    if ((mutation.type === "childList" && mutation.removedNodes && mutation.removedNodes.length) ||
+        mutation.type === "attributes" ||
+        mutation.type === "characterData") routeTarget();
   }
 
   function nodeContainsWatchDynamicMutationRoot(node) {
@@ -6047,12 +6036,7 @@
         scheduleLiveChatCollapseAttempts();
       }
 
-      // Preference routing uses the target's current ancestry for ordinary
-      // mutations. Structural records still need their individual child lists.
-      if (mutation.type === 'childList' || !routedTargets.has(mutation.target)) {
-        addMutationApplyRoots(roots, mutation);
-        if (mutation.type !== 'childList') routedTargets.add(mutation.target);
-      }
+      addMutationApplyRoots(roots, mutation, routedTargets);
       watchDynamicRootsChanged ||=
         mutationChangesWatchDynamicRoots(mutation);
     }

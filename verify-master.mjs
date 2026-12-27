@@ -1240,7 +1240,7 @@ for (const cardOwnershipRequirement of [
   "const CARD_HIDE_ATTRIBUTES = Object.freeze({",
   'ytpplLiveHidden: "data-ytppl-live-hidden"',
   'hideLiveVideos: false',
-  'function hideLiveVideos(root = document)',
+  'function hideLiveVideos(root, pass)',
   "const closestMarkedCard = rootElement?.closest?.(markerSelector);",
   'feedFilterProfiles: {',
 ]) {
@@ -1370,7 +1370,7 @@ assert.match(
 );
 assert.match(
   playerPreferencesSource,
-  /function getFeedApplyRoot\(root\) \{[\s\S]+?closestElement\(applyRoot, UPCOMING_STREAM_SCAN_SELECTOR\)[\s\S]+?function applyDynamicPreferences[\s\S]+?const feedApplyRoot = getFeedApplyRoot\(root\);[\s\S]+?hideUpcomingStreams\(feedApplyRoot\);[\s\S]+?hideLiveVideos\(feedApplyRoot\);[\s\S]+?hidePayToWatchCards\(feedApplyRoot\);[\s\S]+?hideWatchedVideos\(feedApplyRoot\);/,
+  /function getFeedApplyRoot\(root\) \{[\s\S]+?closestElement\(applyRoot, UPCOMING_STREAM_SCAN_SELECTOR\)[\s\S]+?function applyDynamicPreferences[\s\S]+?const feedApplyRoot = getFeedApplyRoot\(root\);[\s\S]+?hideUpcomingStreams\(feedApplyRoot, pass\);[\s\S]+?hideLiveVideos\(feedApplyRoot, pass\);[\s\S]+?hidePayToWatchCards\(feedApplyRoot, pass\);[\s\S]+?hideWatchedVideos\(feedApplyRoot\);/,
   "Player Preferences feed filters must reconcile the enclosing card surface",
 );
 assert.match(

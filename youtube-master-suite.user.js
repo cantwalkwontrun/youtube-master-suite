@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.212
+// @version      1.2.213
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.212";
+  const MASTER_VERSION = "1.2.213";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -653,6 +653,52 @@
     targetObserver.disconnect();
     registrations.forEach(([target, options]) =>
       targetObserver.observe(target, options),
+    );
+  }
+
+  const isRenderedElement = (element) => {
+    if (
+      !element?.isConnected ||
+      element.hidden ||
+      element.getAttribute("aria-hidden") === "true"
+    ) {
+      return false;
+    }
+
+    try {
+      const style = getComputedStyle(element);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse"
+      ) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+
+    return (
+      typeof element.getClientRects !== "function" ||
+      element.getClientRects().length > 0
+    );
+  };
+  function selectWatchFlexy(isRenderedWatchFlexy) {
+    const playerFlexy = document
+      .querySelector("#movie_player")
+      ?.closest?.("ytd-watch-flexy");
+    if (isRenderedWatchFlexy(playerFlexy)) return playerFlexy;
+
+    const placeholderFlexy = document
+      .querySelector("#ytsmp-player-placeholder")
+      ?.closest?.("ytd-watch-flexy");
+    if (isRenderedWatchFlexy(placeholderFlexy)) return placeholderFlexy;
+
+    const flexies = Array.from(document.querySelectorAll("ytd-watch-flexy"));
+    return (
+      flexies.find(isRenderedWatchFlexy) ||
+      flexies.find((flexy) => flexy.isConnected) ||
+      null
     );
   }
 
@@ -1260,6 +1306,40 @@
     return true;
   }
 
+  const matchesQueueTarget = (target, id) => target && typeof target === 'object' &&
+      ('videoId' in target || 'videoIds' in target) &&
+      (!('videoId' in target) || target.videoId === id) &&
+      (!('videoIds' in target) || (Array.isArray(target.videoIds) && target.videoIds.length === 1 && target.videoIds[0] === id));
+  function badgeVisible(node, card) {
+  if (node.closest('[hidden]')) return false;
+  // Inspect just the badge branch. The suite can hide the entire card.
+  for (let el = node; el && el !== card; el = el.parentElement) {
+    const css = el.ownerDocument.defaultView.getComputedStyle(el);
+    if (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse') return false;
+  }
+  return true;
+}
+  function createJsonDownload(document) {
+  let url = null, timer = null;
+  const view = document.defaultView;
+  function clear() {
+    if (timer !== null) view.clearTimeout(timer);
+    if (url) view.URL.revokeObjectURL(url);
+    url = timer = null;
+  }
+  function save(parent, text, filename) {
+    clear();
+    url = view.URL.createObjectURL(new view.Blob([text], { type: 'application/json;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.hidden = true;
+    parent.append(link);
+    try { link.click(); } finally { link.remove(); }
+    timer = view.setTimeout(clear, 30000);
+  }
+  return { clear, save };
+}
   const createFeatureCatalogue = function createFeatureCatalogue() {
  const definitions = [
   {
@@ -4324,15 +4404,7 @@
 },
     classifyFilm: function classifyCatalogueFilm(card) {
   const selector = 'ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeText,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
-  const visibleBadge = node => {
-    if (node.closest('[hidden]')) return false;
-    // Inspect just the badge branch. The suite can hide the entire card.
-    for (let el = node; el && el !== card; el = el.parentElement) {
-      const css = el.ownerDocument.defaultView.getComputedStyle(el);
-      if (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse') return false;
-    }
-    return true;
-  };
+  const visibleBadge = node => badgeVisible(node, card);
   const labels = [...card.querySelectorAll(selector)].filter(visibleBadge).map(node => {
     if (!node.firstElementChild) return node.textContent.trim();
     const walker = node.ownerDocument.createTreeWalker(node, 4);
@@ -4453,7 +4525,7 @@
   const write = typeof options.write === 'function' ? options.write : callback => callback();
   let newRules = new WeakSet(), origin = null, editingRule = null;
   let importGeneration = 0, importToken = null, importText = null, updateImportPreview = null;
-  let downloadUrl = null, downloadTimer = null;
+  const jsonDownload = createJsonDownload(document);
   const rendered = new Map();
   const copy = rules => rules.map(rule => ({ ...rule }));
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -4485,16 +4557,11 @@
     transferRevision++;
     transferStatus.textContent = message; transferStatus.classList.toggle('ytms-transfer-error', error);
   }
-  function clearDownload() {
-    if (downloadTimer !== null) document.defaultView.clearTimeout(downloadTimer);
-    if (downloadUrl) document.defaultView.URL.revokeObjectURL(downloadUrl);
-    downloadUrl = null; downloadTimer = null;
-  }
   function clearTransfer(resetMode = false) {
     importGeneration++; importToken = null; importText = null; updateImportPreview = null;
     importFile.value = ''; importPreview.replaceChildren(); importPreview.hidden = true;
     if (resetMode) { importMode.value = 'merge'; transfer.open = false; }
-    setTransferStatus(''); clearDownload();
+    setTransferStatus(''); jsonDownload.clear();
   }
   function showImportPreview(result) {
     importToken = result.preview; importPreview.replaceChildren(); importPreview.hidden = false;
@@ -4636,15 +4703,9 @@
     const text = channelExport(event);
     if (!text) return;
     try {
-      clearDownload();
-      const view = document.defaultView;
-      downloadUrl = view.URL.createObjectURL(new view.Blob([text], { type: 'application/json;charset=utf-8' }));
-      const link = element('a', { href: downloadUrl, download: 'youtube-master-suite-channels.json', hidden: true });
-      dialog.append(link);
-      try { link.click(); } finally { link.remove(); }
-      downloadTimer = view.setTimeout(clearDownload, 30000);
+      jsonDownload.save(dialog, text, 'youtube-master-suite-channels.json');
       setTransferStatus('Download requested for saved filters. Check your browser downloads for youtube-master-suite-channels.json.');
-    } catch { clearDownload(); setTransferStatus('The channel export could not be downloaded. Browser file access may be restricted.', true); }
+    } catch { jsonDownload.clear(); setTransferStatus('The channel export could not be downloaded. Browser file access may be restricted.', true); }
   });
   function rowsForView() {
     const query = search.value.trim().toLocaleLowerCase('en-GB');
@@ -4992,10 +5053,7 @@
     const command = actions[0]?.addToPlaylistCommand;
     if (command?.listType !== 'PLAYLIST_EDIT_LIST_TYPE_QUEUE') return null;
     const id = command.videoId ?? command.videoIds?.[0];
-    const matches = target => target && typeof target === 'object' &&
-      ('videoId' in target || 'videoIds' in target) &&
-      (!('videoId' in target) || target.videoId === id) &&
-      (!('videoIds' in target) || (Array.isArray(target.videoIds) && target.videoIds.length === 1 && target.videoIds[0] === id));
+    const matches = target => matchesQueueTarget(target, id);
     // A contradictory queue endpoint vetoes the whole menu, even when a
     // second recognised queue action points to the expected video.
     return typeof id === 'string' && /^[\w-]{11}$/.test(id) && matches(command) &&
@@ -6452,16 +6510,10 @@
   let token = null;
   let updatePreview = null;
   let generation = 0;
-  let downloadUrl = null;
-  let downloadTimer = null;
+  const jsonDownload = createJsonDownload(document);
   let disposed = false;
   let restoring = false;
   const isActive = () => !disposed && (typeof hooks.isActive !== 'function' || hooks.isActive());
-  function clearDownload() {
-    if (downloadTimer !== null) document.defaultView.clearTimeout(downloadTimer);
-    if (downloadUrl) document.defaultView.URL.revokeObjectURL(downloadUrl);
-    downloadUrl = null; downloadTimer = null;
-  }
   function clearPreview() {
     generation++; token = null; updatePreview = null; fileInput.value = ''; preview.replaceChildren(); preview.hidden = true;
   }
@@ -6482,15 +6534,9 @@
     const result = suite.backup.exportData();
     if (!result.ok) { setBackupStatus(result.error, true); return; }
     try {
-      clearDownload();
-      const view = document.defaultView;
-      downloadUrl = view.URL.createObjectURL(new view.Blob([result.text], { type: 'application/json;charset=utf-8' }));
-      const link = node('a', '', { href: downloadUrl, download: 'youtube-master-suite-backup.json', hidden: '' });
-      root.append(link);
-      try { link.click(); } finally { link.remove(); }
-      downloadTimer = view.setTimeout(clearDownload, 30000);
+      jsonDownload.save(root, result.text, 'youtube-master-suite-backup.json');
       setBackupStatus('Backup download requested. It contains saved settings and channel filters only.');
-    } catch { clearDownload(); setBackupStatus('The backup could not be downloaded. Browser file access may be restricted.', true); }
+    } catch { jsonDownload.clear(); setBackupStatus('The backup could not be downloaded. Browser file access may be restricted.', true); }
   });
   function describeValue(value, name) {
     if (name === 'menuLayout') {
@@ -6631,7 +6677,7 @@
       disposed = false; clearPreview(); setBackupStatus('');
       report.value = ''; summary.textContent = ''; supportStatus.textContent = '';
     },
-    close() { disposed = true; results.replaceChildren(); status.textContent = ''; clearPreview(); clearDownload(); },
+    close() { disposed = true; results.replaceChildren(); status.textContent = ''; clearPreview(); jsonDownload.clear(); },
   });
 },
     createSettingsExtraControls: function createSettingsExtraControls(document, window, suite, dialog) {
@@ -9047,7 +9093,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (records.some(record => record.target === host ||
         (host?.contains(record.target) && !record.target.closest?.('#movie_player')) ||
         [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 &&
-          (node.matches?.(hostSelector) || node.querySelector?.(hostSelector))))) schedule();
+          (node.matches?.(hostSelector) || (node.firstElementChild && node.querySelector?.(hostSelector)))))) schedule();
   });
   discovery.observe(document.documentElement || document, { childList: true, subtree: true });
   function coordinates(event) {
@@ -9870,15 +9916,6 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       const result = Number(number) * ({K:1000,M:1000000,B:1000000000}[match[2]?.toUpperCase()] || 1);
       return Number.isFinite(result) && result >= 0 && (match[2] || Number.isInteger(result)) ? result : null;
     } catch { return null; }
-  }
-  function badgeVisible(node, card) {
-    if (node.closest('[hidden]')) return false;
-    // Inspect just the badge branch. The suite can hide the entire card.
-    for (let el = node; el && el !== card; el = el.parentElement) {
-      const css = el.ownerDocument.defaultView.getComputedStyle(el);
-      if (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse') return false;
-    }
-    return true;
   }
   function badgeText(node) {
     const card = canonicalCard(node);
@@ -11677,10 +11714,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
         if (queue === undefined) continue;
         // Recycled native queue commands can lag behind both row models.
         // Every supplied target must identify this exact current video.
-        const matches = target => target && typeof target === 'object' &&
-          ('videoId' in target || 'videoIds' in target) &&
-          (!('videoId' in target) || target.videoId === current.videoId) &&
-          (!('videoIds' in target) || (Array.isArray(target.videoIds) && target.videoIds.length === 1 && target.videoIds[0] === current.videoId));
+        const matches = target => matchesQueueTarget(target, current.videoId);
         if (!matches(queue) || ('onCreateListCommand' in queue && !matches(queue.onCreateListCommand?.createPlaylistServiceEndpoint))) return false;
       }
     }
@@ -13943,7 +13977,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "commentCleaner",
-    "Comment Cleaner v1.39",
+    "Comment Cleaner v1.40",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -14146,33 +14180,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return "";
         };
 
-        const isRenderedElement = (element) => {
-          if (
-            !element?.isConnected ||
-            element.hidden ||
-            element.getAttribute("aria-hidden") === "true"
-          ) {
-            return false;
-          }
 
-          try {
-            const style = getComputedStyle(element);
-            if (
-              style.display === "none" ||
-              style.visibility === "hidden" ||
-              style.visibility === "collapse"
-            ) {
-              return false;
-            }
-          } catch {
-            return false;
-          }
-
-          return (
-            typeof element.getClientRects !== "function" ||
-            element.getClientRects().length > 0
-          );
-        };
 
         const readPlayerVideoId = (player) => {
           try {
@@ -14314,7 +14322,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return true;
         };
 
-        const getCommentContainers = (root = document) => {
+        const getCommentContainers = (root = document, visibility) => {
           const containers = new Set();
           if (!root || !root.querySelectorAll) return containers;
 
@@ -14325,9 +14333,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const closestComments = root.closest?.("ytd-comments");
           if (closestComments) containers.add(closestComments);
           if (containers.size) {
-            const watch = getActiveWatchFlexy();
+            let watch;
             for (const comments of containers) {
-              if (!activeCommentsSurface(comments, watch)) containers.delete(comments);
+              let active = visibility?.get(comments);
+              if (active === undefined) {
+                if (watch === undefined) watch = getActiveWatchFlexy();
+                active = activeCommentsSurface(comments, watch);
+                visibility?.set(comments, active);
+              }
+              if (!active) containers.delete(comments);
             }
           }
           return containers;
@@ -15131,11 +15145,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
         };
 
-        const collectCommentsVideoGuardRoots = (roots, node) => {
+        const collectCommentsVideoGuardRoots = (roots, node, visibility) => {
           const applyRoot = getCommentMutationApplyRoot(node);
           if (!applyRoot) return null;
 
-          if (node.nodeType === Node.ELEMENT_NODE) getCommentContainers(applyRoot).forEach((comments) => roots.add(comments));
+          if (node.nodeType === Node.ELEMENT_NODE) getCommentContainers(applyRoot, visibility).forEach((comments) => roots.add(comments));
           return applyRoot;
         };
 
@@ -15143,6 +15157,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (!isWatchPath()) return;
 
           const commentsVideoGuardRoots = new Set();
+          // Siblings share the same final DOM for this delivery only.
+          const visibility = new Map();
 
           if (staleCommentNotices.size && mutations.some((mutation) => mutation.removedNodes?.length)) {
             staleCommentNotices.forEach((notice, comments) => {
@@ -15167,6 +15183,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               ) {
                 bindCommentsVideoGuardDestination();
                 syncCommentsVideoGuard();
+                visibility.clear();
                 scheduleCommentsVideoGuardRecovery();
                 continue;
               }
@@ -15174,6 +15191,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               collectCommentsVideoGuardRoots(
                 commentsVideoGuardRoots,
                 mutation.target,
+                visibility,
               );
 
               if (containsUploaderSource(mutation.target)) {
@@ -15215,6 +15233,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               const applyRoot = collectCommentsVideoGuardRoots(
                 commentsVideoGuardRoots,
                 node,
+                visibility,
               );
               if (applyRoot) {
                 // A replacement label can arrive without a change to the author's
@@ -15345,7 +15364,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.59",
+    "Feed UI Cleaner v2.60",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -16277,7 +16296,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (element.closest(FEED_SURFACE_SELECTOR)) {
             return getCardContainer(element) || element;
           }
-          if (element.querySelector(FEED_SURFACE_SELECTOR)) return element;
+          if (element.firstElementChild && element.querySelector(FEED_SURFACE_SELECTOR)) return element;
           return null;
         }
 
@@ -16418,7 +16437,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               continue;
             }
 
-            const mutationRoot = getMutationCleanUpRoot(mutation);
+            // Cache the parent lookup, never the added or removed subtree.
+            const scope = targetScopes.get(mutation.target);
+            if (scope && !("root" in scope)) scope.root = getMutationCleanUpRoot(mutation);
+            const mutationRoot = scope ? scope.root : getMutationCleanUpRoot(mutation);
             // A badge change affects its enclosing card. A structural insertion
             // into a grid affects the added subtree, not its existing siblings.
             const inCard = mutationRoot && getCardContainer(mutationRoot);
@@ -16735,24 +16757,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
         }
 
-        function getActiveWatchFlexy() {
-          const playerFlexy = document
-            .querySelector("#movie_player")
-            ?.closest?.("ytd-watch-flexy");
-          if (isRenderedWatchFlexy(playerFlexy)) return playerFlexy;
-
-          const placeholderFlexy = document
-            .querySelector("#ytsmp-player-placeholder")
-            ?.closest?.("ytd-watch-flexy");
-          if (isRenderedWatchFlexy(placeholderFlexy)) return placeholderFlexy;
-
-          const flexies = Array.from(document.querySelectorAll("ytd-watch-flexy"));
-          return (
-            flexies.find(isRenderedWatchFlexy) ||
-            flexies.find((flexy) => flexy.isConnected) ||
-            null
-          );
-        }
+        function getActiveWatchFlexy() { return selectWatchFlexy(isRenderedWatchFlexy); }
 
         function getPlayerEl() {
           const floatedPlayer = document.body?.classList.contains(
@@ -17423,33 +17428,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
         };
 
-        const isRenderedElement = (element) => {
-          if (
-            !element?.isConnected ||
-            element.hidden ||
-            element.getAttribute("aria-hidden") === "true"
-          ) {
-            return false;
-          }
 
-          try {
-            const style = getComputedStyle(element);
-            if (
-              style.display === "none" ||
-              style.visibility === "hidden" ||
-              style.visibility === "collapse"
-            ) {
-              return false;
-            }
-          } catch {
-            return false;
-          }
-
-          return (
-            typeof element.getClientRects !== "function" ||
-            element.getClientRects().length > 0
-          );
-        };
 
         const readPlayerData = (player) => {
           try {
@@ -18181,7 +18160,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.167",
+    "Player Preferences Lite v1.168",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -19066,7 +19045,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return true;
         }
 
-        function getStreamCardState(card) {
+        function getStreamCardState(card, fields) {
           if (!card || !isStreamFilterRoute() || isExcludedSurface(card, true)) return "";
           const badgeState = value => {
             const text = String(value || "").replace(/\s+/g, " ").trim();
@@ -19082,7 +19061,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               if (state) domStates.add(state);
             }
           }
-          const metadata = Array.from(card.querySelectorAll(STREAM_METADATA_SELECTOR)).slice(0, 16)
+          const metadata = (fields ? fields.filter(field => field.matches(STREAM_METADATA_SELECTOR)) :
+            Array.from(card.querySelectorAll(STREAM_METADATA_SELECTOR))).slice(0, 16)
             .filter(field => isCardEvidence(field, card)).map(getElementText);
           const archived = text => /^(?:Streamed|Premiered)\s+(?:\d|yesterday\b|on\b)/i.test(text);
           // Explicit completed-stream metadata keeps recycled stale LIVE badges open.
@@ -19150,14 +19130,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return !archivedModel && modelStates.size === 1 ? [...modelStates][0] : "";
         }
 
-        function isUpcomingStreamCard(card) {
-          return getStreamCardState(card) === "upcoming";
-        }
-
-        function isLiveStreamCard(card) {
-          return getStreamCardState(card) === "live";
-        }
-
         function setCardHidden(container, datasetKey, hidden) {
           if (hidden) {
             if (container.dataset[datasetKey] !== "1") {
@@ -19212,29 +19184,31 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
         }
 
-        function hideUpcomingStreams(root = document) {
-          hideMatchingCards(
-            root,
-            CONFIG.hideUpcomingStreams && isFeedFilterEnabled("upcomingStreams"),
-            UPCOMING_STREAM_SCAN_SELECTOR,
-            "ytpplUpcomingHidden",
-            isUpcomingStreamCard,
-          );
+        // Keep evidence local to one synchronous feed pass. YouTube reuses cards.
+        function streamState(card, pass) {
+          if (!pass.states.has(card)) {
+            if (pass.paid) pass.fields.set(card, Array.from(card.querySelectorAll(PAY_TO_WATCH_TEXT_SELECTOR)));
+            pass.states.set(card, getStreamCardState(card, pass.fields.get(card)));
+          }
+          return pass.states.get(card);
         }
 
-        function hideLiveVideos(root = document) {
-          const enabled = CONFIG.hideLiveVideos && isFeedFilterEnabled("liveVideos");
-          hideMatchingCards(root, enabled, enabled ? UPCOMING_STREAM_SCAN_SELECTOR : '[data-ytppl-live-hidden="1"]',
-            "ytpplLiveHidden", isLiveStreamCard);
+        function hideUpcomingStreams(root, pass) {
+          hideMatchingCards(root, CONFIG.hideUpcomingStreams && isFeedFilterEnabled("upcomingStreams"),
+            UPCOMING_STREAM_SCAN_SELECTOR, "ytpplUpcomingHidden", card => streamState(card, pass) === "upcoming");
         }
 
-        function hasPayToWatchText(card) {
+        function hideLiveVideos(root, pass) {
+          hideMatchingCards(root, CONFIG.hideLiveVideos && isFeedFilterEnabled("liveVideos"),
+            UPCOMING_STREAM_SCAN_SELECTOR, "ytpplLiveHidden", card => streamState(card, pass) === "live");
+        }
+
+        function hasPayToWatchText(card, fields) {
           const candidates = new Set();
           if (card.matches(PAY_TO_WATCH_TEXT_SELECTOR)) {
             candidates.add(card);
           }
-          card
-            .querySelectorAll(PAY_TO_WATCH_TEXT_SELECTOR)
+          (fields || card.querySelectorAll(PAY_TO_WATCH_TEXT_SELECTOR))
             .forEach((el) => candidates.add(el));
 
           return Array.from(candidates).some((el) => {
@@ -19248,20 +19222,20 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           });
         }
 
-        function isPayToWatchCard(card) {
+        function isPayToWatchCard(card, fields) {
           if (!card || isExcludedSurface(card, true)) {
             return false;
           }
-          return hasPayToWatchText(card) && !suite.classifyFilm(card);
+          return hasPayToWatchText(card, fields) && !suite.classifyFilm(card);
         }
 
-        function hidePayToWatchCards(root = document) {
+        function hidePayToWatchCards(root, pass) {
           hideMatchingCards(
             root,
-            CONFIG.hidePayToWatchCards && isFeedFilterEnabled("payToWatchCards"),
+            pass.paid,
             PAY_TO_WATCH_SCAN_SELECTOR,
             "ytpplPayToWatchHidden",
-            isPayToWatchCard,
+            card => isPayToWatchCard(card, pass.fields.get(card)),
           );
         }
 
@@ -19769,9 +19743,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
         }
 
-        function isConfiguredWatchActionMatch(actionElement, readLabels) {
+        function isConfiguredWatchActionMatch(actionElement, readLabels, rules = WATCH_ACTION_BUTTON_RULES) {
           let labels;
-          return WATCH_ACTION_BUTTON_RULES.some(({ configKey, label }) => {
+          return rules.some(({ configKey, label }) => {
             if (!CONFIG[configKey]) return false;
             labels ||= readLabels ? readLabels() : getWatchActionLabels(actionElement);
             return isWatchActionMatch(actionElement, label, labels);
@@ -19779,12 +19753,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function isConfiguredInlineWatchActionMatch(actionElement, readLabels) {
-          let labels;
-          return WATCH_ACTION_INLINE_BUTTON_RULES.some(({ configKey, label }) => {
-            if (!CONFIG[configKey]) return false;
-            labels ||= readLabels ? readLabels() : getWatchActionLabels(actionElement);
-            return isWatchActionMatch(actionElement, label, labels);
-          });
+          return isConfiguredWatchActionMatch(actionElement, readLabels, WATCH_ACTION_INLINE_BUTTON_RULES);
         }
 
         function hideWatchActionButtons(root = document) {
@@ -21256,24 +21225,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
         }
 
-        function getWatchFlexy() {
-          const playerFlexy = document
-            .querySelector("#movie_player")
-            ?.closest?.("ytd-watch-flexy");
-          if (isRenderedWatchFlexy(playerFlexy)) return playerFlexy;
-
-          const placeholderFlexy = document
-            .querySelector("#ytsmp-player-placeholder")
-            ?.closest?.("ytd-watch-flexy");
-          if (isRenderedWatchFlexy(placeholderFlexy)) return placeholderFlexy;
-
-          const flexies = Array.from(document.querySelectorAll("ytd-watch-flexy"));
-          return (
-            flexies.find(isRenderedWatchFlexy) ||
-            flexies.find((flexy) => flexy.isConnected) ||
-            null
-          );
-        }
+        function getWatchFlexy() { return selectWatchFlexy(isRenderedWatchFlexy); }
 
         function getVideoMirrorRouteId() {
           if (!isWatchPath()) return "";
@@ -23227,9 +23179,13 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             }
           } else if (rootIntersectsSurface(root, FEED_DYNAMIC_MUTATION_SURFACE_SELECTOR)) {
             const feedApplyRoot = getFeedApplyRoot(root);
-            hideUpcomingStreams(feedApplyRoot);
-            hideLiveVideos(feedApplyRoot);
-            hidePayToWatchCards(feedApplyRoot);
+            const pass = {
+              paid: CONFIG.hidePayToWatchCards && isFeedFilterEnabled("payToWatchCards"),
+              states: new Map(), fields: new Map(),
+            };
+            hideUpcomingStreams(feedApplyRoot, pass);
+            hideLiveVideos(feedApplyRoot, pass);
+            hidePayToWatchCards(feedApplyRoot, pass);
             hideWatchedVideos(feedApplyRoot);
           }
           if (
@@ -23489,10 +23445,18 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return Boolean(player?.closest("ytd-video-preview"));
         }
 
-        function addMutationApplyRoots(roots, mutation) {
+        function addMutationApplyRoots(roots, mutation, routedTargets) {
           // Ignore only known preview playback internals for preference routing.
           // Mirror/control discovery still receives the original mutation records.
+          if (mutation.type !== "childList" && routedTargets.has(mutation.target)) return;
           if (isPreviewPlaybackMutation(mutation)) return;
+          // A structural record may introduce a new surface even when its parent
+          // was already routed. Only deduplicate the parent fallback.
+          const routeTarget = () => {
+            if (routedTargets.has(mutation.target)) return;
+            routedTargets.add(mutation.target);
+            addScopedMutationRoot(roots, mutation.target);
+          };
           if (mutation.addedNodes && mutation.addedNodes.length) {
             let rootAdded = false;
 
@@ -23502,26 +23466,13 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               }
             });
 
-            if (!rootAdded) {
-              addScopedMutationRoot(roots, mutation.target);
-            }
+            if (!rootAdded) routeTarget();
             return;
           }
 
-          if (
-            mutation.type === "childList" &&
-            mutation.removedNodes &&
-            mutation.removedNodes.length
-          ) {
-            addScopedMutationRoot(roots, mutation.target);
-            return;
-          }
-
-          if (mutation.type !== "attributes" && mutation.type !== "characterData") {
-            return;
-          }
-
-          addScopedMutationRoot(roots, mutation.target);
+          if ((mutation.type === "childList" && mutation.removedNodes && mutation.removedNodes.length) ||
+              mutation.type === "attributes" ||
+              mutation.type === "characterData") routeTarget();
         }
 
         function nodeContainsWatchDynamicMutationRoot(node) {
@@ -24208,12 +24159,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               scheduleLiveChatCollapseAttempts();
             }
 
-            // Preference routing uses the target's current ancestry for ordinary
-            // mutations. Structural records still need their individual child lists.
-            if (mutation.type === 'childList' || !routedTargets.has(mutation.target)) {
-              addMutationApplyRoots(roots, mutation);
-              if (mutation.type !== 'childList') routedTargets.add(mutation.target);
-            }
+            addMutationApplyRoots(roots, mutation, routedTargets);
             watchDynamicRootsChanged ||=
               mutationChangesWatchDynamicRoots(mutation);
           }
@@ -27587,10 +27533,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           function queueTarget(command) {
             if (command?.listType !== "PLAYLIST_EDIT_LIST_TYPE_QUEUE") return null;
             const id = command.videoId ?? command.videoIds?.[0];
-            const matches = target => target && typeof target === 'object' &&
-              ('videoId' in target || 'videoIds' in target) &&
-              (!('videoId' in target) || target.videoId === id) &&
-              (!('videoIds' in target) || (Array.isArray(target.videoIds) && target.videoIds.length === 1 && target.videoIds[0] === id));
+            const matches = target => matchesQueueTarget(target, id);
             return validId(id) && matches(command) &&
               (!('onCreateListCommand' in command) || matches(command.onCreateListCommand?.createPlaylistServiceEndpoint)) ? id : null;
           }

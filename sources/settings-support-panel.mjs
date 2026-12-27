@@ -1,3 +1,4 @@
+import { createJsonDownload } from './json-download.mjs';
 // Lazy, native-DOM tools. No background work, remote storage or automatic reloads.
 export function createSettingsSupportPanel(document, suite, hooks) {
   const node = (tag, text = '', attributes = {}) => {
@@ -91,16 +92,10 @@ export function createSettingsSupportPanel(document, suite, hooks) {
   let token = null;
   let updatePreview = null;
   let generation = 0;
-  let downloadUrl = null;
-  let downloadTimer = null;
+  const jsonDownload = createJsonDownload(document);
   let disposed = false;
   let restoring = false;
   const isActive = () => !disposed && (typeof hooks.isActive !== 'function' || hooks.isActive());
-  function clearDownload() {
-    if (downloadTimer !== null) document.defaultView.clearTimeout(downloadTimer);
-    if (downloadUrl) document.defaultView.URL.revokeObjectURL(downloadUrl);
-    downloadUrl = null; downloadTimer = null;
-  }
   function clearPreview() {
     generation++; token = null; updatePreview = null; fileInput.value = ''; preview.replaceChildren(); preview.hidden = true;
   }
@@ -121,15 +116,9 @@ export function createSettingsSupportPanel(document, suite, hooks) {
     const result = suite.backup.exportData();
     if (!result.ok) { setBackupStatus(result.error, true); return; }
     try {
-      clearDownload();
-      const view = document.defaultView;
-      downloadUrl = view.URL.createObjectURL(new view.Blob([result.text], { type: 'application/json;charset=utf-8' }));
-      const link = node('a', '', { href: downloadUrl, download: 'youtube-master-suite-backup.json', hidden: '' });
-      root.append(link);
-      try { link.click(); } finally { link.remove(); }
-      downloadTimer = view.setTimeout(clearDownload, 30000);
+      jsonDownload.save(root, result.text, 'youtube-master-suite-backup.json');
       setBackupStatus('Backup download requested. It contains saved settings and channel filters only.');
-    } catch { clearDownload(); setBackupStatus('The backup could not be downloaded. Browser file access may be restricted.', true); }
+    } catch { jsonDownload.clear(); setBackupStatus('The backup could not be downloaded. Browser file access may be restricted.', true); }
   });
   function describeValue(value, name) {
     if (name === 'menuLayout') {
@@ -270,6 +259,6 @@ export function createSettingsSupportPanel(document, suite, hooks) {
       disposed = false; clearPreview(); setBackupStatus('');
       report.value = ''; summary.textContent = ''; supportStatus.textContent = '';
     },
-    close() { disposed = true; results.replaceChildren(); status.textContent = ''; clearPreview(); clearDownload(); },
+    close() { disposed = true; results.replaceChildren(); status.textContent = ''; clearPreview(); jsonDownload.clear(); },
   });
 }

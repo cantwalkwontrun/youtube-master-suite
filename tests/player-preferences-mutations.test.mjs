@@ -335,6 +335,7 @@ function createDynamicApplyHarness() {
     Node: { DOCUMENT_NODE: 9 },
     getApplyRoot: (root) => root,
     closestElement: (target, selector) => target?.closest?.(selector) || null,
+    CONFIG: {},
     needsTileFocusGuard: true,
     UPCOMING_STREAM_SCAN_SELECTOR: "feed-card",
     TOPBAR_DYNAMIC_MUTATION_SURFACE_SELECTOR: "topbar",
@@ -623,4 +624,45 @@ test("wheel fallback uses one visible video and leaves ambiguous wheel events al
   retained.hidden = false;
   assert.equal(harness.wheel().prevented, false);
   assert.deepEqual(harness.overlays, [85]);
+});
+
+test("parent routing is bounded without dropping later sibling surfaces", () => {
+  const target = {}, child = {}, visits = [];
+  const context = vm.createContext({
+    isPreviewPlaybackMutation: () => false,
+    addScopedMutationRoot: (_, node) => visits.push(node),
+    addAddedNodeMutationRoot: (roots, node) => node === child && roots.add(node),
+  });
+  vm.runInContext(extractFunction(PLAYER_PREFERENCES_SOURCE, "addMutationApplyRoots"), context);
+  const roots = new Set(), routed = new Set();
+  for (const node of [{}, {}, child]) {
+    context.addMutationApplyRoots(roots, { type: "childList", target, addedNodes: [node] }, routed);
+  }
+  assert.deepEqual(visits, [target]);
+  assert.ok(roots.has(child));
+  context.addMutationApplyRoots(roots, { type: "childList", target, removedNodes: [child] }, new Set());
+  assert.equal(visits.length, 2);
+});
+
+test("stream and price filters share fields for one pass and refresh on reuse", () => {
+  let queries = 0, classifications = 0;
+  const field = { textContent: "Pay to watch", getAttribute: () => null };
+  const card = { matches: () => false, querySelectorAll: () => { queries++; return [field]; } };
+  const context = vm.createContext({
+    PAY_TO_WATCH_TEXT_SELECTOR: "fields", isCardEvidence: () => true,
+    getElementText: node => node.textContent,
+    getStreamCardState: (_, fields) => { classifications++; return fields[0].textContent; },
+  });
+  for (const name of ["streamState", "hasPayToWatchText"]) {
+    vm.runInContext(extractFunction(PLAYER_PREFERENCES_SOURCE, name), context);
+  }
+  for (const label of ["Pay to watch", "Live"]) {
+    field.textContent = label;
+    const pass = { paid: true, fields: new Map(), states: new Map() };
+    assert.equal(context.streamState(card, pass), label);
+    assert.equal(context.streamState(card, pass), label);
+    assert.equal(context.hasPayToWatchText(card, pass.fields.get(card)), label === "Pay to watch");
+  }
+  assert.equal(queries, 2);
+  assert.equal(classifications, 2);
 });

@@ -9,7 +9,9 @@ const FIXTURE = readFileSync(new URL('./watch-page.html', import.meta.url), 'utf
 const WATCH_URL = 'https://www.youtube.com/watch?v=aaaaaaaaaaa&list=fixture-queue';
 let browser;
 before(async () => { browser = await launchFixtureBrowser(); }, { timeout: 30000 });
-after(async () => { await browser?.close(); }, { timeout: 10000 });
+// Headless Zen can take over 30 seconds to release its temporary profile.
+// Allow for that only during teardown, keeping all interaction limits intact.
+after(async () => { await browser?.close(); }, { timeout: process.env.YT_SUITE_TEST_BROWSER === 'zen' ? 60000 : 10000 });
 
 async function open(t) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });

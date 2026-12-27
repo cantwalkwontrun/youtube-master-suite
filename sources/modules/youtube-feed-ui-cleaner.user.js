@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.59
+// @version      2.60
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -933,7 +933,7 @@
     if (element.closest(FEED_SURFACE_SELECTOR)) {
       return getCardContainer(element) || element;
     }
-    if (element.querySelector(FEED_SURFACE_SELECTOR)) return element;
+    if (element.firstElementChild && element.querySelector(FEED_SURFACE_SELECTOR)) return element;
     return null;
   }
 
@@ -1074,7 +1074,10 @@
         continue;
       }
 
-      const mutationRoot = getMutationCleanUpRoot(mutation);
+      // Cache the parent lookup, never the added or removed subtree.
+      const scope = targetScopes.get(mutation.target);
+      if (scope && !("root" in scope)) scope.root = getMutationCleanUpRoot(mutation);
+      const mutationRoot = scope ? scope.root : getMutationCleanUpRoot(mutation);
       // A badge change affects its enclosing card. A structural insertion
       // into a grid affects the added subtree, not its existing siblings.
       const inCard = mutationRoot && getCardContainer(mutationRoot);

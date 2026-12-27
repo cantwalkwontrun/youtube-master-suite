@@ -1,3 +1,5 @@
+import { createJsonDownload } from './sources/json-download.mjs';
+import { extractMetadata } from "./verify-userscript-metadata.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -9,7 +11,7 @@ import { createChannelLookup } from "./sources/channel-lookup.mjs";
 import { createFeatureCatalogue } from "./sources/feature-catalogue.mjs";
 import { installDeArrowGuard } from "./sources/dearrow-guard.mjs";
 import { installPlayerControls } from "./sources/player-controls.mjs";
-import { classifyCatalogueFilm } from './sources/catalogue-film.mjs';
+import { badgeVisible, classifyCatalogueFilm } from './sources/catalogue-film.mjs';
 import { installDiscoveryControls } from "./sources/discovery-controls.mjs";
 import { isUnrelatedFeedDecorationMutation } from "./sources/feed-decoration-mutations.mjs";
 import { installLayoutControls } from "./sources/layout-controls.mjs";
@@ -43,7 +45,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.212";
+const MASTER_VERSION = "1.2.213";
 const featureInstallers = {
   playerControls: installPlayerControls, discoveryControls: installDiscoveryControls,
   deArrowGuard: installDeArrowGuard, layoutControls: installLayoutControls,
@@ -643,11 +645,6 @@ async function readModuleSource(moduleDefinition) {
   };
 }
 
-function extractMetadata(source, field) {
-  const match = source.match(new RegExp(`^//\\s+@${field}\\s+(.+)$`, "m"));
-  if (!match) throw new Error(`Missing @${field} metadata`);
-  return match[1].trim();
-}
 
 function extractModuleBody(source, sourcePath) {
   const metadataEnd = "// ==/UserScript==";
@@ -813,7 +810,7 @@ function transformModuleBody(moduleDefinition, body) {
   }
 
   if (moduleDefinition.id === "playerPreferencesLite") {
-    transformed = replaceExactly(transformed, "    return hasPayToWatchText(card);", "    return hasPayToWatchText(card) && !suite.classifyFilm(card);", "Catalogue film preference owns catalogue price filtering");
+    transformed = replaceExactly(transformed, "    return hasPayToWatchText(card, fields);", "    return hasPayToWatchText(card, fields) && !suite.classifyFilm(card);", "Catalogue film preference owns catalogue price filtering");
     transformed = replaceExactly(
       transformed,
       playerPreferencesEnsureStyles,
@@ -1621,6 +1618,46 @@ for (const module of sourceModules) {
   module.body = module.body.replace(helper, '');
 }
 
+// Standalone modules need their own helpers. In the bundle only share
+// identical bodies and pass each module's own watch visibility policy.
+function shareModuleHelper(pattern, canonical, replacement) {
+  const bodies = [];
+  for (const module of sourceModules) {
+    const match = module.body.match(pattern);
+    if (!match) continue;
+    bodies.push(canonical(match));
+    module.body = module.body.replace(match[0], replacement(match));
+  }
+  if (bodies.length !== 2 || bodies[0] !== bodies[1]) {
+    throw new Error("Expected two equivalent helpers for " + pattern);
+  }
+  return bodies[0];
+}
+const renderedElementHelper = shareModuleHelper(
+  /^  const isRenderedElement = \(element\) => \{[\s\S]*?^  \};/m,
+  match => match[0], () => "",
+);
+const watchSelectionHelper = shareModuleHelper(
+  /^  function (getActiveWatchFlexy|getWatchFlexy)\(\) \{[\s\S]*?^  \}/m,
+  ([body, name]) => body.replace(name + "()", "selectWatchFlexy(isRenderedWatchFlexy)"),
+  ([, name]) => "  function " + name + "() { return selectWatchFlexy(isRenderedWatchFlexy); }",
+);
+
+// The standalone queue handlers are also evaluated independently in fixtures.
+// Share their target check only when all three still agree on its semantics.
+const queueMatcher = source => source.match(/const matches = target => target && typeof target === 'object' &&[\s\S]*?;/)?.[0];
+const queueTargetCheck = queueMatcher(installVideoMenu.toString());
+function shareQueueCheck(source, id) {
+  const local = queueMatcher(source);
+  const canonical = text => text?.replace(/\s+/g, ' ');
+  if (!local || canonical(local.replaceAll(id, 'id')) !== canonical(queueTargetCheck)) {
+    throw new Error("Queue target checks differ");
+  }
+  return source.replace(local, "const matches = target => matchesQueueTarget(target, " + id + ");");
+}
+const watchLayout = sourceModules.find(module => module.id === "watchLayoutCleaner");
+watchLayout.body = shareQueueCheck(watchLayout.body, "id");
+
 const moduleSwitches = sourceModules
   .map(({ id }) => `    ${id}: true,`)
   .join("\n");
@@ -1797,6 +1834,9 @@ ${sourceModules.flatMap(({ id }) => id === "watchLayoutCleaner" ? [id, "watchLay
 
 ${runtimeMutationCoverageHelpers}
 ${registrationHelper || ""}
+
+${renderedElementHelper}
+${watchSelectionHelper}
 
   function publishRuntimeErrors() {
     const root = document.documentElement;
@@ -2402,6 +2442,9 @@ ${registrationHelper || ""}
     return true;
   }
 
+  ${queueTargetCheck.replace("const matches = target", "const matchesQueueTarget = (target, id)")}
+  ${badgeVisible.toString()}
+  ${createJsonDownload.toString()}
   const createFeatureCatalogue = ${createFeatureCatalogue.toString()};
   const createMenuLayout = ${createMenuLayout.toString()};
   const menuLayout = createMenuLayout();
@@ -2491,7 +2534,7 @@ ${registrationHelper || ""}
     classifyFilm: ${classifyCatalogueFilm.toString()},
     channelAge: createChannelAgeService(() => storage),
     createChannelAgeDialog: ${createChannelAgeDialog.toString()},
-    installVideoMenu: ${installVideoMenu.toString()},
+    installVideoMenu: ${shareQueueCheck(installVideoMenu.toString(), "id")},
     installPlayerPresentation: ${installPlayerPresentation.toString()},
     settingsAssets: ${JSON.stringify(settingsAssets)},
     createSettingsDialog: ${createSettingsDialog.toString()},
@@ -2593,7 +2636,7 @@ ${registrationHelper || ""}
       MutationObserver: SharedMutationObserver,
     };
     const installers = {
-      ${Object.entries(featureInstallers).map(([id, install]) => id + ': ' + install.toString()).join(',\n      ')}
+      ${Object.entries(featureInstallers).map(([id, install]) => id + ': ' + (install === installCurrentQueueMenu ? shareQueueCheck(install.toString(), 'current.videoId') : install.toString())).join(',\n      ')}
     };
     for (const [id, install] of Object.entries(installers)) {
       const reportError = () => reportModuleError('suiteSettings', id);
