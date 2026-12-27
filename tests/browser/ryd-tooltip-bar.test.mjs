@@ -1,3 +1,4 @@
+import { openExtensionFixture } from "./shared-watch-fixtures.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
@@ -18,32 +19,7 @@ async function healthy(page, errors = []) {
   await waitForSuiteHealth(page, MANIFEST.registeredModules, { timeoutMs: 10000, errors });
 }
 
-async function openFixture(t, values = {}) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
-  await context.route("**/*", route => route.request().url() === WATCH_URL
-    ? route.fulfill({ contentType: "text/html", body: FIXTURE }) : route.abort());
-  await context.addInitScript(({ key, values }) => {
-    if (location.origin !== "https://www.youtube.com" || sessionStorage.getItem("seeded")) return;
-    localStorage.setItem(key, JSON.stringify({ version: 1, values }));
-    sessionStorage.setItem("seeded", "1");
-  }, { key: KEY, values: { theatreMode: false, hideChat: false, ...values } });
-  await context.addInitScript({ content: SUITE });
-  const page = await context.newPage();
-  page.setDefaultTimeout(8000);
-  const errors = [];
-  page.on("pageerror", error => errors.push(error.message));
-  t.after(async () => {
-    try {
-      assert.deepEqual(errors, [], "The integrated fixture must not produce uncaught errors");
-      const runtime = await page.getAttribute("html", "data-yt-master-runtime-errors");
-      assert.ok(!runtime || runtime === "[]", `Suite runtime errors: ${runtime}`);
-    } finally { await context.close(); }
-  });
-  await page.goto(WATCH_URL);
-  await healthy(page, errors);
-  assert.equal(await page.locator("html").getAttribute("lang"), "en-GB");
-  return page;
-}
+const openFixture = (...args) => openExtensionFixture({ browser, FIXTURE, WATCH_URL, KEY, SUITE, healthy }, ...args);
 
 // These extension-owned nodes are inert fixtures. No real extension, account,
 // media or external endpoint is used; styles, button clicks and storage are real.

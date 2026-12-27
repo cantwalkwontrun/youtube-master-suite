@@ -266,7 +266,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (records.some(record => record.target === host ||
         (host?.contains(record.target) && !record.target.closest?.('#movie_player')) ||
         [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1 &&
-          (node.matches?.(hostSelector) || node.querySelector?.(hostSelector))))) schedule();
+          (node.matches?.(hostSelector) || (node.firstElementChild && node.querySelector?.(hostSelector)))))) schedule();
   });
   discovery.observe(document.documentElement || document, { childList: true, subtree: true });
   function coordinates(event) {

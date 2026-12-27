@@ -1,3 +1,4 @@
+import { createJsonDownload } from '../../sources/json-download.mjs';
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "node:test";
@@ -39,6 +40,7 @@ async function open(t, { rules = [rule()], route = "/" } = {}) {
   await page.evaluate(({ key, rules }) => localStorage.setItem(key, JSON.stringify({ version: 1, rules })), { key: KEY, rules });
   await page.addScriptTag({ content: `const suite = { channelAge: (${createChannelAgeService.toString()})(() => localStorage, () => ${NOW}) }; window.fixtureChannelAge = suite.channelAge;
     window.fixtureSuite = suite;
+    ${createJsonDownload.toString()}
     const ageDialog = (${createChannelAgeDialog.toString()})(document, suite.channelAge,
       change => suite.showChannelFilterConfirmation?.(change));
     suite.openChannelAgeSettings = (channel, context) => ageDialog.open(channel, context);

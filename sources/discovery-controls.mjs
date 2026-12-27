@@ -1,6 +1,6 @@
 // Language: en-GB. Optional native-page presentation and discovery controls.
 // All markers, styles and links are owned; native content and extension data stay intact.
-import { classifyCatalogueFilm } from './catalogue-film.mjs';
+import { badgeVisible, classifyCatalogueFilm } from './catalogue-film.mjs';
 export function installDiscoveryControls({ document, window, preferences = {}, sidebarLinks, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
   const p = preferences, root = document.documentElement;
   const compactGuide = p.hideSidebarSections && typeof sidebarLinks === 'function';
@@ -200,15 +200,6 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
       const result = Number(number) * ({K:1000,M:1000000,B:1000000000}[match[2]?.toUpperCase()] || 1);
       return Number.isFinite(result) && result >= 0 && (match[2] || Number.isInteger(result)) ? result : null;
     } catch { return null; }
-  }
-  function badgeVisible(node, card) {
-    if (node.closest('[hidden]')) return false;
-    // Inspect just the badge branch. The suite can hide the entire card.
-    for (let el = node; el && el !== card; el = el.parentElement) {
-      const css = el.ownerDocument.defaultView.getComputedStyle(el);
-      if (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse') return false;
-    }
-    return true;
   }
   function badgeText(node) {
     const card = canonicalCard(node);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Comment Cleaner
 // @namespace    cantwalkwontrun.youtube.comment-cleaner
-// @version      1.39
+// @version      1.40
 // @description  Cleans YouTube comments, prevents stale comments across SPA navigation, preserves replies, compacts spacing, and colours commenter/uploader names.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -372,7 +372,7 @@
     return true;
   };
 
-  const getCommentContainers = (root = document) => {
+  const getCommentContainers = (root = document, visibility) => {
     const containers = new Set();
     if (!root || !root.querySelectorAll) return containers;
 
@@ -383,9 +383,15 @@
     const closestComments = root.closest?.("ytd-comments");
     if (closestComments) containers.add(closestComments);
     if (containers.size) {
-      const watch = getActiveWatchFlexy();
+      let watch;
       for (const comments of containers) {
-        if (!activeCommentsSurface(comments, watch)) containers.delete(comments);
+        let active = visibility?.get(comments);
+        if (active === undefined) {
+          if (watch === undefined) watch = getActiveWatchFlexy();
+          active = activeCommentsSurface(comments, watch);
+          visibility?.set(comments, active);
+        }
+        if (!active) containers.delete(comments);
       }
     }
     return containers;
@@ -1189,11 +1195,11 @@ yt-comment-view-model #header-author-badges {
     );
   };
 
-  const collectCommentsVideoGuardRoots = (roots, node) => {
+  const collectCommentsVideoGuardRoots = (roots, node, visibility) => {
     const applyRoot = getCommentMutationApplyRoot(node);
     if (!applyRoot) return null;
 
-    if (node.nodeType === Node.ELEMENT_NODE) getCommentContainers(applyRoot).forEach((comments) => roots.add(comments));
+    if (node.nodeType === Node.ELEMENT_NODE) getCommentContainers(applyRoot, visibility).forEach((comments) => roots.add(comments));
     return applyRoot;
   };
 
@@ -1201,6 +1207,8 @@ yt-comment-view-model #header-author-badges {
     if (!isWatchPath()) return;
 
     const commentsVideoGuardRoots = new Set();
+    // Siblings share the same final DOM for this delivery only.
+    const visibility = new Map();
 
     if (staleCommentNotices.size && mutations.some((mutation) => mutation.removedNodes?.length)) {
       staleCommentNotices.forEach((notice, comments) => {
@@ -1225,6 +1233,7 @@ yt-comment-view-model #header-author-badges {
         ) {
           bindCommentsVideoGuardDestination();
           syncCommentsVideoGuard();
+          visibility.clear();
           scheduleCommentsVideoGuardRecovery();
           continue;
         }
@@ -1232,6 +1241,7 @@ yt-comment-view-model #header-author-badges {
         collectCommentsVideoGuardRoots(
           commentsVideoGuardRoots,
           mutation.target,
+          visibility,
         );
 
         if (containsUploaderSource(mutation.target)) {
@@ -1273,6 +1283,7 @@ yt-comment-view-model #header-author-badges {
         const applyRoot = collectCommentsVideoGuardRoots(
           commentsVideoGuardRoots,
           node,
+          visibility,
         );
         if (applyRoot) {
           // A replacement label can arrive without a change to the author's

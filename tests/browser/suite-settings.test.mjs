@@ -1,3 +1,4 @@
+import { openSettingsFixture } from "./shared-watch-fixtures.mjs";
 import { createFeatureCatalogue } from "../../sources/feature-catalogue.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -13,42 +14,7 @@ let browser;
 before(async () => { browser = await launchFixtureBrowser(); }, { timeout: 30000 });
 after(async () => { await browser?.close(); }, { timeout: 10000 });
 
-async function openFixture(t, seed, viewport = { width: 1280, height: 900 }, strictTrustedTypes = false, trackSettingsDiscovery = false) {
-  const context = await browser.newContext({ viewport, serviceWorkers: "block" });
-  await context.route("**/*", route => route.request().url().startsWith("https://www.youtube.com/watch?")
-    ? route.fulfill({ contentType: "text/html", body: FIXTURE,
-      headers: strictTrustedTypes ? { 'Content-Security-Policy': "require-trusted-types-for 'script'; trusted-types 'none'" } : {},
-    }) : route.abort());
-  if (seed !== undefined) await context.addInitScript(({ key, raw }) => {
-    if (window.location.origin !== "https://www.youtube.com") return;
-    if (!sessionStorage.getItem("seeded")) {
-      localStorage.setItem(key, raw); sessionStorage.setItem("seeded", "1");
-    }
-  }, { key: KEY, raw: typeof seed === "string" ? seed : JSON.stringify({ version: 1, values: seed }) });
-  const discoveryProbe = () => {
-    const nativeFrame = window.requestAnimationFrame.bind(window);
-    window.settingsDiscoveryPasses = 0;
-    window.requestAnimationFrame = callback => nativeFrame(callback.name === 'installButton' ? timestamp => {
-      window.settingsDiscoveryPasses++;
-      callback(timestamp);
-    } : callback);
-  };
-  await context.addInitScript({ content: trackSettingsDiscovery ? `(${discoveryProbe.toString()})();\n${SUITE}` : SUITE });
-  const page = await context.newPage();
-  page.setDefaultTimeout(7000);
-  const errors = [];
-  page.on("pageerror", error => errors.push(error.message));
-  t.after(async () => {
-    try {
-      assert.deepEqual(errors, []);
-      const runtime = await page.getAttribute("html", "data-yt-master-runtime-errors");
-      assert.ok(!runtime || runtime === "[]", runtime);
-    } finally { await context.close(); }
-  });
-  await page.goto(WATCH_URL);
-  await healthy(page, errors);
-  return page;
-}
+const openFixture = (...args) => openSettingsFixture({ browser, FIXTURE, WATCH_URL, KEY, SUITE, healthy }, ...args);
 async function healthy(page, errors = []) {
   await waitForSuiteHealth(page, MANIFEST.registeredModules, { timeoutMs: 7000, errors });
 }

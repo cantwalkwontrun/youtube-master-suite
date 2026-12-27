@@ -1,4 +1,5 @@
-// Native DOM only: keep this factory self-contained for userscript embedding.
+import { createJsonDownload } from './json-download.mjs';
+// Native DOM only. The bundle supplies the shared JSON download helper.
 export function createChannelAgeDialog(document, service, onSaved, options = {}) {
   const embedded = Boolean(options.host);
   function element(tag, attributes = {}, ...children) {
@@ -80,7 +81,7 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
   const write = typeof options.write === 'function' ? options.write : callback => callback();
   let newRules = new WeakSet(), origin = null, editingRule = null;
   let importGeneration = 0, importToken = null, importText = null, updateImportPreview = null;
-  let downloadUrl = null, downloadTimer = null;
+  const jsonDownload = createJsonDownload(document);
   const rendered = new Map();
   const copy = rules => rules.map(rule => ({ ...rule }));
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -112,16 +113,11 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
     transferRevision++;
     transferStatus.textContent = message; transferStatus.classList.toggle('ytms-transfer-error', error);
   }
-  function clearDownload() {
-    if (downloadTimer !== null) document.defaultView.clearTimeout(downloadTimer);
-    if (downloadUrl) document.defaultView.URL.revokeObjectURL(downloadUrl);
-    downloadUrl = null; downloadTimer = null;
-  }
   function clearTransfer(resetMode = false) {
     importGeneration++; importToken = null; importText = null; updateImportPreview = null;
     importFile.value = ''; importPreview.replaceChildren(); importPreview.hidden = true;
     if (resetMode) { importMode.value = 'merge'; transfer.open = false; }
-    setTransferStatus(''); clearDownload();
+    setTransferStatus(''); jsonDownload.clear();
   }
   function showImportPreview(result) {
     importToken = result.preview; importPreview.replaceChildren(); importPreview.hidden = false;
@@ -263,15 +259,9 @@ export function createChannelAgeDialog(document, service, onSaved, options = {})
     const text = channelExport(event);
     if (!text) return;
     try {
-      clearDownload();
-      const view = document.defaultView;
-      downloadUrl = view.URL.createObjectURL(new view.Blob([text], { type: 'application/json;charset=utf-8' }));
-      const link = element('a', { href: downloadUrl, download: 'youtube-master-suite-channels.json', hidden: true });
-      dialog.append(link);
-      try { link.click(); } finally { link.remove(); }
-      downloadTimer = view.setTimeout(clearDownload, 30000);
+      jsonDownload.save(dialog, text, 'youtube-master-suite-channels.json');
       setTransferStatus('Download requested for saved filters. Check your browser downloads for youtube-master-suite-channels.json.');
-    } catch { clearDownload(); setTransferStatus('The channel export could not be downloaded. Browser file access may be restricted.', true); }
+    } catch { jsonDownload.clear(); setTransferStatus('The channel export could not be downloaded. Browser file access may be restricted.', true); }
   });
   function rowsForView() {
     const query = search.value.trim().toLocaleLowerCase('en-GB');

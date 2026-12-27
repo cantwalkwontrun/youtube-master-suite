@@ -1,3 +1,4 @@
+import { createJsonDownload } from '../../sources/json-download.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
@@ -42,6 +43,7 @@ async function openFixture(t, rules = [], viewport = { width: 1280, height: 900 
   else await context.addInitScript({ content: `document.addEventListener('DOMContentLoaded', () => {
     if (window.location.origin !== 'https://www.youtube.com') return;
     window.ageService = (${createChannelAgeService.toString()})(() => localStorage);
+    ${createJsonDownload.toString()}
     window.ageDialog = (${createChannelAgeDialog.toString()})(document, ageService);
     window.ageChanged = 0;
     window.addEventListener('yt-master-channel-age-changed', () => window.ageChanged++);

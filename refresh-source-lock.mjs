@@ -1,3 +1,4 @@
+import { extractMetadata as metadata } from "./verify-userscript-metadata.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -25,11 +26,6 @@ function sha256(source) {
   return createHash("sha256").update(source, "utf8").digest("hex");
 }
 
-function metadata(source, field) {
-  const match = source.match(new RegExp(`^//\\s+@${field}\\s+(.+)$`, "m"));
-  if (!match) throw new Error(`Missing @${field} metadata`);
-  return match[1].trim();
-}
 
 function parseDottedVersion(version) {
   if (!/^\d+(?:\.\d+)+$/.test(version)) {

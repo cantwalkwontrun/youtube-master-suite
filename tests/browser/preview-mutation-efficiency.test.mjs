@@ -67,7 +67,7 @@ async function open(t, { knownHost = true, nativePlayer = true } = {}) {
   feed = instrument(feed, "getFilteredContainers", "toggleScans", "");
   let player = instrument(PLAYER, "applyDynamicPreferences", "dynamic");
   for (const [name, counter] of [["hideLiveVideos", "live"], ["hideUpcomingStreams", "upcoming"], ["hidePayToWatchCards", "pay"], ["hideWatchedVideos", "watched"]]) {
-    player = instrument(player, name, counter);
+    player = instrument(player, name, counter, name === "hideWatchedVideos" ? "root = document" : "root, pass");
   }
   await page.addScriptTag({ content: `
     const suite = { channelAge: (${createChannelAgeService.toString()})(() => localStorage, () => ${NOW}) };

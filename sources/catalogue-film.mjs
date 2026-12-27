@@ -1,15 +1,17 @@
 // Language: en-GB. Native catalogue evidence only; no title or duration guesses.
+export function badgeVisible(node, card) {
+  if (node.closest('[hidden]')) return false;
+  // Inspect just the badge branch. The suite can hide the entire card.
+  for (let el = node; el && el !== card; el = el.parentElement) {
+    const css = el.ownerDocument.defaultView.getComputedStyle(el);
+    if (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse') return false;
+  }
+  return true;
+}
+
 export function classifyCatalogueFilm(card) {
   const selector = 'ytd-badge-supported-renderer,ytd-badge-supported-renderer .badge,ytd-badge-supported-renderer .badge-label,.ytBadgeShapeText,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
-  const visibleBadge = node => {
-    if (node.closest('[hidden]')) return false;
-    // Inspect just the badge branch. The suite can hide the entire card.
-    for (let el = node; el && el !== card; el = el.parentElement) {
-      const css = el.ownerDocument.defaultView.getComputedStyle(el);
-      if (css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse') return false;
-    }
-    return true;
-  };
+  const visibleBadge = node => badgeVisible(node, card);
   const labels = [...card.querySelectorAll(selector)].filter(visibleBadge).map(node => {
     if (!node.firstElementChild) return node.textContent.trim();
     const walker = node.ownerDocument.createTreeWalker(node, 4);
