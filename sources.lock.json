@@ -13,8 +13,8 @@
     },
     "miniplayerButtonRestorer": {
       "path": "sources/modules/youtube-miniplayer-button-restorer.user.js",
-      "version": "1.22",
-      "sha256": "8f1ddc57e4a5c8c5563293a0bd4c701f3622dda389cda67456643be31f30c0d6"
+      "version": "1.23",
+      "sha256": "f7f7ac49b927de30d0bba2ffb08c29fa3f7376d7f7203424ec09486d74336809"
     },
     "pageCoherence": {
       "path": "sources/modules/youtube-page-coherence.user.js",

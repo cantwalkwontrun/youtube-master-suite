@@ -103,9 +103,8 @@ for (const bundled of [false, true]) for (const hiddenBy of ['opacity', 'scale',
     const page = await open(t);
     await page.addScriptTag({ content: bundled ? SUITE : SOURCE });
     if (bundled) await waitForSuiteHealth(page, 8, { timeoutMs: 7000 });
-    // Keep both surfaces in the viewport so a trusted click cannot trigger
-    // the separate scroll-miniplayer transition during the ownership test.
-    await page.setViewportSize({ width: 1280, height: 1600 });
+    // Leave room for both players and the retained comments section.
+    await page.setViewportSize({ width: 1280, height: 2200 });
     await page.locator('#ytppl-video-mirror-button').waitFor();
     await page.evaluate(hiddenBy => {
       const old = document.querySelector('ytd-watch-flexy');
@@ -125,8 +124,11 @@ for (const bundled of [false, true]) for (const hiddenBy of ['opacity', 'scale',
     const button = page.locator('#current-watch #ytppl-video-mirror-button');
     assert.equal(await button.count(), 1);
     assert.equal(await page.locator('#retained-watch #ytppl-video-mirror-button').count(), 0);
-    await button.click();
+    // Hold the press across the delayed miniplayer installation. Moving the
+    // toolbar between pointerdown and pointerup loses the native click.
+    await button.click({ delay: bundled ? 400 : 0 });
     assert.equal(await page.locator('#current-watch video').getAttribute('data-ytppl-video-mirrored'), '1');
+    if (bundled) await page.locator('#current-watch #tmk-miniplayer-button').waitFor();
     const retained = await page.evaluate(() => ({
       connected: originalRetainedMirrorVideo.isConnected,
       mirrored: originalRetainedMirrorVideo.getAttribute('data-ytppl-video-mirrored'),

@@ -3,8 +3,8 @@
   "name": "YouTube Master Suite",
   "version": "1.2.214",
   "source": "youtube-master-suite.user.js",
-  "sha256": "21b6d149eae3e9b660f9fd4c864cedda853fd262a70a2f4538a5cd82c1589d23",
-  "bytes": 1720024,
-  "characters": 1719849,
+  "sha256": "33aac20cf2a66c0ab94f76809bd238a79795effa435cc6acd4250cee922927d3",
+  "bytes": 1720330,
+  "characters": 1720155,
   "registeredModules": 8
 }

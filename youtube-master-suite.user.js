@@ -16588,7 +16588,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "miniplayerButtonRestorer",
-    "Miniplayer Button Restorer v1.22",
+    "Miniplayer Button Restorer v1.23",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -17140,6 +17140,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             return false;
           }
           syncControlObservation(controls);
+          // In a right-aligned toolbar, adding or removing a button can move the
+          // pressed control out from under the pointer. Let the bounded installer
+          // retry after the native click instead of changing its target mid-press.
+          if (controls.matches(":active")) return false;
           if (hasUsableNativeMiniplayer(controls)) {
             removeButton();
             return true;
