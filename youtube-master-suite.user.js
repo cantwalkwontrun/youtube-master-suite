@@ -30461,7 +30461,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.104",
+    "Suite Settings v1.105",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -30574,7 +30574,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             ],
           };
           const DESCRIPTIONS = {
-            hideShorts: 'Hide Shorts shelves and cards across YouTube. Direct links follow your Shorts redirect setting.',
+            hideShorts: 'Remove Shorts shelves and cards across YouTube. Direct links follow your Shorts redirect setting.',
             hideWatchedVideos: 'Hide videos on Home watched past your threshold. Other pages are left unchanged.',
             hideLiveVideos: 'Hide cards for videos broadcasting live now on Home only. Off by default. Applies after reload.',
             hideUpcomingStreams: 'Hide cards advertising scheduled streams or premieres, including Upcoming and Notify me cards. On by default, preserving the existing filter. This does not stop playback. Applies after reload.',
