@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.168
+// @version      1.169
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -898,24 +898,32 @@
     };
     const domStates = new Set();
     for (const badge of Array.from(card.querySelectorAll(UPCOMING_STREAM_BADGE_SELECTOR)).slice(0, 24)) {
-      if (!isCardEvidence(badge, card)) continue;
+      let visible;
       for (const value of [badge.getAttribute("overlay-style"), getElementText(badge), badge.getAttribute("aria-label")]) {
         const state = badgeState(value);
-        if (state) domStates.add(state);
+        if (state && (visible ??= isCardEvidence(badge, card))) domStates.add(state);
       }
     }
-    const metadata = (fields ? fields.filter(field => field.matches(STREAM_METADATA_SELECTOR)) :
-      Array.from(card.querySelectorAll(STREAM_METADATA_SELECTOR))).slice(0, 16)
-      .filter(field => isCardEvidence(field, card)).map(getElementText);
     const archived = text => /^(?:Streamed|Premiered)\s+(?:\d|yesterday\b|on\b)/i.test(text);
-    // Explicit completed-stream metadata keeps recycled stale LIVE badges open.
-    if (metadata.some(archived)) return "";
-    // Fresh native badges take precedence over a recycled renderer's old model.
-    if (domStates.size) return domStates.size === 1 ? [...domStates][0] : "";
     const scheduled = text => /^Scheduled for\b/i.test(text) || /^Premieres?\s+(?:in\b|on\b|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b|\d)/i.test(text) ||
       (/\bNotify me\b/i.test(text) && /\b(?:waiting|scheduled)\b/i.test(text));
-    if (metadata.some(scheduled)) return "upcoming";
-    if (metadata.some(text => /^\d[\d.,]*\s*[KM]?\s+waiting$/i.test(text)) &&
+    // Ordinary dates and view counts need no visibility or layout reads.
+    // A visible archive label still overrides every live or upcoming badge.
+    const candidates = (fields ? fields.filter(field => field.matches(STREAM_METADATA_SELECTOR)) :
+      Array.from(card.querySelectorAll(STREAM_METADATA_SELECTOR))).slice(0, 16);
+    let upcoming = false, waiting = false;
+    for (const field of candidates) {
+      const text = getElementText(field);
+      if (archived(text)) {
+        if (isCardEvidence(field, card)) return "";
+      } else if (!domStates.size && !upcoming) {
+        if (scheduled(text)) upcoming = isCardEvidence(field, card);
+        else if (!waiting && /^\d[\d.,]*\s*[KM]?\s+waiting$/i.test(text)) waiting = isCardEvidence(field, card);
+      }
+    }
+    if (domStates.size) return domStates.size === 1 ? [...domStates][0] : "";
+    if (upcoming) return "upcoming";
+    if (waiting &&
         Array.from(card.querySelectorAll('button, [role="button"]')).slice(0, 12).some(button =>
           visibleCardField(button, card) && (/^Notify me$/i.test(getElementText(button)) || /^Notify me$/i.test(button.getAttribute('aria-label') || '')))) return "upcoming";
     const textOf = value => typeof value === "string" ? value : value?.simpleText || value?.content ||
@@ -1055,13 +1063,12 @@
       .forEach((el) => candidates.add(el));
 
     return Array.from(candidates).some((el) => {
-      if (!isCardEvidence(el, card)) return false;
       const text = el.id === "metadata-line" || el.localName === "ytd-video-meta-block"
         ? Array.from(el.childNodes).filter(node => node.nodeType === Node.TEXT_NODE)
             .map(node => node.textContent).join(" ").trim()
         : getElementText(el);
       const label = el.getAttribute("aria-label") || "";
-      return /^Pay to watch$/i.test(text) || /^Pay to watch$/i.test(label.trim());
+      return (/^Pay to watch$/i.test(text) || /^Pay to watch$/i.test(label.trim())) && isCardEvidence(el, card);
     });
   }
 

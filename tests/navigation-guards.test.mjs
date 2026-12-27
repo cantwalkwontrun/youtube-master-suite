@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-const PAGE_COHERENCE_SOURCE = readFileSync(
+const DEFAULT_COHERENCE_SOURCE = readFileSync(
   new URL("../sources/modules/youtube-page-coherence.user.js", import.meta.url),
   "utf8",
-).replace('const INCLUDE_DETAILED_DIAGNOSTICS = false;', 'const INCLUDE_DETAILED_DIAGNOSTICS = true;');
+);
+const PAGE_COHERENCE_SOURCE = DEFAULT_COHERENCE_SOURCE.replace(
+  "const INCLUDE_DETAILED_DIAGNOSTICS = false;", "const INCLUDE_DETAILED_DIAGNOSTICS = true;",
+);
 const COMMENT_CLEANER_SOURCE = readFileSync(
   new URL("../sources/modules/youtube-comment-cleaner.user.js", import.meta.url),
   "utf8",
@@ -602,8 +605,8 @@ function initialiseCommentCleanerWatch() {
   return { harness, watch };
 }
 
-function createStalledHomeNavigation({ finishNavigation = true } = {}) {
-  const harness = createHarness(PAGE_COHERENCE_SOURCE);
+function createStalledHomeNavigation({ finishNavigation = true, source = PAGE_COHERENCE_SOURCE } = {}) {
+  const harness = createHarness(source);
   const watch = createWatchDom(harness, VIDEO_A);
   const app = new FakeElement("ytd-app");
   harness.document.body.appendChild(app);
@@ -650,8 +653,8 @@ function createStalledQueueControllerNavigation(options) {
   return { ...fixture, attempts: () => attempts };
 }
 
-function createStalledCommentsNavigation({ finishNavigation = true } = {}) {
-  const fixture = createStalledHomeNavigation({ finishNavigation: false });
+function createStalledCommentsNavigation({ finishNavigation = true, source = PAGE_COHERENCE_SOURCE } = {}) {
+  const fixture = createStalledHomeNavigation({ finishNavigation: false, source });
   const { harness, watch, response } = fixture;
   const retainedComments = createCommentsContainer({ permalinkVideoId: VIDEO_A });
   watch.flexy.appendChild(retainedComments.comments);
@@ -917,6 +920,34 @@ test("Page Coherence observes delayed native comments completion without another
   harness.clock.tick(60000);
   assert.equal(attempts, 1);
   assert.equal(harness.clock.pendingCount, 0);
+});
+
+test("normal checks can stop at a match but native readiness must reject mixed comments", () => {
+  const { harness, watch, retainedComments } = createStalledCommentsNavigation({ source: DEFAULT_COHERENCE_SOURCE });
+  let attempts = 0;
+  watch.flexy.updatePageData_ = () => { attempts++; };
+  harness.clock.tick(3200);
+  const state = harness.context.__YT_MASTER_STATE__;
+  assert.equal(state.snapshot().loadingRecoveryStatus, "pending");
+  retainedComments.comments.remove();
+  const fresh = createCommentsContainer({ permalinkVideoId: VIDEO_B });
+  const stale = retainedComments.renderers[0];
+  fresh.comments.appendChild(stale);
+  watch.flexy.appendChild(fresh.comments);
+  const link = stale.querySelector("a");
+  const href = link.href;
+  let reads = 0;
+  Object.defineProperty(link, "href", { get() { reads++; return href; } });
+  assert.equal(state.snapshot().confirmedStaleComments, false);
+  assert.equal(reads, 0);
+  const ready = () => harness.context.window.dispatchEvent({ type: "yt-watch-comments-ready", target: watch.flexy });
+  ready();
+  assert.ok(reads > 0);
+  assert.equal(state.snapshot().loadingRecoveryStatus, "pending");
+  stale.remove();
+  ready();
+  assert.equal(state.snapshot().loadingRecoveryStatus, "completed");
+  assert.equal(attempts, 1);
 });
 
 test("Page Coherence only observes ready comments from the rendered coherent active watch", () => {
@@ -2438,8 +2469,7 @@ test("Page Coherence ignores unrelated video-id churn before selecting a player"
 });
 
 test("Page Coherence skips diagnostic title reads in regular use", () => {
-  const source = PAGE_COHERENCE_SOURCE.replace("const INCLUDE_DETAILED_DIAGNOSTICS = true;", "const INCLUDE_DETAILED_DIAGNOSTICS = false;");
-  const harness = createHarness(source, `https://www.youtube.com/watch?v=${VIDEO_A}`);
+  const harness = createHarness(DEFAULT_COHERENCE_SOURCE, `https://www.youtube.com/watch?v=${VIDEO_A}`);
   const {metadataTitle} = createWatchDom(harness, VIDEO_A);
   let reads = 0;
   for (const node of [harness.document,metadataTitle]) {

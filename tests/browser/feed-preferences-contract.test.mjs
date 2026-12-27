@@ -151,3 +151,35 @@ test('direct paid metadata and accessible labels exclude stale or creator text',
   for (const id of ['direct','accessible','stale','creator'])
     assert.equal(await page.locator('#'+id).isVisible(), ['stale','creator'].includes(id), id);
 });
+
+test('returning Home skips layout checks for ordinary metadata but rechecks recycled offers', async t => {
+  const markup = Array.from({ length: 100 }, (_, i) => card('ordinary-' + i,
+    '<div id="metadata-line"><span>1K views</span><span>2 days ago</span></div>')).join('');
+  const page = await open(t, { kind: 'player', config: {
+    hidePayToWatchCards: true, hideUpcomingStreams: true, enableTheaterMode: false,
+  }, markup });
+  const reads = await page.evaluate(async () => {
+    const original = window.getComputedStyle;
+    let count = 0;
+    window.getComputedStyle = function (node, ...args) {
+      if (node.closest('#metadata-line')) count++;
+      return original.call(window, node, ...args);
+    };
+    try {
+      for (const path of ['/results?search_query=test', '/', '/feed/subscriptions', '/']) {
+        window.dispatchEvent(new Event('yt-navigate-start'));
+        history.replaceState(null, '', path);
+        window.dispatchEvent(new Event('yt-navigate-finish'));
+        window.dispatchEvent(new Event('yt-page-data-updated'));
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }
+      return count;
+    } finally { window.getComputedStyle = original; }
+  });
+  assert.equal(reads, 0);
+  const field = page.locator('#ordinary-0 span').first();
+  await field.evaluate(node => { node.textContent = 'Pay to watch'; });
+  await page.waitForFunction(() => document.getElementById('ordinary-0').dataset.ytpplPayToWatchHidden === '1');
+  await field.evaluate(node => { node.hidden = true; });
+  await page.waitForFunction(() => !document.getElementById('ordinary-0').dataset.ytpplPayToWatchHidden);
+});

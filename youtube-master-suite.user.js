@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.213
+// @version      1.2.214
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.213";
+  const MASTER_VERSION = "1.2.214";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -12031,22 +12031,23 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     const topologyTargets = new Map(), contentTargets = new Map(), visibilityTargets = new Map();
     const roots = new Set([document.documentElement, document.body,
       ...document.querySelectorAll('ytd-app, ytd-page-manager, #page-manager, ytd-watch-flexy, ytd-miniplayer, #player, #player-container, #secondary, #secondary-inner, #panels, .ytdMiniplayerComponentContent')]);
+    // The topology scan already found every miniplayer and queue region.
+    const miniplayers = [];
     for (const root of roots) if (root) {
       const emptyHost = root.matches('#player,#player-container') && !root.querySelector('#movie_player');
-      topologyTargets.set(root, { childList: true, subtree: emptyHost });
+      if (root.matches('ytd-miniplayer')) miniplayers.push(root);
+      const region = root.matches('#secondary, #secondary-inner, #panels, ytd-miniplayer');
+      topologyTargets.set(root, { childList: true, subtree: emptyHost || region });
     }
     const currentRows = new Set(), observedPanels = document.querySelectorAll(panels);
     visibilityState.clear();
     // Only currently owned paths need direct listeners. Detect a later
     // insertion into an unknown sibling within the queue region itself.
-    for (const panel of [...observedPanels, ...document.querySelectorAll('ytd-miniplayer')]) {
+    for (const panel of [...observedPanels, ...miniplayers]) {
       for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
         if (topologyTargets.has(parent)) continue;
         topologyTargets.set(parent, { childList: true });
       }
-    }
-    for (const region of document.querySelectorAll('#secondary, #secondary-inner, #panels, ytd-miniplayer')) {
-      topologyTargets.set(region, { ...topologyTargets.get(region), childList: true, subtree: true });
     }
     if (observedPanels.length) for (const player of document.querySelectorAll('#movie_player')) {
       if (player.closest('ytd-video-preview,ytd-reel-video-renderer')) continue;
@@ -13977,7 +13978,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "commentCleaner",
-    "Comment Cleaner v1.40",
+    "Comment Cleaner v1.41",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -14284,6 +14285,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
         };
 
+        // Retained comments are checked by multiple navigation events. Re-evaluate
+        // ancestry every time, but only parse a timestamp URL when it changes.
+        const permalinkIds = new WeakMap();
         const getCommentsVideoIds = (comments) => {
           const videoIds = new Set();
           if (!comments) return videoIds;
@@ -14297,11 +14301,13 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             }
 
             try {
-              const videoId = new URL(
-                link.href || link.getAttribute("href"),
-                location.origin,
-              ).searchParams.get("v");
-              if (videoId) videoIds.add(videoId);
+              const href = link.href || link.getAttribute("href");
+              let entry = permalinkIds.get(link);
+              if (!entry || entry.href !== href) {
+                entry = { href, videoId: new URL(href, location.origin).searchParams.get("v") };
+                permalinkIds.set(link, entry);
+              }
+              if (entry.videoId) videoIds.add(entry.videoId);
             } catch {}
           }
           return videoIds;
@@ -15308,6 +15314,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           "yt-navigate-finish",
           () => {
             syncRouteState();
+            if (!isWatchPath()) return;
             bindCommentsVideoGuardDestination();
             syncCommentsVideoGuard();
             scheduleCommentsVideoGuardRecovery();
@@ -15348,6 +15355,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               invalidateUploaderPaths();
             }
             syncRouteState();
+            if (!isWatchPath()) return;
             bindCommentsVideoGuardDestination();
             syncCommentsVideoGuard();
             scheduleCommentsVideoGuardRecovery();
@@ -17347,7 +17355,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "pageCoherence",
-    "Page Coherence Guard v1.22",
+    "Page Coherence Guard v1.23",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -17648,26 +17656,18 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const activeComments = watch => watch && Array.from(watch.querySelectorAll("ytd-comments"))
           .find(comments => activeCommentsSurface(comments, watch));
 
-        const getCommentVideoIds = (comments) => {
+        const getCommentVideoIds = (comments, stopAt = "") => {
           if (!comments) return [];
-
-          return [
-            ...new Set(
-              Array.from(comments.querySelectorAll(COMMENT_PERMALINK_LINK_SELECTOR))
-                .filter((link) => {
-                  const publishedTime = link.matches?.("#published-time-text")
-                    ? link
-                    : link.closest?.("#published-time-text");
-                  return Boolean(
-                    publishedTime && link.closest?.(COMMENT_RENDERER_SELECTOR),
-                  );
-                })
-                .map((link) =>
-                  getVideoIdFromUrl(link.href || link.getAttribute("href")),
-                )
-                .filter(Boolean),
-            ),
-          ];
+          const ids = new Set();
+          for (const link of comments.querySelectorAll(COMMENT_PERMALINK_LINK_SELECTOR)) {
+            const publishedTime = link.matches?.("#published-time-text") ? link : link.closest?.("#published-time-text");
+            if (!publishedTime || !link.closest?.(COMMENT_RENDERER_SELECTOR)) continue;
+            const id = getVideoIdFromUrl(link.href || link.getAttribute("href"));
+            if (!id) continue;
+            ids.add(id);
+            if (id === stopAt) break;
+          }
+          return [...ids];
         };
 
         const commentIdsExcludeCurrentVideo = (videoIds, currentVideoId) =>
@@ -17677,17 +17677,25 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               videoIds.every((videoId) => videoId !== currentVideoId),
           );
 
-        const buildSnapshot = () => {
-          const player = getActivePlayer();
-          const playerData = readPlayerData(player);
-          const queue = getQueueState();
+        const buildSnapshot = (allCommentIds = INCLUDE_DETAILED_DIAGNOSTICS) => {
+          const watchPath = isWatchPath();
           const urlVideoId = getVideoIdFromUrl(location.href);
+          // A retained watch page still contributes public loading and comments
+          // flags. With at most one owner there is no need to measure players.
+          const retained = !watchPath && !INCLUDE_DETAILED_DIAGNOSTICS && !urlVideoId
+            ? document.querySelectorAll("ytd-watch-flexy") : null;
+          const singleOwner = retained && retained.length <= 1;
+          const player = singleOwner ? null : getActivePlayer();
+          const playerData = readPlayerData(player);
+          const queue = retained ? { videoId: "" } : getQueueState();
           const playerVideoId = playerData.video_id || "";
-          const activeFlexy = getActiveWatchFlexy(player);
+          const activeFlexy = singleOwner ? retained[0] : getActiveWatchFlexy(player);
           // Off-watch snapshots still report retained provenance for diagnostics.
           // Only a visible comments owner may drive recovery on a watch route.
           const comments = isWatchPath() ? activeComments(activeFlexy) : activeFlexy?.querySelector("ytd-comments");
-          const commentVideoIds = getCommentVideoIds(comments);
+          // One matching permalink disproves stale provenance. Detailed diagnostics
+          // and native recovery confirmation require the complete set.
+          const commentVideoIds = retained ? [] : getCommentVideoIds(comments, allCommentIds ? "" : urlVideoId);
           const flexyIdentity = getFlexyVideoIdentity(
             activeFlexy,
             urlVideoId,
@@ -17695,7 +17703,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
           const flexyVideoId = flexyIdentity.videoId;
           const watchControllerVideoId = getWatchControllerVideoId(activeFlexy);
-          const watchPath = isWatchPath();
           const identity = getIdentityState({
             watchPath,
             urlVideoId,
@@ -18054,7 +18061,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             flexy.loading !== false
           ) return;
 
-          const snapshot = buildSnapshot();
+          const snapshot = buildSnapshot(true);
           if (
             !snapshot.confirmedCoherent ||
             snapshot.watchControllerVideoId !== snapshot.urlVideoId ||
@@ -18160,7 +18167,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.168",
+    "Player Preferences Lite v1.169",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -19055,24 +19062,32 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           };
           const domStates = new Set();
           for (const badge of Array.from(card.querySelectorAll(UPCOMING_STREAM_BADGE_SELECTOR)).slice(0, 24)) {
-            if (!isCardEvidence(badge, card)) continue;
+            let visible;
             for (const value of [badge.getAttribute("overlay-style"), getElementText(badge), badge.getAttribute("aria-label")]) {
               const state = badgeState(value);
-              if (state) domStates.add(state);
+              if (state && (visible ??= isCardEvidence(badge, card))) domStates.add(state);
             }
           }
-          const metadata = (fields ? fields.filter(field => field.matches(STREAM_METADATA_SELECTOR)) :
-            Array.from(card.querySelectorAll(STREAM_METADATA_SELECTOR))).slice(0, 16)
-            .filter(field => isCardEvidence(field, card)).map(getElementText);
           const archived = text => /^(?:Streamed|Premiered)\s+(?:\d|yesterday\b|on\b)/i.test(text);
-          // Explicit completed-stream metadata keeps recycled stale LIVE badges open.
-          if (metadata.some(archived)) return "";
-          // Fresh native badges take precedence over a recycled renderer's old model.
-          if (domStates.size) return domStates.size === 1 ? [...domStates][0] : "";
           const scheduled = text => /^Scheduled for\b/i.test(text) || /^Premieres?\s+(?:in\b|on\b|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b|\d)/i.test(text) ||
             (/\bNotify me\b/i.test(text) && /\b(?:waiting|scheduled)\b/i.test(text));
-          if (metadata.some(scheduled)) return "upcoming";
-          if (metadata.some(text => /^\d[\d.,]*\s*[KM]?\s+waiting$/i.test(text)) &&
+          // Ordinary dates and view counts need no visibility or layout reads.
+          // A visible archive label still overrides every live or upcoming badge.
+          const candidates = (fields ? fields.filter(field => field.matches(STREAM_METADATA_SELECTOR)) :
+            Array.from(card.querySelectorAll(STREAM_METADATA_SELECTOR))).slice(0, 16);
+          let upcoming = false, waiting = false;
+          for (const field of candidates) {
+            const text = getElementText(field);
+            if (archived(text)) {
+              if (isCardEvidence(field, card)) return "";
+            } else if (!domStates.size && !upcoming) {
+              if (scheduled(text)) upcoming = isCardEvidence(field, card);
+              else if (!waiting && /^\d[\d.,]*\s*[KM]?\s+waiting$/i.test(text)) waiting = isCardEvidence(field, card);
+            }
+          }
+          if (domStates.size) return domStates.size === 1 ? [...domStates][0] : "";
+          if (upcoming) return "upcoming";
+          if (waiting &&
               Array.from(card.querySelectorAll('button, [role="button"]')).slice(0, 12).some(button =>
                 visibleCardField(button, card) && (/^Notify me$/i.test(getElementText(button)) || /^Notify me$/i.test(button.getAttribute('aria-label') || '')))) return "upcoming";
           const textOf = value => typeof value === "string" ? value : value?.simpleText || value?.content ||
@@ -19212,13 +19227,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             .forEach((el) => candidates.add(el));
 
           return Array.from(candidates).some((el) => {
-            if (!isCardEvidence(el, card)) return false;
             const text = el.id === "metadata-line" || el.localName === "ytd-video-meta-block"
               ? Array.from(el.childNodes).filter(node => node.nodeType === Node.TEXT_NODE)
                   .map(node => node.textContent).join(" ").trim()
               : getElementText(el);
             const label = el.getAttribute("aria-label") || "";
-            return /^Pay to watch$/i.test(text) || /^Pay to watch$/i.test(label.trim());
+            return (/^Pay to watch$/i.test(text) || /^Pay to watch$/i.test(label.trim())) && isCardEvidence(el, card);
           });
         }
 
