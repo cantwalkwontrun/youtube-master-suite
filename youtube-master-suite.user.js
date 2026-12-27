@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.214
+// @version      1.2.215
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.214";
+  const MASTER_VERSION = "1.2.215";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -18171,7 +18171,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.169",
+    "Player Preferences Lite v1.170",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -20564,23 +20564,24 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
 
           return `
-              :root:not([data-ytms-outside-home]) :is(
-              grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2),
-              ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
-              ytd-rich-section-renderer:has(ytd-reel-shelf-renderer),
-              ytd-rich-section-renderer:has(a[href^="/shorts/"]),
-              ytd-rich-item-renderer:has(a[href^="/shorts/"]),
-              ytd-rich-item-renderer:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-              ytd-video-renderer:has(a[href^="/shorts/"]),
-              ytd-video-renderer:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-              ytd-grid-video-renderer:has(a[href^="/shorts/"]),
-              ytd-grid-video-renderer:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-              yt-lockup-view-model:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-              yt-lockup-view-model-wiz:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-              ytm-shorts-lockup-view-model:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-              ytm-shorts-lockup-view-model-v2:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
+              :root :is(
+              :is(grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2),
+                  grid-shelf-view-model:has(ytm-shorts-lockup-view-model),
+                  ytd-rich-section-renderer:has(${SHORTS_LINK_SELECTOR}, ${SHORTS_CONVERTED_LINK_SELECTOR})
+              ):not(:has(a[href*="/watch?"]:not([${SHORTS_CONVERTED_ATTRIBUTE}]))),
+              ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer),
+              ytd-rich-shelf-renderer[is-shorts],
               ytd-reel-shelf-renderer,
-              ytd-reel-item-renderer,
+              ytd-reel-item-renderer:not(ytd-shorts *),
+              ytm-shorts-lockup-view-model,
+              ytm-shorts-lockup-view-model-v2,
+              :is(ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer,
+                  ytd-compact-video-renderer, ytd-playlist-video-renderer,
+                  yt-lockup-view-model, yt-lockup-view-model-wiz):has(
+                :is(${SHORTS_LINK_SELECTOR}, ${SHORTS_CONVERTED_LINK_SELECTOR}):not(
+                  :is(#description-text, .metadata-snippet-container, yt-formatted-string#description) *)
+              )),
+              :root:not([data-ytms-outside-home]) :is(
               ytd-guide-entry-renderer:has(a[title="Shorts"]),
               ytd-mini-guide-entry-renderer:has(a[title="Shorts"])) {
                 display: none !important;
@@ -30460,7 +30461,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.103",
+    "Suite Settings v1.104",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -30573,7 +30574,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             ],
           };
           const DESCRIPTIONS = {
-            hideShorts: 'Remove Shorts shelves and cards from Home only.',
+            hideShorts: 'Hide Shorts shelves and cards across YouTube. Direct links follow your Shorts redirect setting.',
             hideWatchedVideos: 'Hide videos on Home watched past your threshold. Other pages are left unchanged.',
             hideLiveVideos: 'Hide cards for videos broadcasting live now on Home only. Off by default. Applies after reload.',
             hideUpcomingStreams: 'Hide cards advertising scheduled streams or premieres, including Upcoming and Notify me cards. On by default, preserving the existing filter. This does not stop playback. Applies after reload.',

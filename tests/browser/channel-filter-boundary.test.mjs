@@ -41,7 +41,7 @@ async function check(page, channel) {
   }));
   const shown = await page.evaluate(() => ['shelf','watched','mix','short','ai','ad','yt-master-filter-toggle'].filter(id =>
     document.getElementById(id)?.getClientRects().length));
-  assert.deepEqual(shown, channel ? ['shelf','watched','mix','short','ai'] : ['yt-master-filter-toggle']);
+  assert.deepEqual(shown, channel ? ['shelf','watched','mix','ai'] : ['yt-master-filter-toggle']);
 }
 test('channel landing keeps native shelves without exposing ad slots', async t => {
   await check(await open(t,'/@fixture'), true);
@@ -81,7 +81,7 @@ test('a channel opened without a navigation start keeps late copies of filtered 
   await check(page, true);
 });
 
-test('late horizontal channel shelves retain watched and Shorts cards beside fresh uploads', async t => {
+test('late horizontal channel shelves hide Shorts and retain watched and fresh uploads', async t => {
   const page = await open(t, '/@fixture/featured');
   await page.evaluate(() => {
     const shelf = document.createElement('ytd-horizontal-list-renderer');
@@ -95,5 +95,5 @@ test('late horizontal channel shelves retain watched and Shorts cards beside fre
   });
   await check(page, true);
   const cards = page.locator('ytd-horizontal-list-renderer ytd-grid-video-renderer:visible');
-  assert.equal(await cards.count(), 3);
+  assert.deepEqual(await cards.evaluateAll(nodes => nodes.map(node => node.textContent.trim())), ['Fresh', 'Video']);
 });
