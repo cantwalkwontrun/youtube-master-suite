@@ -14,7 +14,7 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
     name !== "hideLiveVideos" && name !== "hideUpcomingStreams" && name !== "timelinePreviewSize" &&
     name !== "keepHoverPreviews" && name !== "timeDisplayMode" &&
     name !== "miniplayerSizeMode" && name !== "miniplayerWidth" && name !== "menuLayout" &&
-    name !== "menuShowHype");
+    name !== "sidebarExtras" && name !== "menuShowHype");
   const ruleNames = ["channelId", "name", "maxAge", "unit", "enabled", "blocked"];
   const previews = new WeakMap();
   const confirmations = new WeakMap();
@@ -61,7 +61,7 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
       }
       if (!same(input[name], values[name])) fail(`The backup contains an invalid setting: ${name}.`);
     }
-    if (JSON.stringify({ version: 1, values }).length > 8192) fail("The video menu layout makes these settings too large to restore safely.");
+    if (JSON.stringify({ version: 1, values }).length > settings.maxRecordLength) fail("The video menu layout makes these settings too large to restore safely.");
     return values;
   }
 
@@ -96,7 +96,7 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
     let values = settings.validate({});
     let rules = [];
     if (raw[0] !== null) {
-      if (raw[0].length > 8192) fail("Saved settings are too large to back up safely.");
+      if (raw[0].length > settings.maxRecordLength) fail("Saved settings are too large to back up safely.");
       const record = JSON.parse(raw[0]);
       checkObject(record, ["version", "values"]);
       if (record.version !== 1) fail("Saved settings use an unsupported version.");

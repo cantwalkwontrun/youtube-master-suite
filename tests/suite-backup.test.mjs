@@ -1103,3 +1103,22 @@ test('parse failures never disclose text from private files or storage', () => {
     assert.doesNotMatch(result.error, /PRIVATE_FILE/);
   }
 });
+
+test('a full sidebar selection and large menu survive a settings backup', () => {
+  const f = fixture();
+  const menuLayout = createMenuLayout().fromPreferences({});
+  menuLayout.nodes.find(n => n.id === 'channelTools').name = '"'.repeat(40);
+  for (let i=0; i<7; i++) menuLayout.nodes.push({id:'submenu-'+String(i).repeat(24),name:'"'.repeat(40),parent:'root'});
+  const sidebarExtras = Array.from({length:170},(_,i)=>i.toString(16).padStart(12,'0')).join('');
+  const saved = f.settings.save({...f.settings.defaults, menuLayout, sidebarExtras});
+  assert.equal(saved.ok,true,saved.error);
+  assert.equal(f.settings.read().sidebarExtras,sidebarExtras);
+  const exported = f.backup.exportData();
+  assert.equal(exported.ok,true,exported.error);
+  const target = fixture();
+  const result = target.backup.preview(exported.text);
+  assert.equal(result.ok,true,result.error);
+  assert.equal(target.backup.restore(result.preview).ok,true);
+  assert.equal(target.settings.read().sidebarExtras,sidebarExtras);
+  assert.equal(target.backup.preview(JSON.stringify(documentFor(f,{sidebarExtras:sidebarExtras+'000000000000'}))).ok,false);
+});

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.57
+// @version      2.59
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -22,7 +22,7 @@
     hideNotifications: true,
     hideVoiceSearch: true,
     hideCreateButton: true,
-    hideSidebarSections: false,
+    hideSidebarSections: true,
     hideGuideFooter: true,
     hideFeedShelves: true,
     hideFeedNudges: true,
@@ -42,11 +42,6 @@
   const channelAge = typeof suite !== 'undefined' ? suite.channelAge : null;
 
   const STATIC_HIDE_SELECTORS = [
-    // Only opt-in service rows with a single link. Never hide a group or
-    // assume a fixed position for native navigation and expansion controls.
-    'ytd-guide-renderer #sections ytd-guide-entry-renderer' +
-      ':has(> a:only-child:is([href^="https://music.youtube.com/"],[href^="https://www.youtubekids.com/"],[href^="https://studio.youtube.com/"]))' +
-      ':not(:has(button,[role="button"],[aria-expanded],ytd-guide-entry-renderer))',
     '#guide-links-primary',
     '#guide-links-secondary',
     'ytd-guide-renderer #footer',
@@ -322,45 +317,10 @@
       if (selector.includes('create-button') || selector.includes('[aria-label="Create"]')) return CONFIG.hideCreateButton !== false;
       if (selector.includes('feed-nudge')) return CONFIG.hideFeedNudges !== false;
       if (selector.includes('ytd-rich-section-renderer')) return CONFIG.hideFeedShelves !== false;
-      if (selector.includes('ytd-guide-entry-renderer')) return CONFIG.hideSidebarSections === true;
       return CONFIG.hideGuideFooter !== false;
     });
     return enabled.length ? buildHideCss(enabled.map(selector =>
       selector.startsWith('ytd-browse ') ? `:root:not([${OUTSIDE_HOME}]) ${selector}` : selector)) : '';
-  }
-
-  function buildFlatGuideCss() {
-    if (!CONFIG.hideStaticUi) return '';
-    // Keep YouTube's own links and handlers. Flatten only the full desktop
-    // guide, and only once its library rows exist. Never click a disclosure.
-    const guide = 'ytd-guide-renderer #sections:has(ytd-guide-entry-renderer a[href="/feed/history"])';
-    const entry = 'ytd-guide-entry-renderer';
-    const group = 'ytd-guide-collapsible-section-entry-renderer';
-    const priority = [
-      'a[href="/"]',
-      'a[href="/feed/history"]',
-      'a[href="/feed/playlists"]',
-      'a[href="/playlist?list=WL"],a[href^="/playlist?list=WL&"]',
-    ];
-    return `
-      ${guide} { display: flex !important; flex-direction: column !important; }
-      ${guide} :where(ytd-guide-section-renderer, ${group}, ytd-guide-collapsible-entry-renderer,
-          div, section, iron-collapse, tp-yt-iron-collapse):has(${entry}) {
-        display: contents !important;
-      }
-      ${guide} ${entry} { flex: none; margin-inline-start: 0 !important; }
-      ${guide} ${entry} > a { padding-inline-start: 12px !important; }
-      ${guide} ${group} ${entry}:has(> a[href="/feed/you"], > a[href="/feed/library"]),
-      ${guide} ${group} :is(button, [role="button"], yt-icon-button, #expand-button, #collapse-button, #expander, #collapser):not(:has(a[href])):not(a),
-      ${guide} ytd-guide-collapsible-entry-renderer:not(:has(a[href])),
-      ${guide} ${group} :is(#connector, #line, #expand-icon, #collapse-icon),
-      ${guide} #guide-section-title:not(:has(a[href])) {
-        display: none !important;
-      }
-      ${priority.map((selector, index) =>
-        `${guide} ${entry}:has(${selector}) { order: ${index - priority.length} !important; }`
-      ).join(' ')}
-    `;
   }
 
   function buildFeedGridCss() {
@@ -455,7 +415,6 @@
   function buildCss() {
     return [
       buildStaticCss(),
-      buildFlatGuideCss(),
       buildFeedGridCss(),
       buildFilteredCardCss(),
       CONFIG.hideStaticUi && CONFIG.hideHistoryAuxActions !== false ? `[${HISTORY_AUX_ATTRIBUTE}="1"] { display: none !important; }` : '',

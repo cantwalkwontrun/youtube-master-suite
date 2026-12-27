@@ -5,9 +5,11 @@ import { createMenuLayout } from './menu-layout.mjs';
 // No values from storage are used as HTML, selectors, URLs or arbitrary CSS.
 export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createFeatureCatalogue(), menuLayouts = createMenuLayout()) {
   const key = "yt-master-suite.settings.v1";
+  // Reserve space for the optional 2 KiB sidebar selection alongside existing settings.
+  const maxRecordLength = 8192 + 2048;
   const cornerKey = "yt-master-suite.scroll-miniplayer.corner.v1";
   const defaults = Object.freeze({
-    ...catalogue.defaults,
+    ...catalogue.defaults, sidebarExtras: "",
     colourMode: "default", palette: "teal-coral", viewerColour: "#82A3E6", ownerColour: "#FF9F1C",
     compactComments: true, hideCommentControls: true,
     hideShorts: true, hideWatchedVideos: true, hideLiveVideos: false, hideUpcomingStreams: true,
@@ -90,6 +92,52 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
     if (!Object.hasOwn(result, 'filmVisibility') && result.hidePayToWatchCards === false) result.filmVisibility = 'all';
     return result;
   }
+  // Store only short, stable destination identifiers, never channel names or raw URLs.
+  const validExtras = value => typeof value === 'string' && value.length <= 2048 && /^(?:[0-9a-f]{12})*$/.test(value);
+  function sidebarLinks(sections) {
+    const links = new Map();
+    const rank = link => {
+      const entry = link.closest('ytd-guide-entry-renderer');
+      const concealed = link.closest('[hidden],[aria-hidden="true"]') || link.style.display === 'none' || entry?.style.display === 'none';
+      return (concealed ? 0 : 4) + (entry ? 2 : 0) + (link.textContent.trim() || link.title || link.getAttribute('aria-label') ? 1 : 0);
+    };
+    for (const anchor of sections.querySelectorAll('a[href]')) {
+      const href = anchor.getAttribute('href');
+      if (!href || href.startsWith('#')) continue;
+      let url;
+      try { url = new URL(href, 'https://www.youtube.com'); } catch { continue; }
+      if (url.protocol !== 'https:') continue;
+      const unavailable = anchor.closest('[inert]');
+      if (unavailable && sections.contains(unavailable)) continue;
+      const path = url.pathname.replace(/\/$/, '') || '/';
+      const list = url.searchParams.get('list');
+      let id;
+      if (url.hostname === 'www.youtube.com' || url.hostname === 'youtube.com') {
+        id = ({'/':'sidebarHome', '/feed/history':'sidebarHistory', '/feed/playlists':'sidebarPlaylists',
+          '/feed/subscriptions':'sidebarSubscriptions'})[path];
+        if (path === '/playlist' && list === 'WL') id = 'sidebarWatchLater';
+      }
+      if (!id) {
+        // Non-security checksum for matching the same native entry after navigation.
+        const video = url.searchParams.get('v');
+        const converted = path === '/watch' && video && anchor.getAttribute('data-ytppl-shorts-converted') === video;
+        const itemPath = converted ? '/shorts/' + video : url.pathname;
+        const query = new URLSearchParams();
+        for (const key of ['list','v','search_query','q']) {
+          if (!converted && url.searchParams.has(key)) query.set(key,url.searchParams.get(key));
+        }
+        const identity = url.origin + itemPath + (url.searchParams.has('bp') ? url.search : query.size ? '?' + query : '');
+        let a = 2166136261, b = 5381;
+        for (const ch of identity) {
+          a = Math.imul(a ^ ch.codePointAt(0), 16777619);
+          b = Math.imul(b, 33) ^ ch.codePointAt(0);
+        }
+        id = (a >>> 0).toString(16).padStart(8,'0') + (b & 65535).toString(16).padStart(4,'0');
+      }
+      if (!links.has(id) || rank(anchor) > rank(links.get(id))) links.set(id, anchor);
+    }
+    return links;
+  }
   function validate(input) {
     const result = { ...defaults, menuItemOrder: [...defaults.menuItemOrder] };
     if (!input || typeof input !== "object" || Array.isArray(input)) return result;
@@ -99,6 +147,8 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
       const value = input[name];
       if (typeof fallback === "boolean") {
         if (typeof value === "boolean") result[name] = value;
+      } else if (name === "sidebarExtras") {
+        if (validExtras(value)) result[name] = value;
       } else if (name === "miniplayerWidth") {
         if (Number.isInteger(value) && value >= 320 && value <= 1200) result[name] = value;
       } else if (name === "menuItemOrder") {
@@ -134,7 +184,7 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
       const storage = getStorage();
       const raw = storage.getItem(key);
       let record = null;
-      if (raw && raw.length <= 8192) {
+      if (raw && raw.length <= maxRecordLength) {
         try { record = JSON.parse(raw); } catch { /* Keep defaults, but still read the existing corner. */ }
       }
       const values = validate(record?.version === 1 ? record.values : null);
@@ -156,7 +206,7 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
   // damaged saved record into a valid-looking new one by silently discarding it.
   function savedSettingsAreWritable(raw) {
     if (raw === null) return true;
-    if (typeof raw !== "string" || raw.length > 8192) return false;
+    if (typeof raw !== "string" || raw.length > maxRecordLength) return false;
     try {
       const record = JSON.parse(raw);
       if (!record || typeof record !== "object" || Array.isArray(record) ||
@@ -169,6 +219,8 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
         const fallback = defaults[name];
         if (typeof fallback === "boolean") {
           if (typeof value !== "boolean") return false;
+        } else if (name === "sidebarExtras") {
+          if (!validExtras(value)) return false;
         } else if (name === "miniplayerWidth") {
           if (!Number.isInteger(value) || value < 320 || value > 1200) return false;
         } else if (name === "menuItemOrder") {
@@ -192,7 +244,7 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
     }
     const values = validate(input);
     const desired = JSON.stringify({ version: 1, values });
-    if (desired.length > 8192) return { ok: false, error: "Saved settings would exceed the supported size. Shorten submenu names or remove unused submenus." };
+    if (desired.length > maxRecordLength) return { ok: false, error: "Saved settings would exceed the supported size. Shorten submenu names or remove unused submenus." };
     let storage, previous, previousCorner;
     let cornerAttempted = false;
     try {
@@ -297,6 +349,6 @@ export function createSuiteSettings(getStorage, isDarkTheme, catalogue = createF
     return {};
   }
   const isValidMenuLayout = value => value === null || menuLayouts.validate(value) !== null;
-  return Object.freeze({ key, cornerKey, defaults, initial, read, save, validate, migrateLegacySettings, colours, normaliseHex, overrides, isPreviousDefaultMenuOrder,
-    isValidMenuLayout, features: catalogue.definitions });
+  return Object.freeze({ key, cornerKey, maxRecordLength, defaults, initial, read, save, validate, migrateLegacySettings, colours, normaliseHex, overrides, isPreviousDefaultMenuOrder,
+    isValidMenuLayout, sidebarLinks, features: catalogue.definitions });
 }
