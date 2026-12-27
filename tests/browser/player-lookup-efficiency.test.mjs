@@ -13,7 +13,8 @@ const WATCH_URL = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
 let browser;
 
 before(async () => { browser = await launchFixtureBrowser(); }, { timeout: 30000 });
-after(async () => { await browser?.close(); }, { timeout: 10000 });
+// Allow headless Zen time to release its temporary profile after all assertions.
+after(async () => { await browser?.close(); }, { timeout: process.env.YT_SUITE_TEST_BROWSER === 'zen' ? 60000 : 10000 });
 
 async function open(t, { native = true } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
@@ -312,4 +313,39 @@ test("coherence source scans retained comments once per off-watch event and keep
     }, { method, videoId });
     assert.deepEqual(fresh, { scans: 1, linksRead: 500, ids: [videoId] });
   }
+});
+
+test("normal navigation skips retained comments and resumes stale detection on watch", async t => {
+  const page = await open(t);
+  await page.addScriptTag({ content: COHERENCE.replace(
+    "const INCLUDE_DETAILED_DIAGNOSTICS = true;", "const INCLUDE_DETAILED_DIAGNOSTICS = false;") });
+  const result = await page.evaluate(() => {
+    const comments = fixture.first.querySelector("ytd-comments");
+    comments.innerHTML = '<ytd-comment-thread-renderer><span id="published-time-text">' +
+      '<a href="/watch?v=bbbbbbbbbbb&lc=test">time</a></span></ytd-comment-thread-renderer>';
+    const original = comments.querySelectorAll.bind(comments);
+    let scans = 0;
+    comments.querySelectorAll = selector => { scans++; return original(selector); };
+    fixture.first.hidden = true;
+    fixture.reset();
+    for (const route of ["/", "/results?search_query=test", "/feed/subscriptions", "/"]) {
+      history.replaceState(null, "", route);
+      for (const type of ["yt-navigate-start", "yt-navigate-finish", "yt-page-data-updated"]) {
+        window.dispatchEvent(new Event(type));
+      }
+    }
+    const away = { scans, players: fixture.playerScans, state: __YT_MASTER_STATE__.snapshot() };
+    fixture.first.hidden = false;
+    history.replaceState(null, "", "/watch?v=aaaaaaaaaaa");
+    window.dispatchEvent(new Event("yt-navigate-finish"));
+    const stale = __YT_MASTER_STATE__.snapshot().confirmedStaleComments;
+    comments.querySelector("a").href = "/watch?v=aaaaaaaaaaa&lc=test";
+    return { away, stale, fresh: __YT_MASTER_STATE__.snapshot().confirmedStaleComments };
+  });
+  assert.equal(result.away.scans, 0);
+  assert.equal(result.away.players, 0);
+  assert.equal(result.away.state.identityStatus, "not-watch-page");
+  assert.equal(result.away.state.commentsPresent, true);
+  assert.equal(result.stale, true);
+  assert.equal(result.fresh, false);
 });

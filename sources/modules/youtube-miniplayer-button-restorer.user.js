@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Miniplayer Button Restorer
 // @namespace    cantwalkwontrun.youtube.miniplayer-button-restorer
-// @version      1.22
+// @version      1.23
 // @description  Restores a Miniplayer button to YouTube watch and live player controls, falling back to the native miniplayer shortcut when needed.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -577,6 +577,10 @@
       return false;
     }
     syncControlObservation(controls);
+    // In a right-aligned toolbar, adding or removing a button can move the
+    // pressed control out from under the pointer. Let the bounded installer
+    // retry after the native click instead of changing its target mid-press.
+    if (controls.matches(":active")) return false;
     if (hasUsableNativeMiniplayer(controls)) {
       removeButton();
       return true;

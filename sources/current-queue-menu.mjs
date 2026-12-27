@@ -486,22 +486,23 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     const topologyTargets = new Map(), contentTargets = new Map(), visibilityTargets = new Map();
     const roots = new Set([document.documentElement, document.body,
       ...document.querySelectorAll('ytd-app, ytd-page-manager, #page-manager, ytd-watch-flexy, ytd-miniplayer, #player, #player-container, #secondary, #secondary-inner, #panels, .ytdMiniplayerComponentContent')]);
+    // The topology scan already found every miniplayer and queue region.
+    const miniplayers = [];
     for (const root of roots) if (root) {
       const emptyHost = root.matches('#player,#player-container') && !root.querySelector('#movie_player');
-      topologyTargets.set(root, { childList: true, subtree: emptyHost });
+      if (root.matches('ytd-miniplayer')) miniplayers.push(root);
+      const region = root.matches('#secondary, #secondary-inner, #panels, ytd-miniplayer');
+      topologyTargets.set(root, { childList: true, subtree: emptyHost || region });
     }
     const currentRows = new Set(), observedPanels = document.querySelectorAll(panels);
     visibilityState.clear();
     // Only currently owned paths need direct listeners. Detect a later
     // insertion into an unknown sibling within the queue region itself.
-    for (const panel of [...observedPanels, ...document.querySelectorAll('ytd-miniplayer')]) {
+    for (const panel of [...observedPanels, ...miniplayers]) {
       for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
         if (topologyTargets.has(parent)) continue;
         topologyTargets.set(parent, { childList: true });
       }
-    }
-    for (const region of document.querySelectorAll('#secondary, #secondary-inner, #panels, ytd-miniplayer')) {
-      topologyTargets.set(region, { ...topologyTargets.get(region), childList: true, subtree: true });
     }
     if (observedPanels.length) for (const player of document.querySelectorAll('#movie_player')) {
       if (player.closest('ytd-video-preview,ytd-reel-video-renderer')) continue;

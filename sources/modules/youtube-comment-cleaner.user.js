@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Comment Cleaner
 // @namespace    cantwalkwontrun.youtube.comment-cleaner
-// @version      1.40
+// @version      1.41
 // @description  Cleans YouTube comments, prevents stale comments across SPA navigation, preserves replies, compacts spacing, and colours commenter/uploader names.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -334,6 +334,9 @@
     );
   };
 
+  // Retained comments are checked by multiple navigation events. Re-evaluate
+  // ancestry every time, but only parse a timestamp URL when it changes.
+  const permalinkIds = new WeakMap();
   const getCommentsVideoIds = (comments) => {
     const videoIds = new Set();
     if (!comments) return videoIds;
@@ -347,11 +350,13 @@
       }
 
       try {
-        const videoId = new URL(
-          link.href || link.getAttribute("href"),
-          location.origin,
-        ).searchParams.get("v");
-        if (videoId) videoIds.add(videoId);
+        const href = link.href || link.getAttribute("href");
+        let entry = permalinkIds.get(link);
+        if (!entry || entry.href !== href) {
+          entry = { href, videoId: new URL(href, location.origin).searchParams.get("v") };
+          permalinkIds.set(link, entry);
+        }
+        if (entry.videoId) videoIds.add(entry.videoId);
       } catch {}
     }
     return videoIds;
@@ -1358,6 +1363,7 @@ yt-comment-view-model #header-author-badges {
     "yt-navigate-finish",
     () => {
       syncRouteState();
+      if (!isWatchPath()) return;
       bindCommentsVideoGuardDestination();
       syncCommentsVideoGuard();
       scheduleCommentsVideoGuardRecovery();
@@ -1398,6 +1404,7 @@ yt-comment-view-model #header-author-badges {
         invalidateUploaderPaths();
       }
       syncRouteState();
+      if (!isWatchPath()) return;
       bindCommentsVideoGuardDestination();
       syncCommentsVideoGuard();
       scheduleCommentsVideoGuardRecovery();

@@ -3,8 +3,8 @@
   "modules": {
     "commentCleaner": {
       "path": "sources/modules/youtube-comment-cleaner.user.js",
-      "version": "1.40",
-      "sha256": "f5ce708fab13cd03a323d4ce3416b199b978c0cea8f6b2b7d7c42b34756c593e"
+      "version": "1.41",
+      "sha256": "467dec1fb9bdb1f14d2e3785eca3ea53bc7ba8032b457dc6838503435fb2c3d4"
     },
     "feedUiCleaner": {
       "path": "sources/modules/youtube-feed-ui-cleaner.user.js",
@@ -13,18 +13,18 @@
     },
     "miniplayerButtonRestorer": {
       "path": "sources/modules/youtube-miniplayer-button-restorer.user.js",
-      "version": "1.22",
-      "sha256": "8f1ddc57e4a5c8c5563293a0bd4c701f3622dda389cda67456643be31f30c0d6"
+      "version": "1.23",
+      "sha256": "f7f7ac49b927de30d0bba2ffb08c29fa3f7376d7f7203424ec09486d74336809"
     },
     "pageCoherence": {
       "path": "sources/modules/youtube-page-coherence.user.js",
-      "version": "1.22",
-      "sha256": "5be04b32dbf417ab4c2bffae11ecf90f821ac85b60bc7e994039c9086bb440f6"
+      "version": "1.23",
+      "sha256": "72f9c1a67e5c8edbf0abb17cc035a912a330900560ca21d0409acf3d7db84e15"
     },
     "playerPreferencesLite": {
       "path": "sources/modules/youtube-player-preferences-lite.user.js",
-      "version": "1.168",
-      "sha256": "c1227eabab7284a89bea9ccc1494aa30b1b88e4841f0a27c9c1456eae6ebdbcc"
+      "version": "1.169",
+      "sha256": "54098fd12883754a3164a45c3b83ed8d7e715eadd781738d1e83ba66f233e980"
     },
     "scrollMiniplayer": {
       "path": "sources/modules/youtube-scroll-miniplayer.user.js",

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Page Coherence Guard
 // @namespace    cantwalkwontrun.youtube.page-coherence
-// @version      1.22
+// @version      1.23
 // @description  Detects incomplete YouTube queue navigation, publishes identity diagnostics, and rechecks restored foreground pages without hiding native page content.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -330,26 +330,18 @@
   const activeComments = watch => watch && Array.from(watch.querySelectorAll("ytd-comments"))
     .find(comments => activeCommentsSurface(comments, watch));
 
-  const getCommentVideoIds = (comments) => {
+  const getCommentVideoIds = (comments, stopAt = "") => {
     if (!comments) return [];
-
-    return [
-      ...new Set(
-        Array.from(comments.querySelectorAll(COMMENT_PERMALINK_LINK_SELECTOR))
-          .filter((link) => {
-            const publishedTime = link.matches?.("#published-time-text")
-              ? link
-              : link.closest?.("#published-time-text");
-            return Boolean(
-              publishedTime && link.closest?.(COMMENT_RENDERER_SELECTOR),
-            );
-          })
-          .map((link) =>
-            getVideoIdFromUrl(link.href || link.getAttribute("href")),
-          )
-          .filter(Boolean),
-      ),
-    ];
+    const ids = new Set();
+    for (const link of comments.querySelectorAll(COMMENT_PERMALINK_LINK_SELECTOR)) {
+      const publishedTime = link.matches?.("#published-time-text") ? link : link.closest?.("#published-time-text");
+      if (!publishedTime || !link.closest?.(COMMENT_RENDERER_SELECTOR)) continue;
+      const id = getVideoIdFromUrl(link.href || link.getAttribute("href"));
+      if (!id) continue;
+      ids.add(id);
+      if (id === stopAt) break;
+    }
+    return [...ids];
   };
 
   const commentIdsExcludeCurrentVideo = (videoIds, currentVideoId) =>
@@ -359,17 +351,25 @@
         videoIds.every((videoId) => videoId !== currentVideoId),
     );
 
-  const buildSnapshot = () => {
-    const player = getActivePlayer();
-    const playerData = readPlayerData(player);
-    const queue = getQueueState();
+  const buildSnapshot = (allCommentIds = INCLUDE_DETAILED_DIAGNOSTICS) => {
+    const watchPath = isWatchPath();
     const urlVideoId = getVideoIdFromUrl(location.href);
+    // A retained watch page still contributes public loading and comments
+    // flags. With at most one owner there is no need to measure players.
+    const retained = !watchPath && !INCLUDE_DETAILED_DIAGNOSTICS && !urlVideoId
+      ? document.querySelectorAll("ytd-watch-flexy") : null;
+    const singleOwner = retained && retained.length <= 1;
+    const player = singleOwner ? null : getActivePlayer();
+    const playerData = readPlayerData(player);
+    const queue = retained ? { videoId: "" } : getQueueState();
     const playerVideoId = playerData.video_id || "";
-    const activeFlexy = getActiveWatchFlexy(player);
+    const activeFlexy = singleOwner ? retained[0] : getActiveWatchFlexy(player);
     // Off-watch snapshots still report retained provenance for diagnostics.
     // Only a visible comments owner may drive recovery on a watch route.
     const comments = isWatchPath() ? activeComments(activeFlexy) : activeFlexy?.querySelector("ytd-comments");
-    const commentVideoIds = getCommentVideoIds(comments);
+    // One matching permalink disproves stale provenance. Detailed diagnostics
+    // and native recovery confirmation require the complete set.
+    const commentVideoIds = retained ? [] : getCommentVideoIds(comments, allCommentIds ? "" : urlVideoId);
     const flexyIdentity = getFlexyVideoIdentity(
       activeFlexy,
       urlVideoId,
@@ -377,7 +377,6 @@
     );
     const flexyVideoId = flexyIdentity.videoId;
     const watchControllerVideoId = getWatchControllerVideoId(activeFlexy);
-    const watchPath = isWatchPath();
     const identity = getIdentityState({
       watchPath,
       urlVideoId,
@@ -736,7 +735,7 @@
       flexy.loading !== false
     ) return;
 
-    const snapshot = buildSnapshot();
+    const snapshot = buildSnapshot(true);
     if (
       !snapshot.confirmedCoherent ||
       snapshot.watchControllerVideoId !== snapshot.urlVideoId ||
