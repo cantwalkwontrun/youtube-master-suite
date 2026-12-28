@@ -203,7 +203,7 @@ for (const rejectAlternate of [false, true]) test(`pasted Shorts conversion stop
   if (rejectAlternate) assert.equal(await page.locator('ytd-shorts').isVisible(), true);
 });
 
-for (const enabled of [true, false]) test(`Hide Shorts ${enabled} in Search and recommendations preserves navigation and ordinary results`, async t => {
+for (const enabled of [true, false]) test(`Hide Shorts ${enabled} in Search and recommendations filters both guides and preserves ordinary results`, async t => {
   const page = await open(t, { hideShorts: enabled, redirectShorts: false }, '/results?search_query=test');
   await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
   await page.evaluate(() => {
@@ -217,12 +217,20 @@ for (const enabled of [true, false]) test(`Hide Shorts ${enabled} in Search and 
       <ytd-reel-shelf-renderer data-short>Shorts shelf</ytd-reel-shelf-renderer>
       <ytd-video-renderer data-short><a href="/shorts/aaaaaaaaaaa">Short</a></ytd-video-renderer>
       <ytd-video-renderer data-keep><a href="/watch?v=bbbbbbbbbbb">Review</a><div id="description-text"><a href="/shorts/aaaaaaaaaaa">Reference</a></div></ytd-video-renderer>
-      <ytd-guide-entry-renderer data-keep><a title="Shorts" href="/shorts/">Shorts</a></ytd-guide-entry-renderer>
-      <ytd-mini-guide-entry-renderer data-keep><a title="Shorts" href="/shorts/">Shorts</a></ytd-mini-guide-entry-renderer>
+      <ytd-guide-entry-renderer data-keep><a href="/feed/history">History</a></ytd-guide-entry-renderer>
+      <ytd-mini-guide-entry-renderer data-keep><a href="/">Home</a></ytd-mini-guide-entry-renderer>
+      <ytd-guide-entry-renderer data-guide-short><a title="Shorts" href="/shorts/">Shorts</a></ytd-guide-entry-renderer>
+      <ytd-mini-guide-entry-renderer data-guide-short><a href="/shorts">Clips</a></ytd-mini-guide-entry-renderer>
+      <ytd-mini-guide-entry-renderer data-guide-short><a aria-label="Shorts">Icon</a></ytd-mini-guide-entry-renderer>
+      <ytd-guide-entry-renderer data-guide-short><a href="https://www.youtube.com/shorts/aaaaaaaaaaa">Clip</a></ytd-guide-entry-renderer>
     `);
   });
   assert.equal(await page.locator('[data-short]:visible').count(), enabled ? 0 : 5);
-  assert.equal(await page.locator('[data-keep]:visible').count(), 4);
+  const checkGuide = async () => {
+    assert.equal(await page.locator('[data-guide-short]:visible').count(), enabled ? 0 : 4);
+    assert.equal(await page.locator('[data-keep]:visible').count(), 4);
+  };
+  await checkGuide();
   await page.evaluate(() => {
     window.dispatchEvent(new Event('yt-navigate-start'));
     history.pushState({}, '', '/watch?v=bbbbbbbbbbb');
@@ -232,7 +240,11 @@ for (const enabled of [true, false]) test(`Hide Shorts ${enabled} in Search and 
       <yt-lockup-view-model id="converted"><a data-ytppl-shorts-converted="aaaaaaaaaaa" href="/watch?v=aaaaaaaaaaa">Clip</a></yt-lockup-view-model>
     `);
   });
+  await checkGuide();
   for (const selector of ['#suggested', '#converted']) assert.equal(await page.locator(selector).isVisible(), !enabled);
   await page.locator('#suggested a').evaluate(a => a.href = '/watch?v=ccccccccccc');
   assert.equal(await page.locator('#suggested').isVisible(), true);
+  const mini = page.locator('ytd-mini-guide-entry-renderer[data-guide-short]').first();
+  await mini.locator('a').evaluate(a => a.href = '/feed/subscriptions');
+  assert.equal(await mini.isVisible(), true);
 });

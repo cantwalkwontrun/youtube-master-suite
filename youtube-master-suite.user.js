@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.215
+// @version      1.2.216
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.215";
+  const MASTER_VERSION = "1.2.216";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -18171,7 +18171,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.170",
+    "Player Preferences Lite v1.171",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -20581,9 +20581,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
                 :is(${SHORTS_LINK_SELECTOR}, ${SHORTS_CONVERTED_LINK_SELECTOR}):not(
                   :is(#description-text, .metadata-snippet-container, yt-formatted-string#description) *)
               )),
-              :root:not([data-ytms-outside-home]) :is(
-              ytd-guide-entry-renderer:has(a[title="Shorts"]),
-              ytd-mini-guide-entry-renderer:has(a[title="Shorts"])) {
+              :root :is(ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer):is(
+                [aria-label="Shorts"], [title="Shorts"],
+                :has(a[title="Shorts"], a[aria-label="Shorts"], a[href="/shorts"],
+                     a[href^="/shorts?"], a[href="https://www.youtube.com/shorts"],
+                     ${SHORTS_LINK_SELECTOR}, ${SHORTS_CONVERTED_LINK_SELECTOR})
+              ) {
                 display: none !important;
               }
             `;
@@ -30461,7 +30464,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.105",
+    "Suite Settings v1.106",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -30574,7 +30577,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             ],
           };
           const DESCRIPTIONS = {
-            hideShorts: 'Remove Shorts shelves and cards across YouTube. Direct links follow your Shorts redirect setting.',
+            hideShorts: 'Remove Shorts shelves, cards and sidebar shortcuts across YouTube. Direct links follow your Shorts redirect setting.',
             hideWatchedVideos: 'Hide videos on Home watched past your threshold. Other pages are left unchanged.',
             hideLiveVideos: 'Hide cards for videos broadcasting live now on Home only. Off by default. Applies after reload.',
             hideUpcomingStreams: 'Hide cards advertising scheduled streams or premieres, including Upcoming and Notify me cards. On by default, preserving the existing filter. This does not stop playback. Applies after reload.',

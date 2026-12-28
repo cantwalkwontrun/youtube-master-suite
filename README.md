@@ -126,7 +126,7 @@ the timeframe, plus **Undo** and **Edit filter**. Other matching cards are hidde
 Filters apply to supported Home, Search and Subscriptions cards.
 Enable **Hide YouTube featured cards** in **Feed → Additional filters** to hide
 cards carrying that badge. The Home banner setting stays independent.
-Channel pages keep their native shelves and watched videos. **Hide Shorts** applies across YouTube, including Search, Subscriptions, channel pages and recommendations. Direct playback follows the separate Shorts redirect setting.
+Channel pages keep their native shelves and watched videos. **Hide Shorts** applies across YouTube, including Search, Subscriptions, channel pages and recommendations. It also hides the Shorts shortcut in both sidebar layouts. Direct playback follows the separate Shorts redirect setting.
 Ad hiding and the dedicated channel layout options still apply.
 They leave **Watch History, queues, saved playlists and directly opened videos**
 unchanged. Age-only rules keep live/upcoming videos and uploads whose dates
