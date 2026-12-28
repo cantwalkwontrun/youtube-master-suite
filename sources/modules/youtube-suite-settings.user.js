@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.105
+// @version      1.106
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -114,7 +114,7 @@
       ],
     };
     const DESCRIPTIONS = {
-      hideShorts: 'Remove Shorts shelves and cards across YouTube. Direct links follow your Shorts redirect setting.',
+      hideShorts: 'Remove Shorts shelves, cards and sidebar shortcuts across YouTube. Direct links follow your Shorts redirect setting.',
       hideWatchedVideos: 'Hide videos on Home watched past your threshold. Other pages are left unchanged.',
       hideLiveVideos: 'Hide cards for videos broadcasting live now on Home only. Off by default. Applies after reload.',
       hideUpcomingStreams: 'Hide cards advertising scheduled streams or premieres, including Upcoming and Notify me cards. On by default, preserving the existing filter. This does not stop playback. Applies after reload.',

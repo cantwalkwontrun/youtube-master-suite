@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.170
+// @version      1.171
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -2413,9 +2413,12 @@
           :is(${SHORTS_LINK_SELECTOR}, ${SHORTS_CONVERTED_LINK_SELECTOR}):not(
             :is(#description-text, .metadata-snippet-container, yt-formatted-string#description) *)
         )),
-        :root:not([data-ytms-outside-home]) :is(
-        ytd-guide-entry-renderer:has(a[title="Shorts"]),
-        ytd-mini-guide-entry-renderer:has(a[title="Shorts"])) {
+        :root :is(ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer):is(
+          [aria-label="Shorts"], [title="Shorts"],
+          :has(a[title="Shorts"], a[aria-label="Shorts"], a[href="/shorts"],
+               a[href^="/shorts?"], a[href="https://www.youtube.com/shorts"],
+               ${SHORTS_LINK_SELECTOR}, ${SHORTS_CONVERTED_LINK_SELECTOR})
+        ) {
           display: none !important;
         }
       `;
