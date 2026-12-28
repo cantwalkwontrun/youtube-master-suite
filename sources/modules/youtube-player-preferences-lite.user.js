@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.169
+// @version      1.170
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -2396,23 +2396,24 @@
     }
 
     return `
-        :root:not([data-ytms-outside-home]) :is(
-        grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2),
-        ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
-        ytd-rich-section-renderer:has(ytd-reel-shelf-renderer),
-        ytd-rich-section-renderer:has(a[href^="/shorts/"]),
-        ytd-rich-item-renderer:has(a[href^="/shorts/"]),
-        ytd-rich-item-renderer:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-        ytd-video-renderer:has(a[href^="/shorts/"]),
-        ytd-video-renderer:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-        ytd-grid-video-renderer:has(a[href^="/shorts/"]),
-        ytd-grid-video-renderer:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-        yt-lockup-view-model:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-        yt-lockup-view-model-wiz:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-        ytm-shorts-lockup-view-model:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
-        ytm-shorts-lockup-view-model-v2:has(${SHORTS_CONVERTED_LINK_SELECTOR}),
+        :root :is(
+        :is(grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2),
+            grid-shelf-view-model:has(ytm-shorts-lockup-view-model),
+            ytd-rich-section-renderer:has(${SHORTS_LINK_SELECTOR}, ${SHORTS_CONVERTED_LINK_SELECTOR})
+        ):not(:has(a[href*="/watch?"]:not([${SHORTS_CONVERTED_ATTRIBUTE}]))),
+        ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer),
+        ytd-rich-shelf-renderer[is-shorts],
         ytd-reel-shelf-renderer,
-        ytd-reel-item-renderer,
+        ytd-reel-item-renderer:not(ytd-shorts *),
+        ytm-shorts-lockup-view-model,
+        ytm-shorts-lockup-view-model-v2,
+        :is(ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer,
+            ytd-compact-video-renderer, ytd-playlist-video-renderer,
+            yt-lockup-view-model, yt-lockup-view-model-wiz):has(
+          :is(${SHORTS_LINK_SELECTOR}, ${SHORTS_CONVERTED_LINK_SELECTOR}):not(
+            :is(#description-text, .metadata-snippet-container, yt-formatted-string#description) *)
+        )),
+        :root:not([data-ytms-outside-home]) :is(
         ytd-guide-entry-renderer:has(a[title="Shorts"]),
         ytd-mini-guide-entry-renderer:has(a[title="Shorts"])) {
           display: none !important;

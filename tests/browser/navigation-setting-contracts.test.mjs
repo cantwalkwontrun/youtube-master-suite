@@ -83,10 +83,10 @@ for (const enabled of [false, true]) test(`redirectShorts ${enabled} controls di
   assert.equal(new URL(page.url()).pathname, enabled ? '/watch' : '/shorts/bbbbbbbbbbb');
 });
 
-test('Hide Shorts removes the Home shelf and leaves directly opened Shorts unchanged', async t => {
+test('Hide Shorts removes shelves without hiding directly opened playback', async t => {
   const page = await open(t, { redirectShorts: false, hideShorts: true }, '/shorts/bbbbbbbbbbb');
   await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
-  assert.equal(await page.locator('ytd-reel-shelf-renderer').isVisible(), true);
+  assert.equal(await page.locator('ytd-reel-shelf-renderer').isVisible(), false);
   assert.equal(await page.locator('ytd-shorts').isVisible(), true);
   await page.evaluate(() => {
     window.dispatchEvent(new Event('yt-navigate-start'));
@@ -201,4 +201,38 @@ for (const rejectAlternate of [false, true]) test(`pasted Shorts conversion stop
   assert.deepEqual(navigation.visits, rejectAlternate
     ? [short, regular, short, alternate, short] : [short, regular, short, alternate]);
   if (rejectAlternate) assert.equal(await page.locator('ytd-shorts').isVisible(), true);
+});
+
+for (const enabled of [true, false]) test(`Hide Shorts ${enabled} in Search and recommendations preserves navigation and ordinary results`, async t => {
+  const page = await open(t, { hideShorts: enabled, redirectShorts: false }, '/results?search_query=test');
+  await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  await page.evaluate(() => {
+    document.querySelector('ytd-app').insertAdjacentHTML('beforeend', `
+      <grid-shelf-view-model data-short>Shorts<ytm-shorts-lockup-view-model-v2>Clip</ytm-shorts-lockup-view-model-v2></grid-shelf-view-model>
+      <grid-shelf-view-model>
+        <ytm-shorts-lockup-view-model data-short>Clip</ytm-shorts-lockup-view-model>
+        <a data-keep href="/watch?v=bbbbbbbbbbb">Ordinary video</a>
+      </grid-shelf-view-model>
+      <ytd-rich-section-renderer data-short><a href="/shorts/aaaaaaaaaaa">Clip</a></ytd-rich-section-renderer>
+      <ytd-reel-shelf-renderer data-short>Shorts shelf</ytd-reel-shelf-renderer>
+      <ytd-video-renderer data-short><a href="/shorts/aaaaaaaaaaa">Short</a></ytd-video-renderer>
+      <ytd-video-renderer data-keep><a href="/watch?v=bbbbbbbbbbb">Review</a><div id="description-text"><a href="/shorts/aaaaaaaaaaa">Reference</a></div></ytd-video-renderer>
+      <ytd-guide-entry-renderer data-keep><a title="Shorts" href="/shorts/">Shorts</a></ytd-guide-entry-renderer>
+      <ytd-mini-guide-entry-renderer data-keep><a title="Shorts" href="/shorts/">Shorts</a></ytd-mini-guide-entry-renderer>
+    `);
+  });
+  assert.equal(await page.locator('[data-short]:visible').count(), enabled ? 0 : 5);
+  assert.equal(await page.locator('[data-keep]:visible').count(), 4);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('yt-navigate-start'));
+    history.pushState({}, '', '/watch?v=bbbbbbbbbbb');
+    window.dispatchEvent(new Event('yt-navigate-finish'));
+    document.querySelector('ytd-app').insertAdjacentHTML('beforeend', `
+      <ytd-compact-video-renderer id="suggested"><a href="https://www.youtube.com/shorts/aaaaaaaaaaa">Clip</a></ytd-compact-video-renderer>
+      <yt-lockup-view-model id="converted"><a data-ytppl-shorts-converted="aaaaaaaaaaa" href="/watch?v=aaaaaaaaaaa">Clip</a></yt-lockup-view-model>
+    `);
+  });
+  for (const selector of ['#suggested', '#converted']) assert.equal(await page.locator(selector).isVisible(), !enabled);
+  await page.locator('#suggested a').evaluate(a => a.href = '/watch?v=ccccccccccc');
+  assert.equal(await page.locator('#suggested').isVisible(), true);
 });
