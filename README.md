@@ -50,6 +50,14 @@ If the file downloads instead of opening an installation prompt, paste its
 complete contents into Tampermonkey's script editor and save. When updating,
 replace the existing **YouTube Master Suite** script rather than adding a copy.
 
+## Remembered volume
+
+On a watch page, use the player slider, volume keys in the player or the Suite's
+wheel gesture to set your preferred level. The Suite remembers that percentage
+in Tampermonkey and restores it when another video or player opens in the same
+browser context. It leaves existing playback alone and keeps mute separate.
+The saved level is independent of the settings backup.
+
 ## Suite settings
 
 Open the Suite logo beside your profile picture or in the player controls.

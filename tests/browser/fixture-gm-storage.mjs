@@ -68,7 +68,7 @@ export function installFixtureGMStorage(browser) {
         if (request.kind === 'snapshot') return [...values];
         const coordinationKeys = ['settings', 'corner', 'channel-filters', 'marker', 'update-source', 'custom-javascript']
           .flatMap(name => [`yt-master-suite.${name}-write.v1`, `yt-master-suite.${name}-write.v1.interrupted`]);
-        if (request.kind !== 'write' || typeof request.key !== 'string' || ![...keys, migrationKey, 'yt-master-suite.storage-empty-baseline.v1', 'yt-master-suite.custom-javascript.v1', ...coordinationKeys].includes(request.key.replace(/:recovered$/, '')) ||
+        if (request.kind !== 'write' || typeof request.key !== 'string' || ![...keys, migrationKey, 'yt-master-suite.player-volume.v1', 'yt-master-suite.storage-empty-baseline.v1', 'yt-master-suite.custom-javascript.v1', ...coordinationKeys].includes(request.key.replace(/:recovered$/, '')) ||
             !(request.value === null || typeof request.value === 'string')) throw new Error('Invalid synthetic GM operation');
         values.set(request.key, request.value);
         await Promise.all(context.pages().filter(other => other !== page && !other.isClosed()).map(async other => {

@@ -45,7 +45,7 @@ import { createCustomJavascript } from "./sources/custom-javascript.mjs";
 import { createCustomJavascriptPanel } from "./sources/custom-javascript-panel.mjs";
 import { scopeStorageApis } from "./sources/storage-context.mjs";
 
-const MASTER_VERSION = "1.2.218";
+const MASTER_VERSION = "1.2.219";
 const featureInstallers = {
   playerControls: installPlayerControls, discoveryControls: installDiscoveryControls,
   deArrowGuard: installDeArrowGuard, layoutControls: installLayoutControls,
@@ -2520,6 +2520,10 @@ ${watchSelectionHelper}
   const suite = {
     version: MASTER_VERSION,
     storage,
+    playerVolume: {
+      read: () => storageApis.getValue("yt-master-suite.player-volume.v1", null),
+      write: value => storageApis.setValue("yt-master-suite.player-volume.v1", value),
+    },
     SharedMutationObserver,
     addWindowListener,
     removeWindowListener,
