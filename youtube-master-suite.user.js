@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.218
+// @version      1.2.219
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.218";
+  const MASTER_VERSION = "1.2.219";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -4144,6 +4144,10 @@
   const suite = {
     version: MASTER_VERSION,
     storage,
+    playerVolume: {
+      read: () => storageApis.getValue("yt-master-suite.player-volume.v1", null),
+      write: value => storageApis.setValue("yt-master-suite.player-volume.v1", value),
+    },
     SharedMutationObserver,
     addWindowListener,
     removeWindowListener,
@@ -18171,7 +18175,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.173",
+    "Player Preferences Lite v1.174",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -22910,6 +22914,104 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return video.volume;
         }
 
+        // Persist only explicit volume gestures. Native startup, ads and loudness
+        // normalisation can all emit volumechange without a new user preference.
+        const volumeMemory = typeof suite !== "undefined" && suite.playerVolume;
+        const volumeApplied = new WeakMap();
+        let volumeTimer = 0, volumeDrag = null;
+
+        function volumeTarget() {
+          if (!volumeMemory || dynamicNavigationPending || videoMirrorPageSuspended) return null;
+          const id = getVideoMirrorRouteId();
+          const target = getVideoMirrorTarget(id, true);
+          if (!target || target.player.matches(".ad-showing, .ad-interrupting")) return null;
+          return { ...target, id };
+        }
+
+        function rememberVolume(target, percent) {
+          if (!target || !Number.isInteger(percent) || percent < 0 || percent > 100) return;
+          volumeApplied.set(target.video, target.id);
+          try {
+            if (volumeMemory.read() !== String(percent)) volumeMemory.write(String(percent));
+          } catch { /* Storage failures must not block the native controls. */ }
+        }
+
+        function restoreVolume() {
+          volumeTimer = 0;
+          const target = volumeTarget();
+          if (!target || volumeDrag || volumeApplied.get(target.video) === target.id) return;
+          const { player, video, id } = target;
+          // Even a first run with no saved value counts as initialised. A later
+          // resume must not pick up changes from another window.
+          volumeApplied.set(video, id);
+          let saved;
+          try { saved = volumeMemory.read(); } catch { return; }
+          if (typeof saved !== "string" || !/^(?:100|[1-9]?\d)$/.test(saved)) return;
+          const level = Number(saved);
+          if (Math.round(getPlayerVolume(player, video) * 100) === level) return;
+          const muted = video.muted;
+          try {
+            const playerMuted = player.isMuted?.() === true;
+            if (typeof player.setVolume === "function") player.setVolume(level);
+            else video.volume = level / 100;
+            if (playerMuted && !player.isMuted()) player.mute?.();
+          } catch {
+            volumeApplied.delete(video);
+          } finally {
+            if (muted && !video.muted) video.muted = true;
+          }
+        }
+
+        function scheduleVolumeRestore(event) {
+          if (!volumeMemory || !isWatchPath() || videoMirrorPageSuspended) return;
+          if (event && !event.target?.matches?.("#movie_player video.html5-main-video")) return;
+          clearTimeout(volumeTimer);
+          volumeTimer = setTimeout(restoreVolume, event?.type === "playing" ? 0 : 350);
+        }
+
+        function observeVolumeInput(event) {
+          if (!event.isTrusted) return;
+          const slider = closestElement(event.target, ".ytp-volume-slider, .ytp-volume-panel, [role=slider].ytp-volume-area");
+          if (event.type === "keydown") {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+                (!["ArrowUp", "ArrowDown"].includes(event.key) &&
+                  !(slider && ["ArrowLeft","ArrowRight","Home","End"].includes(event.key))) ||
+                closestElement(event.target, "input, textarea, [contenteditable=true], .ytp-settings-menu")) return;
+          } else if (!slider || event.button !== 0) return;
+          const target = volumeTarget();
+          if (!target || !target.player.contains(event.target)) return;
+          const before = Math.round(getPlayerVolume(target.player, target.video) * 100);
+          const sample = () => {
+            if (target.id !== getVideoMirrorRouteId() || !target.video.isConnected || dynamicNavigationPending || videoMirrorPageSuspended) return;
+            const level = Math.round(getPlayerVolume(target.player, target.video) * 100);
+            if ((level !== before || slider) && volumeTarget()?.video === target.video) rememberVolume(target, level);
+          };
+          if (event.type === "pointerdown") volumeDrag = sample;
+          else requestAnimationFrame(sample);
+        }
+
+        function cancelVolumeInput() {
+          clearTimeout(volumeTimer);
+          volumeDrag = null;
+        }
+
+        if (volumeMemory) {
+          suite.addWindowListener("yt-navigate-start", cancelVolumeInput, true);
+          suite.addWindowListener("yt-navigate-finish", () => scheduleVolumeRestore(), true);
+          scheduleVolumeRestore();
+          document.addEventListener("pointerdown", observeVolumeInput, true);
+          document.addEventListener("pointerup", () => {
+            if (volumeDrag) requestAnimationFrame(volumeDrag);
+            volumeDrag = null;
+          }, true);
+          document.addEventListener("pointercancel", () => { volumeDrag = null; }, true);
+          document.addEventListener("keydown", observeVolumeInput, true);
+          document.addEventListener("loadedmetadata", scheduleVolumeRestore, true);
+          document.addEventListener("playing", scheduleVolumeRestore, true);
+          suite.addWindowListener("pagehide", cancelVolumeInput, true);
+          suite.addWindowListener("blur", () => { volumeDrag = null; }, false);
+        }
+
         function setPlayerVolume(player, video, nextVolume, delta) {
           let nextPercent = Math.round(clamp(nextVolume, 0, 1) * 100);
           let written = false;
@@ -22988,6 +23090,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
           const nextPercent = setPlayerVolume(player, video, nextVolume, direction * step);
 
+          if (event.isTrusted && volumeMemory) {
+            const target = volumeTarget();
+            if (target?.video === video) rememberVolume(target, nextPercent);
+          }
           showVolumeOverlay(player, nextPercent);
 
           event.preventDefault();
@@ -24244,7 +24350,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         document.addEventListener("mouseup", handleMouseUp, true);
         document.addEventListener("contextmenu", handleContextMenu, true);
 
-        suite.addWindowListener("blur", handleWindowBlur, true);
+        // Focus moving between player controls must not cancel a held right button.
+        suite.addWindowListener("blur", handleWindowBlur, false);
         suite.addWindowListener("blur", hideVideoMirrorTooltip, true);
         suite.addWindowListener("resize", refreshVideoMirrorTooltip, true);
         suite.addWindowListener("yt-navigate-start", handleNavigateStart, true);
