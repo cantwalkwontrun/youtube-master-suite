@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.174
+// @version      1.175
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -197,6 +197,8 @@
     "tp-yt-paper-progress#progress",
     "tp-yt-paper-progress #primaryProgress",
     "yt-progress-bar-line",
+    // Only the segment carries the watched percentage. The outer track spans the thumbnail.
+    ".ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment",
     ".ytThumbnailOverlayProgressBarProgress",
     ".ytThumbnailOverlayProgressBarViewModelProgress",
   ].join(",");
@@ -1167,6 +1169,7 @@
     const threshold = clamp(CONFIG.watchedVideoThresholdPercent, 1, 100);
     return Array.from(card.querySelectorAll(WATCHED_PROGRESS_SELECTOR)).some(progressEl => {
       if (progressEl.parentElement?.closest(WATCHED_PROGRESS_SELECTOR)) return false;
+      if (progressEl.closest("ytd-video-preview, #inline-preview-player, .html5-video-player")) return false;
       const progress = getWatchedProgressPercent(progressEl, card, visualOnly);
       return progress !== null && progress >= threshold;
     });
