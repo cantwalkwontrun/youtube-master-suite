@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.216
+// @version      1.2.217
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.216";
+  const MASTER_VERSION = "1.2.217";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -18171,7 +18171,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.171",
+    "Player Preferences Lite v1.172",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -19034,10 +19034,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return location.pathname === "/" || location.pathname === "/feed/recommended";
         }
 
-        function visibleCardField(field, card) {
+        function visibleCardField(field, card, visualOnly = false) {
           // The card itself may already be hidden by a filter. Only inspect its contents.
           for (let node = field; node && node !== card; node = node.parentElement) {
-            if (node.hidden || node.inert || node.getAttribute("aria-hidden") === "true") return false;
+            if (node.hidden || node.inert || (!visualOnly && node.getAttribute("aria-hidden") === "true")) return false;
             const style = getComputedStyle(node);
             if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
                 style.contentVisibility === "hidden" || style.opacity === "0") return false;
@@ -19305,9 +19305,9 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         const measuredFills = new WeakMap();
-        function getWatchedProgressPercent(progressEl, card) {
+        function getWatchedProgressPercent(progressEl, card, visualOnly) {
           const candidates = [progressEl, ...progressEl.querySelectorAll(WATCHED_PROGRESS_VALUE_SELECTOR)]
-            .filter(node => visibleCardField(node, card));
+            .filter(node => visibleCardField(node, card, visualOnly));
           for (const node of candidates) {
             const value = getAttributeProgressPercent(node);
             if (value !== null) return value;
@@ -19336,14 +19336,16 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function isWatchedVideoCard(card) {
-          return !!card && !isExcludedSurface(card, true) && meetsWatchedThreshold(card);
+          return !!card && !isExcludedSurface(card, true) && meetsWatchedThreshold(card, true);
         }
 
-        function meetsWatchedThreshold(card) {
+        // Home thumbnails can be excluded from the accessibility tree while their progress is painted.
+        // Keep the stricter metadata checks for the separate autoplay guard.
+        function meetsWatchedThreshold(card, visualOnly = false) {
           const threshold = clamp(CONFIG.watchedVideoThresholdPercent, 1, 100);
           return Array.from(card.querySelectorAll(WATCHED_PROGRESS_SELECTOR)).some(progressEl => {
             if (progressEl.parentElement?.closest(WATCHED_PROGRESS_SELECTOR)) return false;
-            const progress = getWatchedProgressPercent(progressEl, card);
+            const progress = getWatchedProgressPercent(progressEl, card, visualOnly);
             return progress !== null && progress >= threshold;
           });
         }

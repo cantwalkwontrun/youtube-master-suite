@@ -97,3 +97,37 @@ test('late horizontal channel shelves hide Shorts and retain watched and fresh u
   const cards = page.locator('ytd-horizontal-list-renderer ytd-grid-video-renderer:visible');
   assert.deepEqual(await cards.evaluateAll(nodes => nodes.map(node => node.textContent.trim())), ['Fresh', 'Video']);
 });
+
+test('Home counts visible thumbnail progress inside aria-hidden links and releases recycled cards', async t => {
+  const page = await open(t, '/');
+  await page.evaluate(() => {
+    const grid = document.querySelector('ytd-rich-grid-renderer');
+    for (const [id, percent, style] of [
+      ['complete', 100, ''], ['boundary', 90, ''], ['partial', 89, ''],
+      ['stale', 100, 'display:none'], ['transparent', 100, 'opacity:0'],
+    ]) {
+      const card = document.createElement('ytd-rich-item-renderer');
+      card.id = id;
+      card.innerHTML = `<yt-lockup-view-model>
+        <a aria-hidden="true" tabindex="-1" href="/watch?v=aaaaaaaaaaa">
+          <yt-thumbnail-view-model style="${style}">
+            <yt-thumbnail-overlay-progress-bar-view-model>
+              <div class="ytThumbnailOverlayProgressBarViewModelTrack">
+                <div class="ytThumbnailOverlayProgressBarViewModelProgress" style="height:4px;width:${percent}%"></div>
+              </div>
+            </yt-thumbnail-overlay-progress-bar-view-model>
+          </yt-thumbnail-view-model>
+        </a><h3>Video</h3></yt-lockup-view-model>`;
+      grid.append(card);
+    }
+  });
+  await page.locator('#complete').waitFor({ state: 'hidden', timeout: 3000 });
+  for (const id of ['complete', 'boundary', 'partial', 'stale', 'transparent']) {
+    assert.equal(await page.locator('#'+id).isVisible(), !['complete','boundary'].includes(id), id);
+  }
+  const fill = page.locator('#complete .ytThumbnailOverlayProgressBarViewModelProgress');
+  await fill.evaluate(el => el.style.width = '20%');
+  await page.locator('#complete').waitFor({ state: 'visible', timeout: 3000 });
+  await fill.evaluate(el => el.style.width = '95%');
+  await page.locator('#complete').waitFor({ state: 'hidden', timeout: 3000 });
+});
