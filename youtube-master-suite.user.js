@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.217
+// @version      1.2.218
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.217";
+  const MASTER_VERSION = "1.2.218";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -18171,7 +18171,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.172",
+    "Player Preferences Lite v1.173",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -18555,16 +18555,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         const DESCRIPTION_EXPANDED_SELECTOR = [
           "ytd-watch-flexy ytd-watch-metadata ytd-text-inline-expander #expanded",
           "ytd-watch-flexy ytd-watch-metadata #description-inline-expander #expanded",
-        ].join(",");
-        const DESCRIPTION_HEIGHT_RESET_ANCESTOR_SELECTOR = [
-          "#description",
-          "#description-inner",
-          "#description-inline-expander",
-          "ytd-text-inline-expander",
-        ].join(",");
-        const DESCRIPTION_HEIGHT_RESET_STOP_SELECTOR = [
-          "ytd-watch-metadata",
-          "ytd-video-primary-info-renderer",
         ].join(",");
         const DESCRIPTION_EXPANDED_COLLAPSED_DATASET_KEY =
           "ytpplExpandedDescriptionCollapsed";
@@ -20342,54 +20332,50 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           el.style.setProperty(property, value, "important");
         }
 
-        function hasRenderedBox(el) {
-          const rect = el.getBoundingClientRect();
-          return rect.width > 0 && rect.height > 0;
-        }
-
-        function getExpandedDescriptionHeightResetElements(expanded) {
-          const elements = new Set([expanded]);
-
-          for (
-            let el = expanded.parentElement;
-            el && !el.matches(DESCRIPTION_HEIGHT_RESET_STOP_SELECTOR);
-            el = el.parentElement
-          ) {
-            if (el.matches(DESCRIPTION_HEIGHT_RESET_ANCESTOR_SELECTOR)) {
-              elements.add(el);
-            }
-          }
-
-          return elements;
-        }
-
-        function normaliseExpandedDescriptionHeight(expanded) {
-          if (
-            expanded.dataset[DESCRIPTION_EXPANDED_COLLAPSED_DATASET_KEY] === "1" ||
-            !hasRenderedBox(expanded) ||
-            !hasMeaningfulExpandedDescriptionContent(expanded)
-          ) {
-            return;
-          }
-
-          getExpandedDescriptionHeightResetElements(expanded).forEach((el) => {
-            setImportantStyleProperty(el, "height", "auto");
-            // Preserve the native automatic minimum size. A flex description with
-            // a zero basis otherwise collapses and paints over the comments below.
-          });
-          setImportantStyleProperty(expanded, "max-height", "none");
-        }
-
         function collapseEmptyExpandedDescriptions(root = document) {
           collectMatchingElements(root, DESCRIPTION_EXPANDED_SELECTOR).forEach(
             (expanded) => {
               const hasContent = hasMeaningfulExpandedDescriptionContent(expanded);
               setExpandedDescriptionCollapsed(expanded, !hasContent);
-              if (hasContent) {
-                normaliseExpandedDescriptionHeight(expanded);
-              }
             },
           );
+        }
+
+        function normaliseDescriptionToggle(root) {
+          const selector = "ytd-watch-flexy ytd-watch-metadata :is(ytd-text-inline-expander, #description-inline-expander)";
+          const expanders = collectMatchingElements(root, selector);
+          const owner = closestElement(root, selector);
+          if (owner) expanders.add(owner);
+          for (const expander of expanders) {
+            const button = expander.querySelector("#expand");
+            const snippet = expander.querySelector("#snippet-text");
+            const dots = /^[\s.\u2026\u00b7\u2022]*[.\u2026\u00b7\u2022]\s*$/;
+            // A punctuation-only preview can remain after hashtag cleanup. Preserve its
+            // text so a recycled snippet or the full description never loses content.
+            const placeholder = snippet && dots.test(snippet.textContent) && !snippet.querySelector("a, button, img");
+            snippet?.toggleAttribute("data-ytppl-empty-snippet", Boolean(placeholder));
+            if (!button || button.closest("#expanded")) continue;
+            // Keep the native control, its descendants and keyboard handlers intact.
+            const more = /^[\s.\u2026\u00b7\u2022]*(?:show\s+)?more\s*$/i;
+            if (!more.test(button.textContent) && button.textContent !== "Description") continue;
+            const label = !placeholder && snippet?.textContent.trim() ? "Show more" : "Description";
+            const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) {
+              const node = walker.currentNode;
+              if (dots.test(node.data)) node.data = "";
+              else if (more.test(node.data) || node.data === "Description") {
+                if (node.data !== label) node.data = label;
+              }
+            }
+            const aria = button.getAttribute("aria-label");
+            if (aria && aria !== label && (more.test(aria) || aria === "Description")) {
+              button.setAttribute("aria-label", label);
+            }
+            const before = button.previousSibling;
+            if (before?.nodeType === Node.TEXT_NODE && dots.test(before.data)) before.data = "";
+            const ellipsis = expander.querySelector("#ellipsis");
+            if (ellipsis && !ellipsis.childElementCount && dots.test(ellipsis.textContent)) ellipsis.textContent = "";
+          }
         }
 
         function collapseDescriptionBlankRows(root = document) {
@@ -20397,6 +20383,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             return;
           }
 
+          normaliseDescriptionToggle(root);
           collapseEmptyExpandedDescriptions(root);
         }
 
@@ -20807,8 +20794,18 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             `);
 
           if (CONFIG.collapseDescriptionBlankRows) {
+            // Keep YouTube's inline heights intact so collapsing restores the original box.
+            const expander = ':is(ytd-text-inline-expander, #description-inline-expander):not([is-collapsed], [aria-expanded="false"])';
+            const body = `#expanded:not([hidden], [aria-hidden="true"], [${DESCRIPTION_EXPANDED_COLLAPSED_ATTRIBUTE}="1"])`;
             rules.push(`
-              ${DESCRIPTION_EXPANDED_SELECTOR} {
+              ytd-watch-flexy ytd-watch-metadata #snippet-text[data-ytppl-empty-snippet] { display: none !important; }
+
+              ytd-watch-flexy ytd-watch-metadata :is(#description, #description-inner):has(${expander} ${body}),
+              ytd-watch-flexy ytd-watch-metadata ${expander}:has(${body}) {
+                height: auto !important;
+              }
+
+              ytd-watch-flexy ytd-watch-metadata ${expander} ${body} {
                 height: auto !important;
                 max-height: none !important;
                 min-height: 0 !important;
