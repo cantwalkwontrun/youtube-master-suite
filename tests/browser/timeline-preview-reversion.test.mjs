@@ -194,7 +194,10 @@ test('character-data observation follows replaced preview and ignores other play
     window.fixtureStyleObserver = new MutationObserver(records => { window.fixtureStyleChanges += records.length; });
     window.fixtureStyleObserver.observe(document.querySelector('.ytp-tooltip'), {attributes:true,attributeFilter:['style']});
   });
-  await page.waitForTimeout(100);
+  // Startup layout refreshes dispatch resize through 1200 ms. A resize legitimately
+  // restyles the preview, so let those frames finish before isolating text churn.
+  await page.waitForTimeout(1300);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.evaluate(() => {
     window.fixtureStyleChanges = 0;
     const other = document.querySelector('#fixture-player-time').firstChild;
