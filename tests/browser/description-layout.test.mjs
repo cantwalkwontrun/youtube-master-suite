@@ -118,3 +118,58 @@ test('expanded description keeps native nodes through theatre mode and navigatio
   });
   assert.equal(geometry,true);
 });
+
+test('collapsing restores the original description box after every click', async t => {
+  const page = await open(t, { collapseDescriptionBlankRows: true });
+  const toggle = page.locator('#description-toggle');
+  await page.evaluate(() => {
+    document.querySelector('#description-inner').style.height = '52px';
+    document.querySelector('#description-inline-expander').style.height = '32px';
+  });
+  const initial = await geometry(page);
+  for (let i = 0; i < 2; i++) {
+    await toggle.click();
+    await page.waitForFunction(() => document.querySelector('#description').offsetHeight >= document.querySelector('#expanded').offsetHeight);
+    await assertFlow(page);
+    await toggle.click();
+    await page.waitForFunction(() => document.querySelector('#expanded').offsetHeight === 0);
+    assert.equal((await geometry(page)).description.height, initial.description.height);
+    assert.equal(await page.locator('#description-inner').evaluate(el => el.style.height), '52px');
+  }
+});
+
+test('compact description labels keep the native button and remove only control punctuation', async t => {
+  const page = await open(t, { collapseDescriptionBlankRows: true });
+  await page.evaluate(() => {
+    const button = document.querySelector('#description-toggle');
+    window.originalButton = button;
+    button.id = 'expand';
+    button.setAttribute('aria-label', 'Show more');
+    button.innerHTML = '<span>...more</span>';
+    button.insertAdjacentHTML('beforebegin', '<span id="snippet-text">.</span><span id="ellipsis">...</span>');
+    window.dispatchEvent(new Event('yt-page-data-updated'));
+  });
+  const button = page.locator('#expand');
+  await page.waitForFunction(() => document.querySelector('#expand').textContent === 'Description', null, {timeout:3000});
+  assert.equal(await button.getAttribute('aria-label'), 'Description');
+  assert.equal(await page.locator('#ellipsis').innerText(), '');
+  assert.equal(await page.locator('#snippet-text').isVisible(), false);
+  await button.press('Enter');
+  assert.equal(await page.locator('#expanded').isVisible(), true);
+  await button.click();
+  await page.evaluate(() => {
+    document.querySelector('#snippet-text').textContent = 'A real preview...';
+    document.querySelector('#expand span').textContent = '. more';
+    window.dispatchEvent(new Event('yt-page-data-updated'));
+  });
+  await page.waitForFunction(() => document.querySelector('#expand').textContent === 'Show more', null, {timeout:3000});
+  assert.equal(await page.locator('#snippet-text').textContent(), 'A real preview...');
+  assert.equal(await page.locator('#snippet-text').isVisible(), true);
+  assert.equal(await button.evaluate(el => el === window.originalButton), true);
+  await page.evaluate(() => {
+    document.querySelector('#expand span').textContent = 'Show less';
+    window.dispatchEvent(new Event('yt-page-data-updated'));
+  });
+  await page.waitForTimeout(150);
+  assert.equal(await button.textContent(), 'Show less');
+});
