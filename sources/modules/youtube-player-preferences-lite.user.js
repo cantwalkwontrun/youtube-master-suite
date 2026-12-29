@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.171
+// @version      1.172
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -866,10 +866,10 @@
     return location.pathname === "/" || location.pathname === "/feed/recommended";
   }
 
-  function visibleCardField(field, card) {
+  function visibleCardField(field, card, visualOnly = false) {
     // The card itself may already be hidden by a filter. Only inspect its contents.
     for (let node = field; node && node !== card; node = node.parentElement) {
-      if (node.hidden || node.inert || node.getAttribute("aria-hidden") === "true") return false;
+      if (node.hidden || node.inert || (!visualOnly && node.getAttribute("aria-hidden") === "true")) return false;
       const style = getComputedStyle(node);
       if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
           style.contentVisibility === "hidden" || style.opacity === "0") return false;
@@ -1137,9 +1137,9 @@
   }
 
   const measuredFills = new WeakMap();
-  function getWatchedProgressPercent(progressEl, card) {
+  function getWatchedProgressPercent(progressEl, card, visualOnly) {
     const candidates = [progressEl, ...progressEl.querySelectorAll(WATCHED_PROGRESS_VALUE_SELECTOR)]
-      .filter(node => visibleCardField(node, card));
+      .filter(node => visibleCardField(node, card, visualOnly));
     for (const node of candidates) {
       const value = getAttributeProgressPercent(node);
       if (value !== null) return value;
@@ -1168,14 +1168,16 @@
   }
 
   function isWatchedVideoCard(card) {
-    return !!card && !isExcludedSurface(card, true) && meetsWatchedThreshold(card);
+    return !!card && !isExcludedSurface(card, true) && meetsWatchedThreshold(card, true);
   }
 
-  function meetsWatchedThreshold(card) {
+  // Home thumbnails can be excluded from the accessibility tree while their progress is painted.
+  // Keep the stricter metadata checks for the separate autoplay guard.
+  function meetsWatchedThreshold(card, visualOnly = false) {
     const threshold = clamp(CONFIG.watchedVideoThresholdPercent, 1, 100);
     return Array.from(card.querySelectorAll(WATCHED_PROGRESS_SELECTOR)).some(progressEl => {
       if (progressEl.parentElement?.closest(WATCHED_PROGRESS_SELECTOR)) return false;
-      const progress = getWatchedProgressPercent(progressEl, card);
+      const progress = getWatchedProgressPercent(progressEl, card, visualOnly);
       return progress !== null && progress >= threshold;
     });
   }

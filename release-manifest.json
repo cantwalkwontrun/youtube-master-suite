@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "name": "YouTube Master Suite",
-  "version": "1.2.216",
+  "version": "1.2.217",
   "source": "youtube-master-suite.user.js",
-  "sha256": "9fbf6e7b9c6aff2227596e8065b1635325bf87e97416603e4e5bbdbf81528add",
-  "bytes": 1720668,
-  "characters": 1720493,
+  "sha256": "a2cfd6f4325034e2f5450270be91087821d331a7b780fbd14847c0cb1dab6a3f",
+  "bytes": 1720949,
+  "characters": 1720774,
   "registeredModules": 8
 }
