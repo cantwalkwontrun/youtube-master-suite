@@ -401,7 +401,7 @@ assert(
   "The stylesheet residual guard must tolerate whitespace and quote variants",
 );
 assert(
-  buildSource.includes("runTransformSelfTests();"),
+  buildSource.includes("runTransformSelfTests({ BUILD_USAGE, parseBuildArguments, transformModuleBody });"),
   "The build transform safeguards must have an executable self-test",
 );
 assert(
@@ -948,7 +948,7 @@ for (const navigationRequirement of [
   "let navigationFinishPending = false;",
   "CONFIG.enabled && !navigationInProgress && isEligiblePath() ? getWatchRoot() : null",
   "isFullscreen(watchRoot, player) || isNativeMiniplayerVisible()",
-  "if (navigationInProgress || !isEligiblePath() || scrollSyncFrame) return;",
+  "if (!CONFIG.enabled || navigationInProgress || !isEligiblePath() || scrollSyncFrame) return;",
   "function beginNavigationLock()",
   "function finishNavigationLock()",
   "function finishNavigationLockIfSettled()",
@@ -1039,7 +1039,7 @@ for (const lifecycleRequirement of [
   "if (replacementVideoId !== urlVideoId) return null;",
   "function canDiscardOffRouteOrphan(player)",
   "function isRenderedWatchRoot(root, requireBox = true)",
-  ".querySelector(`#${PLACEHOLDER_ID}`)",
+  ".getElementById(PLACEHOLDER_ID)",
   'const PLAYER_RECOVERY_HOST_ID = "ytsmp-player-recovery-host"',
   "function ensurePlayerRecoveryHost()",
   "function startPlayerAdoptionObservation()",

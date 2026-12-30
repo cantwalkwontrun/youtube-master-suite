@@ -11,6 +11,11 @@ For installation and everyday use, see the [README](../README.md#installation).
 
 | Path | Purpose |
 | --- | --- |
+| `sources/runtime/` | Shared lifecycle, event delivery, mutation routing, styles and storage wiring. |
+| `sources/settings-schema.mjs` | Preference defaults, migrations, validation and conflict resolution. |
+| `sources/sidebar-links.mjs` | Discovery and ranking of native guide links. |
+| `sources/source-inventory.mjs` | Module identity and path checks used by both build tools. |
+| `sources/build-self-tests.mjs` | Transform fixtures loaded by the builder's self-test. |
 | `sources/modules/` | Canonical feature-module userscripts. |
 | `sources/` | Shared preference, filter, backup and support infrastructure. |
 | `sources.lock.json` | Reviewed module versions and SHA-256 hashes. |
@@ -23,6 +28,8 @@ For installation and everyday use, see the [README](../README.md#installation).
 | `assets/` | Embedded logos, settings styles and artwork notices. |
 | `tests/` | Unit tests and isolated browser fixtures. |
 | `examples/settings-preview.html` | Design reference, not the functional settings panel. |
+
+See [Suite internals](suite-internals.md) for the feature map, setting consumers and profiling method.
 
 The eight modules are Comment Cleaner, Feed UI Cleaner, Miniplayer Button
 Restorer, Page Coherence Guard, Player Preferences Lite, Scroll Miniplayer,

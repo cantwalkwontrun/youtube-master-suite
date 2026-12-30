@@ -301,3 +301,24 @@ test("any visible native miniplayer prevents competing floats in either DOM orde
     assert.equal(context.isNativeMiniplayerVisible(), hosts.includes(visible));
   }
 });
+
+test("disabled scroll miniplayer never schedules a scroll frame", () => {
+  const context = { CONFIG: { enabled: false }, navigationInProgress: false, scrollSyncFrame: 0,
+    isEligiblePath: () => true, requestAnimationFrame: () => 1, syncScrollState() {} };
+  vm.runInNewContext(extractFunction("scheduleScrollSync") + "\nscheduleScrollSync()", context);
+  assert.equal(context.scrollSyncFrame, 0);
+});
+
+test("one host lookup preserves ID priority and exact video selection", () => {
+  const other = { id: "", video: "other" };
+  const main = { id: "movie_player", video: "main" };
+  let queries = 0;
+  const context = { MOVIE_PLAYER_ID: main.id, MOVIE_PLAYER_SELECTOR: "#movie_player", HTML5_PLAYER_SELECTOR: ".html5-video-player",
+    location: {}, getVideoIdFromUrl: () => null, getPlayerVideoIdFromPlayer: p => p.video,
+    isWatchPlayerCandidate: () => true, root: { isConnected: true, querySelectorAll() { queries++; return [other, main]; } } };
+  const select = vm.runInNewContext(extractFunction("getWatchHostPlayer") + "\ngetWatchHostPlayer", context);
+  assert.equal(select(null, context.root), main);
+  assert.equal(queries, 1);
+  context.getVideoIdFromUrl = () => "other";
+  assert.equal(select(null, context.root), other);
+});

@@ -2033,3 +2033,27 @@ test('synthetic checkbox changes cannot piggyback on a real Save', async t => {
   assert.equal(values.hideShorts, true);
   assert.equal(values.hideCommentControls, true);
 });
+
+test('a queued close event cannot invalidate a reopened settings session', async t => {
+  // Use the internal opener in this fixture so reopening occurs in the same
+  // task as close(), before Firefox delivers the native close event.
+  const source = SUITE.replace('suite.openFilterSetting = key => {',
+    'window.fixtureReopen = () => openSettings(null, true); suite.openFilterSetting = key => {');
+  const page = await openSettingsFixture({ browser, FIXTURE, WATCH_URL, KEY, SUITE: source, healthy },
+    t, { theatreMode: false, menuShowHype: false });
+  await openPanel(page);
+  await page.locator('#ytms-settings-search').fill('Hype');
+  await page.locator('.settings-search-result').first().click();
+  await page.locator('#ytms-menuShowHype').check();
+  await page.evaluate(async () => {
+    const dialog = document.querySelector('#ytms-settings-dialog');
+    const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    dialog.close();
+    window.fixtureReopen();
+    await closed;
+  });
+  assert.equal(await page.locator('#ytms-menuShowHype').isChecked(), false);
+  await page.locator('#ytms-settings-search').fill('Hype');
+  await page.locator('.settings-search-result').first().click();
+  await page.locator('#ytms-menuShowHype').waitFor({ timeout: 2000 });
+});

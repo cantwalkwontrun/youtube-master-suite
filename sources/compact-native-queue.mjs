@@ -201,11 +201,17 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       const content = host.querySelector('.ytdMiniplayerComponentContent');
       const rows = list ? [...list.querySelectorAll('ytd-playlist-panel-video-renderer')]
         .filter(node => node.closest('ytd-playlist-panel-renderer') === panel) : [];
+      // A virtualised queue cannot fit. Child mutations will retry when it shrinks.
+      if (rows.length > 64) {
+        release();
+        observeSizes([...basicTargets, content, list, header, container]);
+        return;
+      }
       const contents = list ? [...list.children].filter(visible) : [];
-      observeSizes([...basicTargets, content, list, header, container, ...rows.slice(0, 64), ...contents.slice(0, 64)]);
+      observeSizes([...basicTargets, content, list, header, container, ...rows, ...contents.slice(0, 64)]);
       // An empty/loading or virtualised queue is not a trustworthy content extent.
       if (!list || !header || !visible(container) || !visible(content) || content.scrollTop !== 0 ||
-          !rows.length || rows.length > 64 || contents.length > 64 ||
+          !rows.length || contents.length > 64 ||
           rows.some(row => !visible(row))) { release(); return; }
       const declared = host.style.height;
       const nativeHeight = /^\d+(?:\.\d+)?px$/.test(declared) ? Number.parseFloat(declared) : NaN;

@@ -161,14 +161,17 @@ export function installLayoutControls({ document, window, preferences = {}, Muta
     if (disposed || suspended) return;
     syncFullscreenChat();
     const route = onWatchRoute();
-    const visibleWatches = route && (flags.theatreHideHeader || flags.relatedBelowPlayer)
-      ? [...document.querySelectorAll('ytd-watch-flexy')].filter(watch => rendered(watch, document.documentElement)) : [];
+    const watches = route && (flags.theatreHideHeader || flags.relatedBelowPlayer)
+      ? document.querySelectorAll('ytd-watch-flexy') : [];
+    const visibleWatches = [...watches].filter(watch => rendered(watch, document.documentElement));
     // The masthead is global. A retained or ambiguous watch root cannot decide
     // its visibility on behalf of the currently displayed page.
     const hideHeader = flags.theatreHideHeader && visibleWatches.length === 1 && visibleWatches[0].matches(theatreHost);
     marker(document.documentElement, headerAttribute, hideHeader ? '1' : null);
     const active = new Set();
     if (flags.relatedBelowPlayer && route) {
+      // Clones copy placement attributes but have no entry in the ownership set.
+      for (const watch of watches) if (watch.hasAttribute(belowAttribute)) marked.add(watch);
       for (const watch of visibleWatches) {
         const secondary = watch.querySelector('#secondary');
         const related = secondary?.querySelector('#related');

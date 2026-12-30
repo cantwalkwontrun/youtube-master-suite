@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Suite Settings
 // @namespace    cantwalkwontrun.youtube.suite-settings
-// @version      1.106
+// @version      1.107
 // @description  Master-only native-style settings panel accessible from the header and watch player.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -773,6 +773,8 @@
     }
     function openPanel() {
       if (dialog.open) return;
+      // close events are queued. Finish the previous session before reopening.
+      endPanelSession();
       panelSession = true;
       clearReloadConfirmation();
       saved = settings.read(); draft = { ...saved };
@@ -793,14 +795,17 @@
     }
 
     for (const id of ['close-panel', 'cancel-panel']) $(id).addEventListener('click', () => dialog.close());
-    dialog.addEventListener('close', () => {
+    function endPanelSession() {
+      if (dialog.open || !panelSession) return;
       panelSession = false;
       javascriptPanel.close();
       clearReloadConfirmation();
       applyMiniplayerSize(settings.read());
       extraControls.close();
       closePicker(false); resetSearch(); channelEntry = 'settings'; channelManager.reset({ defer: true });
-    });
+      supportPanel.close();
+    }
+    dialog.addEventListener('close', endPanelSession);
     // Holding Enter while search moves focus must not activate the destination.
     dialog.addEventListener('keydown', event => {
       if (event.repeat && event.key === 'Enter' && event.target.closest?.('button')) {
@@ -1358,7 +1363,6 @@
       }
     });
     searchClear.addEventListener('click', event => { if (event.isTrusted && panelSession && dialog.open) { selectTab(currentTab); searchInput.focus(); } });
-    dialog.addEventListener('close', () => supportPanel.close());
     populate(); selectTab('comments');
     return { dialog, open: openPanel, openChannels, openFilterSetting, resetChannels: () => channelManager.reset({ defer: true }),
       updateTheme: updateColours, updateChannels: renderChannelRules, reconcileSaved: reconcileStoredPreferences,

@@ -88,7 +88,7 @@ export function createCustomJavascript({ document, window, getValue, setValue, w
   function run() {
     timer = null;
     if (status !== 'scheduled') return;
-    if (skipped || recoveryRequested()) { setStatus('skipped'); return; }
+    if (recoveryRequested()) { setStatus('skipped'); return; }
     const current = read();
     if (!current.ok) { setStatus('unavailable'); return; }
     if (current.pendingRevision || current.raw !== initial.raw) { setStatus('skipped'); return; }

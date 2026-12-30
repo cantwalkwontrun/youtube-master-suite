@@ -162,3 +162,27 @@ for (const suite of [false, true]) {
     });
   }
 }
+
+test('inserting queue rows does not rescan their shared parent for each row', async t => {
+  const page = await open(t, false);
+  await page.evaluate(() => {
+    const { panel, row } = thumbnailFixture;
+    const query = panel.querySelectorAll;
+    window.panelScans = 0;
+    panel.querySelectorAll = function(selector) {
+      if (selector.includes('playlist-panel-video-renderer')) panelScans++;
+      return query.call(this, selector);
+    };
+    for (let i = 0; i < 12; i++) {
+      const next = row.cloneNode(true);
+      const thumb = next.querySelector('#thumbnail');
+      thumb.style.removeProperty('--ywlc-thumbnail-fallback-image');
+      thumb.removeAttribute('data-ywlc-thumbnail-fallback');
+      panel.append(next);
+      panel.append(document.createTextNode(" "));
+    }
+  });
+  await page.waitForFunction(() => thumbnailFixture.row.nextElementSibling.querySelector('#thumbnail')
+    .style.getPropertyValue('--ywlc-thumbnail-fallback-image'));
+  assert.ok(await page.evaluate(() => panelScans) < 2);
+});

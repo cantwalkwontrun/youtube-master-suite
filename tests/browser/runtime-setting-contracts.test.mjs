@@ -449,3 +449,23 @@ test('volume ignores unrelated players during navigation and cancels stale verif
   await page.waitForTimeout(950);
   assert.deepEqual(await page.evaluate(key => [GM_getValue(key), document.querySelector('#movie_player').getVolume()], volumeKey), ['95', 95]);
 });
+
+test('playing on an already settled volume does not queue another restore', async t => {
+  const page = await open(t, { wheelVolume: false });
+  await slider(page, 80);
+  await expectVolume(page, 80);
+  await page.waitForTimeout(750);
+  const count = await page.evaluate(() => {
+    const original = window.setTimeout;
+    let calls = 0;
+    window.setTimeout = function(fn, ...args) {
+      if (fn.name === 'restoreVolume') calls++;
+      return original.call(window, fn, ...args);
+    };
+    try {
+      document.querySelector('#movie_player video').dispatchEvent(new Event('playing'));
+      return calls;
+    } finally { window.setTimeout = original; }
+  });
+  assert.equal(count, 0);
+});

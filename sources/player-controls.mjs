@@ -489,7 +489,7 @@ export function installPlayerControls({ document, window, preferences = {}, Muta
   listen(document, 'visibilitychange', visibility);
   startObservation(); schedule();
   return () => {
-    disposed = true; suspend(); snapshotPending = false; observer.disconnect(); style.remove();
+    disposed = true; suspend(); snapshotPending = false; style.remove();
     for (const [url, timer] of downloads) { window.clearTimeout(timer); window.URL.revokeObjectURL(url); } downloads.clear();
     for (const [target, type, callback] of listeners) target.removeEventListener(type, callback, true);
   };

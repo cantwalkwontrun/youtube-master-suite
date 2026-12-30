@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Miniplayer Button Restorer
 // @namespace    cantwalkwontrun.youtube.miniplayer-button-restorer
-// @version      1.23
+// @version      1.24
 // @description  Restores a Miniplayer button to YouTube watch and live player controls, falling back to the native miniplayer shortcut when needed.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -221,27 +221,20 @@
     );
   }
 
-  function getRightControls() {
-    // Insertion and activation must resolve the same current watch player.
-    // Do not borrow a toolbar from a preview or a retained native miniplayer.
-    const roots = [getPlayerEl()].filter(Boolean);
-    for (const r of roots) {
-      const candidates = [...r.querySelectorAll(RIGHT_CONTROLS_SELECTOR)].filter(controls =>
-        !controls.closest('[hidden], [inert], [aria-hidden="true"]') && controls.getClientRects().length);
-      // A retained hidden toolbar is not the current insertion target. Keep a
-      // sole structural toolbar through YouTube's ordinary controls auto-hide.
-      const c = candidates.find(controls => {
-        const box = controls.getBoundingClientRect();
-        if (!(box.width > 0 && box.height > 0)) return false;
-        for (let node = controls; node && node !== r; node = node.parentElement) {
-          const css = getComputedStyle(node);
-          if (css.visibility === 'hidden' || css.visibility === 'collapse' || Number(css.opacity) === 0) return false;
-        }
-        return true;
-      }) || (candidates.length === 1 ? candidates[0] : null);
-      if (c) return c;
-    }
-    return null;
+  function getRightControls(player, toolbars) {
+    const candidates = toolbars.filter(controls =>
+      !controls.closest('[hidden], [inert], [aria-hidden="true"]') && controls.getClientRects().length);
+    // A retained hidden toolbar is not the current insertion target. Keep a
+    // sole structural toolbar through YouTube's ordinary controls auto-hide.
+    return candidates.find(controls => {
+      const box = controls.getBoundingClientRect();
+      if (!(box.width > 0 && box.height > 0)) return false;
+      for (let node = controls; node && node !== player; node = node.parentElement) {
+        const css = getComputedStyle(node);
+        if (css.visibility === 'hidden' || css.visibility === 'collapse' || Number(css.opacity) === 0) return false;
+      }
+      return true;
+    }) || (candidates.length === 1 ? candidates[0] : null);
   }
 
   function clickNativeMiniplayerIfPresent() {
@@ -532,12 +525,16 @@
     observedControlTargets = [];
   }
 
-  function syncControlObservation(controls) {
+  function syncControlObservation(player, controls, toolbars) {
+    // After bounded polling, a retained toolbar may become visible through
+    // an attribute alone. Observe its ancestry without inserting into it.
     const targets = [];
-    const player = getPlayerEl();
-    for (let element = controls; element; element = element.parentElement) {
-      targets.push(element);
-      if (element === player) break;
+    for (const toolbar of controls ? [controls] : toolbars) {
+      for (let element = toolbar; element; element = element.parentElement) {
+        if (targets.includes(element)) break;
+        targets.push(element);
+        if (element === player) break;
+      }
     }
     const watchRoot = player?.closest?.("ytd-watch-flexy") || document
       .querySelector("#ytsmp-player-placeholder")?.closest?.("ytd-watch-flexy");
@@ -571,12 +568,15 @@
       return true;
     }
 
-    const controls = getRightControls();
-    if (!controls) {
+    const player = getPlayerEl();
+    const toolbars = player ? [...player.querySelectorAll(RIGHT_CONTROLS_SELECTOR)] : [];
+    if (!toolbars.length) {
       stopControlObservation();
       return false;
     }
-    syncControlObservation(controls);
+    const controls = getRightControls(player, toolbars);
+    syncControlObservation(player, controls, toolbars);
+    if (!controls) return false;
     // In a right-aligned toolbar, adding or removing a button can move the
     // pressed control out from under the pointer. Let the bounded installer
     // retry after the native click instead of changing its target mid-press.

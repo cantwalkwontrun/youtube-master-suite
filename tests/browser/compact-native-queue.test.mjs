@@ -970,3 +970,24 @@ test('trusted Chromium touch preserves native input delivery around rejected and
   }
   assert.equal(compact.geometry.bottom,884); assert.equal(compact.geometry.time,42);
 });
+
+test('oversized queues skip per-child geometry and recover when shortened', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    const { items, render } = compactFixture;
+    render(80);
+    window.childReads = 0;
+    for (const row of [...items.children]) {
+      const rect = row.getBoundingClientRect;
+      row.getBoundingClientRect = function() { childReads++; return rect.call(this); };
+    }
+  });
+  await settle(page);
+  assert.equal((await state(page)).compact, false);
+  assert.equal(await page.evaluate(() => childReads), 0);
+  await page.evaluate(() => {
+    compactFixture.render(2);
+  });
+  await settle(page);
+  assert.equal((await state(page)).compact, true);
+});

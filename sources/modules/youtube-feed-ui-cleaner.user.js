@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.60
+// @version      2.61
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -682,7 +682,10 @@
     }
 
     let changed = false;
-    collectMatchingElements(root, FEED_SURFACE_SELECTOR).forEach((surface) => {
+    const surfaces = collectMatchingElements(root, FEED_SURFACE_SELECTOR);
+    surfaces.forEach((surface) => {
+      // Search can nest a section list inside its two-column results.
+      if (surfaces.size > 1 && surfaces.has(surface.parentElement?.closest(FEED_SURFACE_SELECTOR))) return;
       changed = reconcileFilteredCards(surface) || changed;
     });
     if (changed || root === document) scheduleFilterToggleUpdate();
@@ -1185,15 +1188,18 @@
   syncMutationObservation();
   reconcileHistoryActions();
 
-  window.addEventListener('yt-navigate-start', () => {
+  function stopFeedWork() {
     clearConfirmations();
-    resetTemporaryReveal();
     stopMutationObservation();
     resetScheduledWork();
     for (const row of hiddenHistoryActions) {
       if (row.getAttribute(HISTORY_AUX_ATTRIBUTE) === '1') row.removeAttribute(HISTORY_AUX_ATTRIBUTE);
     }
     hiddenHistoryActions.clear();
+  }
+  window.addEventListener('yt-navigate-start', () => {
+    resetTemporaryReveal();
+    stopFeedWork();
   }, true);
   window.addEventListener('yt-navigate-finish', reconcileRoute, true);
   window.addEventListener('yt-page-data-updated', reconcileRoute, true);
@@ -1203,13 +1209,7 @@
   });
   window.addEventListener('pagehide', () => {
     clearExplanations();
-    clearConfirmations();
-    stopMutationObservation();
-    resetScheduledWork();
-    for (const row of hiddenHistoryActions) {
-      if (row.getAttribute(HISTORY_AUX_ATTRIBUTE) === '1') row.removeAttribute(HISTORY_AUX_ATTRIBUTE);
-    }
-    hiddenHistoryActions.clear();
+    stopFeedWork();
   }, true);
   window.addEventListener('pageshow', reconcileRoute, true);
 })();

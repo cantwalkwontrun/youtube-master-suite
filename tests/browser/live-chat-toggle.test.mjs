@@ -1655,3 +1655,47 @@ test("revealing the rail releases the queue mask while chat remains open", async
   await page.waitForFunction(() => !document.querySelector("ytd-playlist-panel-renderer").hasAttribute("data-ytppl-live-chat-sibling-hidden"));
   await assertOpen(page);
 });
+
+test('several live chat insertions in one batch share one retry sequence', async t => {
+  const page = await openFixture(t, { nativeChat: false, values: { hideChat: true } });
+  const timers = await page.evaluate(async () => {
+    const original = window.setTimeout;
+    let count = 0;
+    window.setTimeout = function(callback, ...args) {
+      if (callback.name === 'collapseLiveChatIfExpanded') count++;
+      return original.call(window, callback, ...args);
+    };
+    try {
+      for (let i = 0; i < 6; i++) {
+        const chat = document.createElement('ytd-live-chat-frame');
+        chat.id = 'chat';
+        document.querySelector('ytd-watch-flexy').append(chat);
+      }
+      await new Promise(requestAnimationFrame);
+      return count;
+    } finally { window.setTimeout = original; }
+  });
+  assert.equal(timers, 5);
+});
+
+test('synchronous navigation events share live chat retries and cancel on next start', async t => {
+  const page = await openFixture(t, { nativeChat: false, values: { hideChat: true } });
+  const result = await page.evaluate(() => {
+    const schedule = window.setTimeout, clear = window.clearTimeout;
+    const pending = new Set();
+    let count = 0;
+    window.setTimeout = function(fn, ...args) {
+      const timer = schedule.call(window, fn, ...args);
+      if (fn.name === 'collapseLiveChatIfExpanded') { pending.add(timer); count++; }
+      return timer;
+    };
+    window.clearTimeout = function(timer) { pending.delete(timer); clear.call(window, timer); };
+    try {
+      dispatchEvent(new Event('yt-navigate-finish'));
+      dispatchEvent(new Event('yt-page-data-updated'));
+      dispatchEvent(new Event('yt-navigate-start'));
+      return [count, pending.size];
+    } finally { window.setTimeout = schedule; window.clearTimeout = clear; }
+  });
+  assert.deepEqual(result, [5, 0]);
+});

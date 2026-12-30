@@ -325,3 +325,16 @@ test('standalone quick actions respect voting and More settings only inside full
   assert.equal(await page.locator('#movie_player ' + actions).count(), 0);
   assert.equal(await page.locator('#primary ' + actions).count(), 2);
 });
+
+test('a cloned rail with new content releases copied placement', async t => {
+  const page = await open(t, { relatedBelowPlayer: true, hideRelated: false });
+  await page.waitForSelector('ytd-watch-flexy[data-ytms-related-below]');
+  await page.evaluate(() => {
+    const root = document.querySelector('ytd-watch-flexy');
+    const clone = root.cloneNode(true);
+    clone.querySelector('#related').remove();
+    root.replaceWith(clone);
+    dispatchEvent(new Event('yt-page-data-updated'));
+  });
+  await page.waitForFunction(() => !document.querySelector('ytd-watch-flexy').hasAttribute('data-ytms-related-below'), null, { timeout: 1800 });
+});

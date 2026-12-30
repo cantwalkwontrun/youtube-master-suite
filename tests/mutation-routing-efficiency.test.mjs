@@ -3,11 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../build-master.mjs', import.meta.url), 'utf8');
-const start = source.indexOf('function mutationMatchesRegistrations(');
-const end = source.indexOf('\nfunction buildMutationCoverage(', start);
-assert.ok(start >= 0 && end > start);
-const matches = vm.runInNewContext(`(${source.slice(start, end)})`);
+import { mutationMatchesRegistrations as matches, mergeMutationOptions, buildMutationCoverage } from '../sources/runtime/mutation-coverage.mjs';
+const source = readFileSync(new URL('../youtube-master-suite.user.js', import.meta.url), 'utf8');
 
 function tree() {
   let containsCalls = 0;
@@ -186,9 +183,7 @@ test('a directly observed detached child does not credit its later parent',()=>{
 
 test('document root attributes stay local when merged with deep child and attribute requests', () => {
   const root = { ownerDocument:{} };
-  const coverage = vm.runInNewContext(source.slice(source.indexOf('function mergeMutationOptions('),
-    source.indexOf('function mutationCoverageCovers(')) + source.slice(end, source.indexOf('const { checkOnly, selfTestMode }')) +
-    '\nbuildMutationCoverage', {document:{documentElement:root}});
+  const coverage = vm.runInNewContext([mergeMutationOptions, buildMutationCoverage, 'buildMutationCoverage'].join('\n'), {document:{documentElement:root}});
   const onRoot = options => ({registrations:new Map([[root, options]])});
   const direct = onRoot({attributes:true, attributeFilter:['style','hidden']});
   const children = onRoot({subtree:true, childList:true});

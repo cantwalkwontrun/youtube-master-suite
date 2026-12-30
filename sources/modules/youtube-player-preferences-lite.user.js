@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.176
+// @version      1.177
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -472,6 +472,7 @@
   let playerLayoutRefreshFrame = 0;
   const playerLayoutRefreshAttemptTimers = new Map();
   let liveChatCollapseAttemptTimers = [];
+  let liveChatScheduledThisTurn = false;
   let liveChatCollapsePendingTimer = 0;
   let pendingLiveChatFrame = null;
   let rightButtonHeldOnPlayer = false;
@@ -4333,9 +4334,14 @@
     pendingLiveChatFrame = null;
   }
 
-  function clearLiveChatCollapseAttempts() {
+  function cancelLiveChatRetries() {
     liveChatCollapseAttemptTimers.forEach((timerId) => clearTimeout(timerId));
     liveChatCollapseAttemptTimers = [];
+    liveChatScheduledThisTurn = false;
+  }
+
+  function clearLiveChatCollapseAttempts() {
+    cancelLiveChatRetries();
     clearPendingLiveChatCollapse();
   }
 
@@ -4399,16 +4405,18 @@
   }
 
   function scheduleLiveChatCollapseAttempts() {
-    liveChatCollapseAttemptTimers.forEach((timerId) => clearTimeout(timerId));
-    liveChatCollapseAttemptTimers = [];
-
     if (!CONFIG.hideChat || !isWatchPath() || liveChatOverride !== null) {
+      cancelLiveChatRetries();
       return;
     }
-
+    // Navigation and page-data events can arrive in the same turn.
+    if (liveChatScheduledThisTurn) return;
+    cancelLiveChatRetries();
     liveChatCollapseAttemptTimers = LIVE_CHAT_COLLAPSE_DELAYS_MS.map((delay) =>
       setTimeout(collapseLiveChatIfExpanded, delay),
     );
+    liveChatScheduledThisTurn = true;
+    queueMicrotask(() => { liveChatScheduledThisTurn = false; });
   }
 
   function nodeContainsLiveChatFrame(node) {
@@ -4869,7 +4877,11 @@
     if (event && !event.target?.matches?.("#movie_player video.html5-main-video")) return;
     // Playing can arrive before the player ID and native volume are ready.
     // It must not replace the pending startup check with a zero-delay attempt.
-    if (event?.type === "playing" && volumeTimer) return;
+    if (event?.type === "playing") {
+      if (volumeTimer) return;
+      const id = getVideoMirrorRouteId();
+      if (id && volumeApplied.get(event.target) === id) return;
+    }
     clearTimeout(volumeTimer);
     volumeTimer = setTimeout(restoreVolume, 350);
   }
@@ -6205,7 +6217,7 @@
     let watchDynamicRootsChanged = false;
     let videoMirrorChanged = false;
     let liveChatChanged = false;
-    const discoverCollapsibleChat = CONFIG.hideChat && liveChatOverride === null && isWatchPath();
+    let discoverCollapsibleChat = CONFIG.hideChat && liveChatOverride === null && isWatchPath();
     const routedTargets = new Set();
 
     for (const mutation of mutations) {
@@ -6217,6 +6229,7 @@
         mutation.addedNodes.length &&
         Array.from(mutation.addedNodes).some(nodeContainsLiveChatFrame)
       ) {
+        discoverCollapsibleChat = false;
         scheduleLiveChatCollapseAttempts();
       }
 

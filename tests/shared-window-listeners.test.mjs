@@ -21,7 +21,7 @@ function fixture(diagnostics) {
     beginBatch() {}, endBatch() {},
   };
   const api = runInNewContext(source.slice(start, end) + '\n({ addWindowListener, removeWindowListener: typeof removeWindowListener === "function" ? removeWindowListener : globalThis.removeEventListener })', context);
-  return { ...api, dispatch: type => target.dispatchEvent(new Event(type)) };
+  return { ...api, groups: context.sharedWindowListeners, dispatch: type => target.dispatchEvent(new Event(type)) };
 }
 for (const diagnostics of [false, true]) test(`non-shared listeners retain native duplicate suppression (diagnostics=${diagnostics})`, () => {
   const events = fixture(diagnostics); let calls = 0;
@@ -72,4 +72,50 @@ test('shared listeners suppress duplicates and respect removal during dispatch',
 test('generated cleanup uses the Suite listener identity mapping', () => {
   assert.match(source, /suite\.removeWindowListener\("resize", scheduleLiveChatGeometry, true\)/);
   assert.match(source, /suite\.removeWindowListener\('resize', schedule\)/);
+});
+
+test('shared once is removed before recursive dispatch and abort cancels registration', () => {
+  const events = fixture(true);
+  let calls = 0;
+  const controller = new AbortController();
+  events.addWindowListener('pageshow', () => {
+    if (++calls === 1) events.dispatch('pageshow');
+  }, {once: true});
+  events.addWindowListener('pageshow', () => { calls += 10; }, {signal: controller.signal});
+  controller.abort();
+  events.addWindowListener('pageshow', () => { calls += 100; }, {signal: controller.signal});
+  events.dispatch('pageshow');
+  events.dispatch('pageshow');
+  assert.equal(calls, 1);
+  assert.equal(events.groups.size, 0);
+});
+
+test('a removed and re-added listener waits for the next shared dispatch', () => {
+  const events = fixture(false);
+  const seen = [];
+  const second = () => seen.push('second');
+  events.addWindowListener('pageshow', () => {
+    seen.push('first');
+    events.removeWindowListener('pageshow', second);
+    events.addWindowListener('pageshow', second);
+  }, {once: true});
+  events.addWindowListener('pageshow', second);
+  events.dispatch('pageshow');
+  assert.deepEqual(seen, ['first']);
+  events.dispatch('pageshow');
+  assert.deepEqual(seen, ['first', 'second']);
+  events.removeWindowListener('pageshow', second);
+  assert.equal(events.groups.size, 0);
+});
+
+test('an interrupted abort event still prevents shared dispatch', () => {
+  const events = fixture(false);
+  const controller = new AbortController();
+  let calls = 0;
+  controller.signal.addEventListener('abort', event => event.stopImmediatePropagation());
+  events.addWindowListener('pageshow', () => calls++, { signal: controller.signal });
+  controller.abort();
+  events.dispatch('pageshow');
+  assert.equal(calls, 0);
+  assert.equal(events.groups.size, 0);
 });
