@@ -80,6 +80,7 @@ function createHarness(module, { roots, playerRoot = null, placeholderRoot = nul
     WATCH_ROOT_SELECTOR: "ytd-watch-flexy",
     getComputedStyle: (root) => root,
     document: {
+      getElementById(id) { return this.querySelector("#" + id); },
       querySelector(selector) {
         const root = selector === "#movie_player"
           ? playerRoot

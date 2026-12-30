@@ -170,3 +170,14 @@ test('hiding thumbnail badges does not override the saved members-only filter ch
     assert.equal(await page.locator('#fixture-card').isVisible(), !enabled);
   }
 });
+
+for (const compiled of [false, true]) test('recycled members label reacts to creator href changes alone, compiled ' + compiled, async t => {
+  const page = await open(t, { compiled, badge: '<div class="yt-content-metadata-view-model__metadata-row"><a href="/@Fixture">Members only</a></div>' });
+  const card = page.locator('#fixture-card');
+  assert.equal(await card.getAttribute(marker), null);
+  for (const href of ['/watch?v=aaaaaaaaaaa', '/@Fixture']) {
+    await page.locator('#badges a').evaluate((node, url) => { node.href = url; }, href);
+    await settle(page);
+    assert.equal(await card.getAttribute(marker), href.startsWith('/watch') ? '1' : null);
+  }
+});

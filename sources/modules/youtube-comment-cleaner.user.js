@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Comment Cleaner
 // @namespace    cantwalkwontrun.youtube.comment-cleaner
-// @version      1.41
+// @version      1.42
 // @description  Cleans YouTube comments, prevents stale comments across SPA navigation, preserves replies, compacts spacing, and colours commenter/uploader names.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -524,6 +524,24 @@
     });
   };
 
+  const releaseFreshCommentGuard = (comments, destination) => {
+    if (comments.isConnected && comments.hasAttribute(STALE_COMMENTS_ATTRIBUTE) &&
+        getCommentsVideoIds(comments).has(destination)) {
+      comments.removeAttribute(STALE_COMMENTS_ATTRIBUTE);
+      clearStaleCommentNotice(comments);
+    }
+  };
+
+  // Permalinks can arrive after timeout while the host is hidden. Reuse the
+  // delivery cache before each reset without observing all hidden attributes.
+  const releaseFreshHiddenGuards = (visibility) => {
+    if (!visibility.size || !commentsVideoGuardFailOpenVideoId ||
+        commentsVideoGuardFailOpenVideoId !== getCurrentVideoId()) return;
+    for (const [comments, visible] of visibility) {
+      if (!visible) releaseFreshCommentGuard(comments, commentsVideoGuardFailOpenVideoId);
+    }
+  };
+
   const releaseCommentsVideoGuardAfterTimeout = (destinationVideoId) => {
     if (!destinationVideoId || getCurrentVideoId() !== destinationVideoId) {
       return false;
@@ -536,6 +554,11 @@
     commentsVideoGuardTrackedVideoId = destinationVideoId;
     commentsVideoGuardFailOpenVideoId = destinationVideoId;
     preNavigationCommentNodes = new Set();
+    // A temporarily hidden container is excluded from visible reconciliation.
+    // Release its guard only on positive evidence of the destination video.
+    for (const comments of pendingStaleCommentContainers) {
+      releaseFreshCommentGuard(comments, destinationVideoId);
+    }
     pendingStaleCommentContainers.clear();
     cancelCommentsVideoGuardRecovery();
     reconcileTimedOutComments(destinationVideoId);
@@ -1238,6 +1261,7 @@ yt-comment-view-model #header-author-badges {
         ) {
           bindCommentsVideoGuardDestination();
           syncCommentsVideoGuard();
+          releaseFreshHiddenGuards(visibility);
           visibility.clear();
           scheduleCommentsVideoGuardRecovery();
           continue;
@@ -1304,6 +1328,7 @@ yt-comment-view-model #header-author-badges {
       });
     }
 
+    releaseFreshHiddenGuards(visibility);
     commentsVideoGuardRoots.forEach((comments) =>
       syncCommentsVideoGuard(comments),
     );

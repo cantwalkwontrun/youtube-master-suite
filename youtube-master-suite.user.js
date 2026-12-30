@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.221
+// @version      1.2.222
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.221";
+  const MASTER_VERSION = "1.2.222";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -372,7 +372,11 @@
   }
 
   function setLogicalMutationRegistration(registrations, target, options) {
-    registrations.set(target, normaliseMutationOptions(options));
+    const normalized = normaliseMutationOptions(options);
+    const previous = registrations.get(target);
+    if (previous && logicalMutationOptionsEqual(previous, normalized)) return false;
+    registrations.set(target, normalized);
+    return true;
   }
 
   function clearLogicalMutationRegistrations(registrations) {
@@ -858,57 +862,67 @@
       return;
     }
 
+    if (listener == null || options?.signal?.aborted) return;
     const capture = getCapture(options);
-    const key = `${type}|${capture ? "capture" : "bubble"}`;
+    const key = type + "|" + (capture ? "capture" : "bubble");
     let group = sharedWindowListeners.get(key);
     if (!group) {
-      group = { listeners: [] };
-      sharedWindowListeners.set(key, group);
-      globalThis.addEventListener(
-        type,
-        (event) => {
-          beginBatch();
-          try {
-            for (const registeredListener of [...group.listeners]) {
-              if (!group.listeners.includes(registeredListener)) continue;
-              try {
-                runWithDiagnostics(
-                  registeredListener.ownerId,
-                  `event:${type}`,
-                  1,
-                  () => invokeEventListener(registeredListener.listener, event),
-                );
-              } catch (error) {
-                reportModuleError(
-                  registeredListener.ownerId,
-                  `${type} event listener`,
-                  error,
-                );
-              }
-            }
-          } finally {
+      const listeners = new Map();
+      const dispatch = event => {
+        beginBatch();
+        try {
+          // Freeze eligibility, not membership. A re-added callback has a new entry.
+          for (const registeredListener of [...listeners.values()]) {
+            const { listener, once } = registeredListener;
+            if (listeners.get(listener) !== registeredListener) continue;
+            // Another abort listener may have stopped propagation before ours ran.
+            const aborted = registeredListener.signal?.aborted;
+            if (once || aborted) removeWindowListener(type, listener, capture);
+            if (aborted) continue;
             try {
-              endBatch();
+              runWithDiagnostics(registeredListener.ownerId, `event:${type}`, 1,
+                () => invokeEventListener(listener, event));
             } catch (error) {
               reportModuleError(
-                "suite",
-                `${type} batch finalisation`,
+                registeredListener.ownerId,
+                `${type} event listener`,
                 error,
               );
             }
           }
-        },
-        capture,
-      );
+        } finally {
+          try {
+            endBatch();
+          } catch (error) {
+            reportModuleError("suite", `${type} batch finalisation`, error);
+          }
+        }
+      };
+      group = { listeners, dispatch };
+      globalThis.addEventListener(type, dispatch, capture);
+      sharedWindowListeners.set(key, group);
     }
-    if (!group.listeners.some(entry => entry.listener === listener)) group.listeners.push({ listener, ownerId });
+    if (group.listeners.has(listener)) return;
+    const signal = options?.signal;
+    const abort = signal && (() => removeWindowListener(type, listener, capture));
+    signal?.addEventListener("abort", abort, { once: true });
+    group.listeners.set(listener, { listener, ownerId, once: options?.once, signal, abort });
   }
 
   function removeWindowListener(type, listener, options) {
     const capture = getCapture(options);
-    const group = sharedWindowListeners.get(String(type) + "|" + (capture ? "capture" : "bubble"));
-    if (SHARED_WINDOW_EVENTS.has(type) && group) {
-      group.listeners = group.listeners.filter(entry => entry.listener !== listener);
+    if (SHARED_WINDOW_EVENTS.has(type)) {
+      const groupKey = type + "|" + (capture ? "capture" : "bubble");
+      const group = sharedWindowListeners.get(groupKey);
+      const entry = group?.listeners.get(listener);
+      if (!entry) return;
+      entry.signal?.removeEventListener("abort", entry.abort);
+      group.listeners.delete(listener);
+      if (!group.listeners.size) {
+        globalThis.removeEventListener(type, group.dispatch, capture);
+        sharedWindowListeners.delete(groupKey);
+      }
+      return;
     }
     const registrations = listener !== null && (typeof listener === "function" || typeof listener === "object")
       ? diagnosticWindowListeners.get(listener) : null;
@@ -1106,7 +1120,8 @@
       }
       const wasActive = this.active, previous = this.registrations.get(target);
       const pending = mutationRefreshPending;
-      setLogicalMutationRegistration(this.registrations, target, options);
+      const changed = setLogicalMutationRegistration(this.registrations, target, options);
+      if (wasActive && !changed) return;
       if (!wasActive) this.generation += 1;
       this.active = true;
       setSharedMutationObserverRegistryState(sharedMutationObservers, this, true);
@@ -1149,7 +1164,15 @@
         this,
         false,
       );
-      requestMutationRefresh();
+      // No new coverage is needed. Invalidate delivery immediately, then shrink
+      // the shared native registration once for all teardown in this turn.
+      if (!sharedMutationObservers.size || batchDepth) requestMutationRefresh();
+      else if (!mutationRefreshPending) {
+        mutationRefreshPending = true;
+        queueMicrotask(() => {
+          if (mutationRefreshPending && !batchDepth) refreshNativeMutationObserver();
+        });
+      }
     }
 
     // No takeRecords method. The shared native queue belongs to every listener.
@@ -2563,11 +2586,7 @@
   return Object.freeze({ actionIds, labels, actionSettings, preferenceActions, visibilityDefaults, limits, validate, fromPreferences, clone });
 };
   const menuLayout = createMenuLayout();
-  const createSuiteSettings = function createSuiteSettings(getStorage, isDarkTheme, catalogue = createFeatureCatalogue(), menuLayouts = createMenuLayout()) {
-  const key = "yt-master-suite.settings.v1";
-  // Reserve space for the optional 2 KiB sidebar selection alongside existing settings.
-  const maxRecordLength = 8192 + 2048;
-  const cornerKey = "yt-master-suite.scroll-miniplayer.corner.v1";
+  function createSettingsSchema(catalogue, menuLayouts, maxRecordLength) {
   const defaults = Object.freeze({
     ...catalogue.defaults, sidebarExtras: "",
     colourMode: "default", palette: "teal-coral", viewerColour: "#82A3E6", ownerColour: "#FF9F1C",
@@ -2654,50 +2673,6 @@
   }
   // Store only short, stable destination identifiers, never channel names or raw URLs.
   const validExtras = value => typeof value === 'string' && value.length <= 2048 && /^(?:[0-9a-f]{12})*$/.test(value);
-  function sidebarLinks(sections) {
-    const links = new Map();
-    const rank = link => {
-      const entry = link.closest('ytd-guide-entry-renderer');
-      const concealed = link.closest('[hidden],[aria-hidden="true"]') || link.style.display === 'none' || entry?.style.display === 'none';
-      return (concealed ? 0 : 4) + (entry ? 2 : 0) + (link.textContent.trim() || link.title || link.getAttribute('aria-label') ? 1 : 0);
-    };
-    for (const anchor of sections.querySelectorAll('a[href]')) {
-      const href = anchor.getAttribute('href');
-      if (!href || href.startsWith('#')) continue;
-      let url;
-      try { url = new URL(href, 'https://www.youtube.com'); } catch { continue; }
-      if (url.protocol !== 'https:') continue;
-      const unavailable = anchor.closest('[inert]');
-      if (unavailable && sections.contains(unavailable)) continue;
-      const path = url.pathname.replace(/\/$/, '') || '/';
-      const list = url.searchParams.get('list');
-      let id;
-      if (url.hostname === 'www.youtube.com' || url.hostname === 'youtube.com') {
-        id = ({'/':'sidebarHome', '/feed/history':'sidebarHistory', '/feed/playlists':'sidebarPlaylists',
-          '/feed/subscriptions':'sidebarSubscriptions'})[path];
-        if (path === '/playlist' && list === 'WL') id = 'sidebarWatchLater';
-      }
-      if (!id) {
-        // Non-security checksum for matching the same native entry after navigation.
-        const video = url.searchParams.get('v');
-        const converted = path === '/watch' && video && anchor.getAttribute('data-ytppl-shorts-converted') === video;
-        const itemPath = converted ? '/shorts/' + video : url.pathname;
-        const query = new URLSearchParams();
-        for (const key of ['list','v','search_query','q']) {
-          if (!converted && url.searchParams.has(key)) query.set(key,url.searchParams.get(key));
-        }
-        const identity = url.origin + itemPath + (url.searchParams.has('bp') ? url.search : query.size ? '?' + query : '');
-        let a = 2166136261, b = 5381;
-        for (const ch of identity) {
-          a = Math.imul(a ^ ch.codePointAt(0), 16777619);
-          b = Math.imul(b, 33) ^ ch.codePointAt(0);
-        }
-        id = (a >>> 0).toString(16).padStart(8,'0') + (b & 65535).toString(16).padStart(4,'0');
-      }
-      if (!links.has(id) || rank(anchor) > rank(links.get(id))) links.set(id, anchor);
-    }
-    return links;
-  }
   function validate(input) {
     const result = { ...defaults, menuItemOrder: [...defaults.menuItemOrder] };
     if (!input || typeof input !== "object" || Array.isArray(input)) return result;
@@ -2739,31 +2714,6 @@
     if (result.headerSettingsIcon === "off" && result.playerSettingsIcon === "off") result.headerSettingsIcon = defaults.headerSettingsIcon;
     return result;
   }
-  function read() {
-    try {
-      const storage = getStorage();
-      const raw = storage.getItem(key);
-      let record = null;
-      if (raw && raw.length <= maxRecordLength) {
-        try { record = JSON.parse(raw); } catch { /* Keep defaults, but still read the existing corner. */ }
-      }
-      const values = validate(record?.version === 1 ? record.values : null);
-      // Keep the miniplayer's existing synchronised corner as its one source of truth.
-      const corner = storage.getItem(cornerKey);
-      if (choices.corner.includes(corner)) values.corner = corner;
-      return values;
-    } catch { return { ...defaults, menuItemOrder: [...defaults.menuItemOrder] }; }
-  }
-  const initialValues = read();
-  Object.freeze(initialValues.menuItemOrder);
-  if (initialValues.menuLayout) {
-    initialValues.menuLayout.nodes.forEach(Object.freeze);
-    Object.freeze(initialValues.menuLayout.nodes);
-    Object.freeze(initialValues.menuLayout);
-  }
-  const initial = Object.freeze(initialValues);
-  // Reads deliberately fail open, but an editor must never turn an unknown or
-  // damaged saved record into a valid-looking new one by silently discarding it.
   function savedSettingsAreWritable(raw) {
     if (raw === null) return true;
     if (typeof raw !== "string" || raw.length > maxRecordLength) return false;
@@ -2795,6 +2745,85 @@
       return !(record.values.headerSettingsIcon === "off" && record.values.playerSettingsIcon === "off");
     } catch { return false; }
   }
+  return { defaults, choices, palettes, normaliseHex, isPreviousDefaultMenuOrder, migrateLegacySettings, validate, savedSettingsAreWritable };
+}
+  function sidebarLinks(sections) {
+  const links = new Map();
+  const rank = link => {
+    const entry = link.closest('ytd-guide-entry-renderer');
+    const concealed = link.closest('[hidden],[aria-hidden="true"]') || link.style.display === 'none' || entry?.style.display === 'none';
+    return (concealed ? 0 : 4) + (entry ? 2 : 0) + (link.textContent.trim() || link.title || link.getAttribute('aria-label') ? 1 : 0);
+  };
+  for (const anchor of sections.querySelectorAll('a[href]')) {
+    const href = anchor.getAttribute('href');
+    if (!href || href.startsWith('#')) continue;
+    let url;
+    try { url = new URL(href, 'https://www.youtube.com'); } catch { continue; }
+    if (url.protocol !== 'https:') continue;
+    const unavailable = anchor.closest('[inert]');
+    if (unavailable && sections.contains(unavailable)) continue;
+    const path = url.pathname.replace(/\/$/, '') || '/';
+    const list = url.searchParams.get('list');
+    let id;
+    if (url.hostname === 'www.youtube.com' || url.hostname === 'youtube.com') {
+      id = ({'/':'sidebarHome', '/feed/history':'sidebarHistory', '/feed/playlists':'sidebarPlaylists',
+        '/feed/subscriptions':'sidebarSubscriptions'})[path];
+      if (path === '/playlist' && list === 'WL') id = 'sidebarWatchLater';
+    }
+    if (!id) {
+      // Non-security checksum for matching the same native entry after navigation.
+      const video = url.searchParams.get('v');
+      const converted = path === '/watch' && video && anchor.getAttribute('data-ytppl-shorts-converted') === video;
+      const itemPath = converted ? '/shorts/' + video : url.pathname;
+      const query = new URLSearchParams();
+      for (const key of ['list','v','search_query','q']) {
+        if (!converted && url.searchParams.has(key)) query.set(key,url.searchParams.get(key));
+      }
+      const identity = url.origin + itemPath + (url.searchParams.has('bp') ? url.search : query.size ? '?' + query : '');
+      let a = 2166136261, b = 5381;
+      for (const ch of identity) {
+        a = Math.imul(a ^ ch.codePointAt(0), 16777619);
+        b = Math.imul(b, 33) ^ ch.codePointAt(0);
+      }
+      id = (a >>> 0).toString(16).padStart(8,'0') + (b & 65535).toString(16).padStart(4,'0');
+    }
+    if (!links.has(id) || rank(anchor) > rank(links.get(id))) links.set(id, anchor);
+  }
+  return links;
+}
+  const createSuiteSettings = function createSuiteSettings(getStorage, isDarkTheme, catalogue = createFeatureCatalogue(), menuLayouts = createMenuLayout()) {
+  const key = "yt-master-suite.settings.v1";
+  // Reserve space for the optional 2 KiB sidebar selection alongside existing settings.
+  const maxRecordLength = 8192 + 2048;
+  const cornerKey = "yt-master-suite.scroll-miniplayer.corner.v1";
+  const { defaults, choices, palettes, normaliseHex, isPreviousDefaultMenuOrder, migrateLegacySettings, validate, savedSettingsAreWritable } =
+    createSettingsSchema(catalogue, menuLayouts, maxRecordLength);
+
+  function read() {
+    try {
+      const storage = getStorage();
+      const raw = storage.getItem(key);
+      let record = null;
+      if (raw && raw.length <= maxRecordLength) {
+        try { record = JSON.parse(raw); } catch { /* Keep defaults, but still read the existing corner. */ }
+      }
+      const values = validate(record?.version === 1 ? record.values : null);
+      // Keep the miniplayer's existing synchronised corner as its one source of truth.
+      const corner = storage.getItem(cornerKey);
+      if (choices.corner.includes(corner)) values.corner = corner;
+      return values;
+    } catch { return { ...defaults, menuItemOrder: [...defaults.menuItemOrder] }; }
+  }
+  const initialValues = read();
+  Object.freeze(initialValues.menuItemOrder);
+  if (initialValues.menuLayout) {
+    initialValues.menuLayout.nodes.forEach(Object.freeze);
+    Object.freeze(initialValues.menuLayout.nodes);
+    Object.freeze(initialValues.menuLayout);
+  }
+  const initial = Object.freeze(initialValues);
+  // Reads deliberately fail open, but an editor must never turn an unknown or
+  // damaged saved record into a valid-looking new one by silently discarding it.
   function save(input) {
     if (input && Object.hasOwn(input, 'menuLayout') && input.menuLayout !== null && !menuLayouts.validate(input.menuLayout)) {
       return { ok: false, error: "The video menu layout is invalid. Check submenu names, placement and nesting before saving." };
@@ -3812,13 +3841,13 @@
 
   const controller = new AbortController();
   const timer = scheduleTimeout(() => controller.abort(), timeoutMs);
-  function waitForSnapshot() {
+  function waitForBaseline() {
     return new Promise((resolve, reject) => {
-      let listenerId, settled = false;
+      const subscriptions = [];
+      let settled = false;
       const cleanup = () => {
         controller.signal.removeEventListener('abort', abort);
-        if (listenerId !== undefined) {
-          const id = listenerId; listenerId = undefined;
+        for (const id of subscriptions.splice(0)) {
           try { removeValueChangeListener(id); } catch { /* Preserve the startup result. */ }
         }
       };
@@ -3837,13 +3866,17 @@
       };
       const check = () => {
         if (settled) return;
-        try { if (readSnapshot() !== undefined) finish(); } catch (error) { finish(error); }
+        try { if (baselineAvailable()) finish(); } catch (error) { finish(error); }
       };
       controller.signal.addEventListener('abort', abort, { once: true });
       try {
         // Register first, then read: a delivery during registration must not be lost.
-        listenerId = synchronous(addValueChangeListener(migrationKey, check));
-        if (typeof listenerId !== 'number' && typeof listenerId !== 'string') fail();
+        for (const key of [migrationKey, emptyBaselineKey]) {
+          const id = synchronous(addValueChangeListener(key, check));
+          if (typeof id !== 'number' && typeof id !== 'string') fail();
+          subscriptions.push(id);
+          if (settled) break;
+        }
         if (settled) cleanup();
         else if (controller.signal.aborted) abort();
         else check();
@@ -3884,7 +3917,7 @@
         }
         // A previous writer may have committed while our GM cache was still stale.
         // The lock alone cannot make that cache fresh; wait without migrating again.
-        await waitForSnapshot();
+        await waitForBaseline();
         return { ok: true, value: openAdapter() };
       } catch (error) {
         // Firefox can report a rejected lock callback as an uncaught page error
@@ -4107,38 +4140,40 @@
     });
     storage = await openSuiteStorage(false);
   } catch (error) {
-    // Never initialise with defaults or silently revert to page persistence.
-    // A generic notice contains no saved values, keys, URLs or account details.
-    const showStorageFailure = () => {
-      if (!document.body || document.getElementById('ytms-storage-error')) return;
-      const notice = document.createElement('div');
-      notice.id = 'ytms-storage-error'; notice.setAttribute('role', 'alert');
-      notice.textContent = 'YouTube Master Suite could not access Tampermonkey storage. Existing site settings were left unchanged. Check the script permissions or reinstall the saved rollback version.';
-      notice.style.cssText = 'position:fixed;top:8px;left:8px;right:8px;z-index:2147483647;padding:12px;background:#321b1b;color:#fff;font:14px sans-serif;border:1px solid #b55;border-radius:6px';
-      if (error?.code === 'storage-snapshot-missing') {
-        const message = document.createElement('p');
-        message.textContent = 'If you cleared this script’s Tampermonkey storage, you can start from defaults. Any protected settings that still exist take precedence.';
-        const recover = document.createElement('button');
-        recover.type = 'button'; recover.textContent = 'Prepare Suite defaults';
-        recover.addEventListener('click', async event => {
-          if (!event.isTrusted || recover.disabled) return;
-          recover.disabled = true;
-          try {
-            const recovered = await openSuiteStorage(true);
-            recovered.dispose();
-            message.textContent = 'Storage is ready. The Suite will start the next time you load YouTube.';
-            recover.remove();
-          } catch {
-            message.textContent = 'Storage recovery could not be confirmed. Check Tampermonkey storage and try again.';
-            recover.disabled = false;
-          }
-        });
-        notice.append(message, recover);
-      }
-      document.body.append(notice);
-    };
-    if (document.body) showStorageFailure();
-    else document.addEventListener('DOMContentLoaded', showStorageFailure, { once: true });
+    (function presentStorageFailure(document, error, openSuiteStorage) {
+  // Never initialise with defaults or silently revert to page persistence.
+  // A generic notice contains no saved values, keys, URLs or account details.
+  const showStorageFailure = () => {
+    if (!document.body || document.getElementById('ytms-storage-error')) return;
+    const notice = document.createElement('div');
+    notice.id = 'ytms-storage-error'; notice.setAttribute('role', 'alert');
+    notice.textContent = 'YouTube Master Suite could not access Tampermonkey storage. Existing site settings were left unchanged. Check the script permissions or reinstall the saved rollback version.';
+    notice.style.cssText = 'position:fixed;top:8px;left:8px;right:8px;z-index:2147483647;padding:12px;background:#321b1b;color:#fff;font:14px sans-serif;border:1px solid #b55;border-radius:6px';
+    if (error?.code === 'storage-snapshot-missing') {
+      const message = document.createElement('p');
+      message.textContent = 'If you cleared this script’s Tampermonkey storage, you can start from defaults. Any protected settings that still exist take precedence.';
+      const recover = document.createElement('button');
+      recover.type = 'button'; recover.textContent = 'Prepare Suite defaults';
+      recover.addEventListener('click', async event => {
+        if (!event.isTrusted || recover.disabled) return;
+        recover.disabled = true;
+        try {
+          const recovered = await openSuiteStorage(true);
+          recovered.dispose();
+          message.textContent = 'Storage is ready. The Suite will start the next time you load YouTube.';
+          recover.remove();
+        } catch {
+          message.textContent = 'Storage recovery could not be confirmed. Check Tampermonkey storage and try again.';
+          recover.disabled = false;
+        }
+      });
+      notice.append(message, recover);
+    }
+    document.body.append(notice);
+  };
+  if (document.body) showStorageFailure();
+  else document.addEventListener('DOMContentLoaded', showStorageFailure, { once: true });
+})(document, error, openSuiteStorage);
     return;
   }
   const suite = {
@@ -7246,186 +7281,6 @@
   return Object.freeze({ capture, get, forget, invalidate, isStaleQueueAction, labelConflict });
 })({ document, window });
   }
-  const coordinationKey = storage.namespaceKey;
-  const customJavascriptWriteKey = coordinationKey('yt-master-suite.custom-javascript-write.v1');
-  const customJavascriptKey = 'yt-master-suite.custom-javascript.v1';
-  suite.customJavascript = (function createCustomJavascript({ document, window, getValue, setValue, write = callback => callback(), coordination }) {
-  const key = 'yt-master-suite.custom-javascript.v1';
-  const maxLength = 65536;
-  const empty = () => ({ enabled: false, code: '' });
-  const CompileFunction = window.Function, PageURL = window.URL;
-  const resolveResult = Promise.resolve.bind(Promise);
-  const subscribers = new Set();
-  let status = 'disabled', started = false, timer = null;
-  function setStatus(next) {
-    if (next === status) return;
-    status = next;
-    for (const callback of subscribers) {
-      try { callback(status); } catch { /* A settings view cannot break execution tracking. */ }
-    }
-  }
-  function recoveryRequested() {
-    try { return new PageURL(window.location.href).searchParams.getAll('ytms-custom-js').includes('off'); }
-    catch { return true; }
-  }
-  function read() {
-    try {
-      const raw = getValue(key, null);
-      if (raw === null) return { ok: true, raw, value: empty() };
-      if (typeof raw !== 'string' || raw.length > 524288) throw new Error();
-      const value = JSON.parse(raw);
-      if (!value || Array.isArray(value) || Object.keys(value).length !== 3 || value.version !== 1 ||
-          typeof value.enabled !== 'boolean' || typeof value.code !== 'string' || value.code.length > maxLength) throw new Error();
-      return { ok: true, raw, value: { enabled: value.enabled, code: value.code }, pendingRevision: write.pendingRevision?.(raw, true) };
-    } catch { return { ok: false, error: 'Saved JavaScript is unavailable or incompatible. It has been left unchanged.' }; }
-  }
-  const initial = read();
-  const skipped = recoveryRequested();
-  function compile(code) {
-    // A global function cannot capture the Suite's lexical scope. User code
-    // still has page access and must be treated as fully trusted code.
-    return new CompileFunction('"use strict";\n' + code);
-  }
-  let pendingRetry = null;
-  async function save(value, expectedRaw, acknowledged, pendingRevision = null) {
-    if (!value || typeof value.enabled !== 'boolean' || typeof value.code !== 'string' || value.code.length > maxLength) {
-      return { ok: false, error: 'Enter JavaScript no longer than 65,536 characters.' };
-    }
-    const checked = { enabled: value.enabled, code: value.code };
-    if (checked.enabled) {
-      if (!checked.code.trim()) return { ok: false, error: 'Enter JavaScript before enabling it.' };
-      if (!acknowledged) return { ok: false, error: 'Acknowledge the risks before enabling this code.' };
-      try { compile(checked.code); }
-      catch { return { ok: false, error: 'JavaScript could not be compiled. Check its syntax and whether this page allows dynamic scripts.' }; }
-    }
-    const requested = JSON.stringify({ version: 1, ...checked });
-    const sameRetry = pendingRetry && pendingRetry.baseline === expectedRaw && pendingRetry.value === requested;
-    if (pendingRevision || sameRetry) {
-      if (pendingRevision && requested !== expectedRaw) return { ok: false, conflict: true, error: 'Review the saved JavaScript again before confirming.' };
-      const confirmed = await write.confirmReviewed(pendingRevision || pendingRetry.revision, requested);
-      if (!confirmed.ok) return confirmed;
-      pendingRetry = null;
-      stop();
-      setStatus(checked.enabled ? 'ready-next-load' : 'disabled');
-      return { ok: true, raw: requested, value: checked };
-    }
-    const persist = () => {
-      let desired;
-      try {
-        const current = read();
-        if (!current.ok) return current;
-        if (current.raw !== expectedRaw) return { ok: false, conflict: true, error: 'Saved JavaScript changed in another tab. Copy any edits you want to keep, then choose Reload saved code.' };
-        if (status === 'coordination-missing' && checked.enabled === current.value.enabled && checked.code === current.value.code) {
-          return { ok: true, raw: current.raw, value: checked };
-        }
-        desired = requested;
-        setValue(key, desired);
-        if (getValue(key, null) !== desired) throw new Error();
-        if (status === 'scheduled' && desired !== initial.raw) stop();
-        return { ok: true, raw: desired, value: checked };
-      } catch {
-        try { if (desired !== undefined && getValue(key, null) === desired) setValue(key, expectedRaw); }
-        catch { /* Retain the explicit save failure if protected storage is unavailable. */ }
-        return { ok: false, error: 'JavaScript could not be saved. Keep your draft and try again.' };
-      }
-    };
-    const result = await (write.writeReviewed ? write.writeReviewed(persist, expectedRaw) : write(persist));
-    if (result.unconfirmed && result.retryRevision) pendingRetry = { baseline: expectedRaw, revision: result.retryRevision, value: requested };
-    else if (result.ok) pendingRetry = null;
-    if (result.ok && status === 'coordination-missing') setStatus(checked.enabled ? 'ready-next-load' : 'disabled');
-    return result;
-  }
-  function run() {
-    timer = null;
-    if (status !== 'scheduled') return;
-    if (skipped || recoveryRequested()) { setStatus('skipped'); return; }
-    const current = read();
-    if (!current.ok) { setStatus('unavailable'); return; }
-    if (current.pendingRevision || current.raw !== initial.raw) { setStatus('skipped'); return; }
-    if (coordination) {
-      try {
-        const { key, getRevision } = coordination;
-        const revision = getRevision();
-        const receipt = JSON.parse(getValue(key, null));
-        if ((receipt !== null && (typeof receipt.revision !== 'string' || !receipt.revision || receipt.value !== current.raw)) ||
-            getRevision() !== revision) { setStatus('skipped'); return; }
-        if (revision === null && receipt) { setStatus('coordination-missing'); return; }
-        if (revision !== (receipt?.revision ?? null)) { setStatus('skipped'); return; }
-      } catch { setStatus('unavailable'); return; }
-    }
-    setStatus('ran');
-    try {
-      const result = compile(initial.value.code).call(window);
-      resolveResult(result).catch(() => { setStatus('failed'); });
-    } catch { setStatus('failed'); }
-  }
-  function ready() {
-    if (status !== 'scheduled' || document.readyState === 'loading' || timer !== null) return;
-    document.removeEventListener('DOMContentLoaded', ready);
-    timer = window.setTimeout(run, 0);
-  }
-  function stop() {
-    document.removeEventListener('DOMContentLoaded', ready);
-    if (timer !== null) window.clearTimeout(timer);
-    timer = null;
-    if (status === 'scheduled') setStatus('skipped');
-  }
-  function start() {
-    if (started) return;
-    started = true;
-    if (!initial.ok) { setStatus('unavailable'); return; }
-    if (skipped || initial.pendingRevision) { setStatus('skipped'); return; }
-    if (!initial.value.enabled || !initial.value.code.trim()) return;
-    setStatus('scheduled');
-    window.addEventListener('pagehide', stop, { once: true });
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready);
-    else ready();
-  }
-  return Object.freeze({ key, maxLength, read, save, start,
-    subscribe(callback) {
-      if (typeof callback !== 'function') throw new TypeError('Expected a status callback.');
-      subscribers.add(callback); return () => subscribers.delete(callback);
-    },
-    get status() { return status; } });
-})({ document, window,
-    getValue: (key, fallback) => storageApis.getValue(key === customJavascriptKey ? coordinationKey(key) : key, fallback),
-    setValue: (key, value) => setProtectedRecord(coordinationKey(key), value),
-    coordination: { key: customJavascriptWriteKey, getRevision: () => window.localStorage.getItem(customJavascriptWriteKey) },
-    write: createSettingsWriteGuard({
-      recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(customJavascriptKey)),
-      key: customJavascriptWriteKey, locks: navigator.locks,
-      getCoordinationStorage: () => window.localStorage, getValue: storageApis.getValue, setValue: storageApis.setValue,
-      getMainRecord: () => storageApis.getValue(coordinationKey(customJavascriptKey), null),
-      newRevision: () => window.crypto.randomUUID(),
-    }),
-  });
-  const writeMainSettings = createSettingsWriteGuard({
-    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.settings.key)),
-    key: coordinationKey('yt-master-suite.settings-write.v1'), locks: navigator.locks, getCoordinationStorage: () => window.localStorage,
-    getValue: storageApis.getValue, setValue: storageApis.setValue,
-    getMainRecord: () => storage.getItem(suite.settings.key), newRevision: () => window.crypto.randomUUID(),
-  });
-  suite.writeCorner = createSettingsWriteGuard({
-    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.settings.cornerKey)),
-    key: coordinationKey('yt-master-suite.corner-write.v1'), locks: navigator.locks,
-    getCoordinationStorage: () => window.localStorage,
-    getValue: storageApis.getValue, setValue: storageApis.setValue,
-    getMainRecord: () => storage.getItem(suite.settings.cornerKey), newRevision: () => window.crypto.randomUUID(),
-  });
-  // Every main save/restore also writes the corner. Share its lock with the
-  // live player control, including when a tab's protected GM cache is delayed.
-  suite.writeSettings = (write, coordinate) => {
-    const checks = [];
-    return writeMainSettings(write, callback => suite.writeCorner(callback,
-      coordinate && (run => coordinate(run, undefined, checks)), checks), checks);
-  };
-  suite.writeChannelFilters = createSettingsWriteGuard({
-    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.channelAge.key)),
-    key: coordinationKey('yt-master-suite.channel-filters-write.v1'), locks: navigator.locks,
-    getCoordinationStorage: () => window.localStorage,
-    getValue: storageApis.getValue, setValue: storageApis.setValue,
-    getMainRecord: () => storage.getItem(suite.channelAge.key), newRevision: () => window.crypto.randomUUID(),
-  });
   suite.channelLookup = (function createChannelLookup({ fetch, origin = 'https://www.youtube.com', now = () => Date.now(), timeoutMs = 12000, maximumBytes = 4 * 1024 * 1024 } = {}) {
   const canonicalOrigin = 'https://www.youtube.com';
   const idPattern = /^UC[A-Za-z0-9_-]{22}$/;
@@ -8457,7 +8312,11 @@
     }, { once: true });
     image.src = current.dataUrl; container.append(image);
   }
-  function schedule() { if (started && !disposed && !pageSuspended && !navigationPending && !document.hidden && !frame) frame = window.requestAnimationFrame(sync); }
+  function schedule() {
+    if (!started || disposed || pageSuspended || navigationPending || document.hidden || frame || !current) return;
+    if (!playbackPage()) { disconnectObservers(); clearMarker(); return; }
+    frame = window.requestAnimationFrame(sync);
+  }
   function reconcileRuntime() {
     if (!started || disposed) return;
     const shouldObserve = !!current && !!document.documentElement && playbackPage() && !navigationPending && !pageSuspended && !document.hidden;
@@ -8466,6 +8325,7 @@
       frame = 0;
       disconnectObservers();
       clearMarker(); style?.remove(); style = null;
+      return;
     }
     schedule();
   }
@@ -8807,30 +8667,215 @@
     defaultSourceUrl: 'https://github.com/cantwalkwontrun/youtube-master-suite/releases/latest',
     fetch: (...args) => window.fetch(...args),
   });
-  suite.writeMarker = createSettingsWriteGuard({
-    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.playheadMarker.key)),
-    key: coordinationKey('yt-master-suite.marker-write.v1'), locks: navigator.locks,
-    getCoordinationStorage: () => window.localStorage,
-    getValue: storageApis.getValue, setValue: storageApis.setValue,
-    getMainRecord: () => storage.getItem(suite.playheadMarker.key), newRevision: () => window.crypto.randomUUID(),
+  (function connectSuiteStorage({ suite, storage, storageApis, protectRecord,
+  setProtectedRecord, createCustomJavascript, createSettingsWriteGuard, window, document }) {
+  function guard(record, key, getMainRecord = () => storage.getItem(record)) {
+    return createSettingsWriteGuard({
+      recoverInterrupted: true, protectWrite: protectRecord(storage.namespaceKey(record)),
+      key, locks: window.navigator.locks, getCoordinationStorage: () => window.localStorage,
+      getValue: storageApis.getValue, setValue: storageApis.setValue, getMainRecord,
+      newRevision: () => window.crypto.randomUUID(),
+    });
+  }
+
+  const coordinationKey = storage.namespaceKey;
+  const customJavascriptWriteKey = coordinationKey('yt-master-suite.custom-javascript-write.v1');
+  const customJavascriptKey = 'yt-master-suite.custom-javascript.v1';
+  suite.customJavascript = createCustomJavascript({ document, window,
+    getValue: (key, fallback) => storageApis.getValue(key === customJavascriptKey ? coordinationKey(key) : key, fallback),
+    setValue: (key, value) => setProtectedRecord(coordinationKey(key), value),
+    coordination: { key: customJavascriptWriteKey, getRevision: () => window.localStorage.getItem(customJavascriptWriteKey) },
+    write: guard(customJavascriptKey, customJavascriptWriteKey, () => storageApis.getValue(coordinationKey(customJavascriptKey), null)),
   });
-  suite.writeUpdateSource = createSettingsWriteGuard({
-    recoverInterrupted: true, protectWrite: protectRecord(coordinationKey(suite.updates.key)),
-    key: coordinationKey('yt-master-suite.update-source-write.v1'), locks: navigator.locks,
-    getCoordinationStorage: () => window.localStorage,
-    getValue: storageApis.getValue, setValue: storageApis.setValue,
-    getMainRecord: () => storage.getItem(suite.updates.key), newRevision: () => window.crypto.randomUUID(),
-  });
+  const writeMainSettings = guard(suite.settings.key, coordinationKey('yt-master-suite.settings-write.v1'));
+  suite.writeCorner = guard(suite.settings.cornerKey, coordinationKey('yt-master-suite.corner-write.v1'));
+  // Every main save/restore also writes the corner. Share its lock with the
+  // live player control, including when a tab's protected GM cache is delayed.
+  suite.writeSettings = (write, coordinate) => {
+    const checks = [];
+    return writeMainSettings(write, callback => suite.writeCorner(callback,
+      coordinate && (run => coordinate(run, undefined, checks)), checks), checks);
+  };
+  suite.writeChannelFilters = guard(suite.channelAge.key, coordinationKey('yt-master-suite.channel-filters-write.v1'));
+  suite.writeMarker = guard(suite.playheadMarker.key, coordinationKey('yt-master-suite.marker-write.v1'));
+  suite.writeUpdateSource = guard(suite.updates.key, coordinationKey('yt-master-suite.update-source-write.v1'));
 
   suite.hasPendingRestore = () => [writeMainSettings, suite.writeCorner, suite.writeChannelFilters]
     .some(guard => guard.hasPendingConfirmation());
-
-  let nativeQueueLayoutStarted = false;
-  suite.startNativeQueueLayout = () => {
-    if (nativeQueueLayoutStarted) return;
-    nativeQueueLayoutStarted = true;
+})({
+    suite, storage, storageApis, protectRecord, setProtectedRecord, createSettingsWriteGuard,
+    document, window, createCustomJavascript: function createCustomJavascript({ document, window, getValue, setValue, write = callback => callback(), coordination }) {
+  const key = 'yt-master-suite.custom-javascript.v1';
+  const maxLength = 65536;
+  const empty = () => ({ enabled: false, code: '' });
+  const CompileFunction = window.Function, PageURL = window.URL;
+  const resolveResult = Promise.resolve.bind(Promise);
+  const subscribers = new Set();
+  let status = 'disabled', started = false, timer = null;
+  function setStatus(next) {
+    if (next === status) return;
+    status = next;
+    for (const callback of subscribers) {
+      try { callback(status); } catch { /* A settings view cannot break execution tracking. */ }
+    }
+  }
+  function recoveryRequested() {
+    try { return new PageURL(window.location.href).searchParams.getAll('ytms-custom-js').includes('off'); }
+    catch { return true; }
+  }
+  function read() {
     try {
-      (function installCompactNativeQueue({ document, window, enabled = true,
+      const raw = getValue(key, null);
+      if (raw === null) return { ok: true, raw, value: empty() };
+      if (typeof raw !== 'string' || raw.length > 524288) throw new Error();
+      const value = JSON.parse(raw);
+      if (!value || Array.isArray(value) || Object.keys(value).length !== 3 || value.version !== 1 ||
+          typeof value.enabled !== 'boolean' || typeof value.code !== 'string' || value.code.length > maxLength) throw new Error();
+      return { ok: true, raw, value: { enabled: value.enabled, code: value.code }, pendingRevision: write.pendingRevision?.(raw, true) };
+    } catch { return { ok: false, error: 'Saved JavaScript is unavailable or incompatible. It has been left unchanged.' }; }
+  }
+  const initial = read();
+  const skipped = recoveryRequested();
+  function compile(code) {
+    // A global function cannot capture the Suite's lexical scope. User code
+    // still has page access and must be treated as fully trusted code.
+    return new CompileFunction('"use strict";\n' + code);
+  }
+  let pendingRetry = null;
+  async function save(value, expectedRaw, acknowledged, pendingRevision = null) {
+    if (!value || typeof value.enabled !== 'boolean' || typeof value.code !== 'string' || value.code.length > maxLength) {
+      return { ok: false, error: 'Enter JavaScript no longer than 65,536 characters.' };
+    }
+    const checked = { enabled: value.enabled, code: value.code };
+    if (checked.enabled) {
+      if (!checked.code.trim()) return { ok: false, error: 'Enter JavaScript before enabling it.' };
+      if (!acknowledged) return { ok: false, error: 'Acknowledge the risks before enabling this code.' };
+      try { compile(checked.code); }
+      catch { return { ok: false, error: 'JavaScript could not be compiled. Check its syntax and whether this page allows dynamic scripts.' }; }
+    }
+    const requested = JSON.stringify({ version: 1, ...checked });
+    const sameRetry = pendingRetry && pendingRetry.baseline === expectedRaw && pendingRetry.value === requested;
+    if (pendingRevision || sameRetry) {
+      if (pendingRevision && requested !== expectedRaw) return { ok: false, conflict: true, error: 'Review the saved JavaScript again before confirming.' };
+      const confirmed = await write.confirmReviewed(pendingRevision || pendingRetry.revision, requested);
+      if (!confirmed.ok) return confirmed;
+      pendingRetry = null;
+      stop();
+      setStatus(checked.enabled ? 'ready-next-load' : 'disabled');
+      return { ok: true, raw: requested, value: checked };
+    }
+    const persist = () => {
+      let desired;
+      try {
+        const current = read();
+        if (!current.ok) return current;
+        if (current.raw !== expectedRaw) return { ok: false, conflict: true, error: 'Saved JavaScript changed in another tab. Copy any edits you want to keep, then choose Reload saved code.' };
+        if (status === 'coordination-missing' && checked.enabled === current.value.enabled && checked.code === current.value.code) {
+          return { ok: true, raw: current.raw, value: checked };
+        }
+        desired = requested;
+        setValue(key, desired);
+        if (getValue(key, null) !== desired) throw new Error();
+        if (status === 'scheduled' && desired !== initial.raw) stop();
+        return { ok: true, raw: desired, value: checked };
+      } catch {
+        try { if (desired !== undefined && getValue(key, null) === desired) setValue(key, expectedRaw); }
+        catch { /* Retain the explicit save failure if protected storage is unavailable. */ }
+        return { ok: false, error: 'JavaScript could not be saved. Keep your draft and try again.' };
+      }
+    };
+    const result = await (write.writeReviewed ? write.writeReviewed(persist, expectedRaw) : write(persist));
+    if (result.unconfirmed && result.retryRevision) pendingRetry = { baseline: expectedRaw, revision: result.retryRevision, value: requested };
+    else if (result.ok) pendingRetry = null;
+    if (result.ok && status === 'coordination-missing') setStatus(checked.enabled ? 'ready-next-load' : 'disabled');
+    return result;
+  }
+  function run() {
+    timer = null;
+    if (status !== 'scheduled') return;
+    if (recoveryRequested()) { setStatus('skipped'); return; }
+    const current = read();
+    if (!current.ok) { setStatus('unavailable'); return; }
+    if (current.pendingRevision || current.raw !== initial.raw) { setStatus('skipped'); return; }
+    if (coordination) {
+      try {
+        const { key, getRevision } = coordination;
+        const revision = getRevision();
+        const receipt = JSON.parse(getValue(key, null));
+        if ((receipt !== null && (typeof receipt.revision !== 'string' || !receipt.revision || receipt.value !== current.raw)) ||
+            getRevision() !== revision) { setStatus('skipped'); return; }
+        if (revision === null && receipt) { setStatus('coordination-missing'); return; }
+        if (revision !== (receipt?.revision ?? null)) { setStatus('skipped'); return; }
+      } catch { setStatus('unavailable'); return; }
+    }
+    setStatus('ran');
+    try {
+      const result = compile(initial.value.code).call(window);
+      resolveResult(result).catch(() => { setStatus('failed'); });
+    } catch { setStatus('failed'); }
+  }
+  function ready() {
+    if (status !== 'scheduled' || document.readyState === 'loading' || timer !== null) return;
+    document.removeEventListener('DOMContentLoaded', ready);
+    timer = window.setTimeout(run, 0);
+  }
+  function stop() {
+    document.removeEventListener('DOMContentLoaded', ready);
+    if (timer !== null) window.clearTimeout(timer);
+    timer = null;
+    if (status === 'scheduled') setStatus('skipped');
+  }
+  function start() {
+    if (started) return;
+    started = true;
+    if (!initial.ok) { setStatus('unavailable'); return; }
+    if (skipped || initial.pendingRevision) { setStatus('skipped'); return; }
+    if (!initial.value.enabled || !initial.value.code.trim()) return;
+    setStatus('scheduled');
+    window.addEventListener('pagehide', stop, { once: true });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready);
+    else ready();
+  }
+  return Object.freeze({ key, maxLength, read, save, start,
+    subscribe(callback) {
+      if (typeof callback !== 'function') throw new TypeError('Expected a status callback.');
+      subscribers.add(callback); return () => subscribers.delete(callback);
+    },
+    get status() { return status; } });
+},
+  });
+
+  (function connectFeatureControls(suite, document, window, installQueue, installers) {
+  const { settings, reportModuleError, SharedMutationObserver: MutationObserver } = suite;
+  const common = { document, window, MutationObserver };
+  function start(id, install, options) {
+    const reportError = () => reportModuleError('suiteSettings', id);
+    try { install({ ...common, ...options, reportError }); }
+    catch { reportError(); }
+  }
+
+  let queueStarted = false;
+  suite.startNativeQueueLayout = () => {
+    if (queueStarted) return;
+    queueStarted = true;
+    start('native queue layout', installQueue, { enabled: settings.initial.compactNativeQueue });
+  };
+
+  let controlsStarted = false;
+  suite.startFeatureControls = () => {
+    if (controlsStarted) return;
+    controlsStarted = true;
+    const options = {
+      preferences: settings.initial,
+      sidebarLinks: settings.sidebarLinks,
+      menuLayout: suite.menuLayout,
+      classifyFilm: suite.classifyFilm,
+      ownsVideoMenuAction: (popup, target) => suite.ownsVideoMenuAction?.(popup, target),
+      isUnrelatedFeedDecorationMutation: suite.isUnrelatedFeedDecorationMutation,
+    };
+    for (const [id, install] of Object.entries(installers)) start(id, install, options);
+  };
+})(suite, document, window, function installCompactNativeQueue({ document, window, enabled = true,
   MutationObserver = window.MutationObserver, ResizeObserver = window.ResizeObserver, reportError = () => {} }) {
   if (!enabled || !document || !MutationObserver || !ResizeObserver) return () => {};
   const hostSelector = 'ytd-miniplayer.ytdMiniplayerComponentHost';
@@ -9032,11 +9077,17 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       const content = host.querySelector('.ytdMiniplayerComponentContent');
       const rows = list ? [...list.querySelectorAll('ytd-playlist-panel-video-renderer')]
         .filter(node => node.closest('ytd-playlist-panel-renderer') === panel) : [];
+      // A virtualised queue cannot fit. Child mutations will retry when it shrinks.
+      if (rows.length > 64) {
+        release();
+        observeSizes([...basicTargets, content, list, header, container]);
+        return;
+      }
       const contents = list ? [...list.children].filter(visible) : [];
-      observeSizes([...basicTargets, content, list, header, container, ...rows.slice(0, 64), ...contents.slice(0, 64)]);
+      observeSizes([...basicTargets, content, list, header, container, ...rows, ...contents.slice(0, 64)]);
       // An empty/loading or virtualised queue is not a trustworthy content extent.
       if (!list || !header || !visible(container) || !visible(content) || content.scrollTop !== 0 ||
-          !rows.length || rows.length > 64 || contents.length > 64 ||
+          !rows.length || contents.length > 64 ||
           rows.some(row => !visible(row))) { release(); return; }
       const declared = host.style.height;
       const nativeHeight = /^\d+(?:\.\d+)?px$/.test(declared) ? Number.parseFloat(declared) : NaN;
@@ -9211,22 +9262,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     for (const [name, listener] of events) window.removeEventListener(name, listener, true);
     clearSettlement(); clearClickGuard(); clearOwned(); style?.remove(); resizeTargets.clear(); resetGesture(); host = null; panel = null;
   };
-})({ document, window,
-        enabled: suite.settings.initial.compactNativeQueue,
-        MutationObserver: SharedMutationObserver,
-        reportError: () => reportModuleError('suiteSettings', 'native queue layout') });
-    } catch { reportModuleError('suiteSettings', 'native queue layout'); }
-  };
-  let featureControlsStarted = false;
-  suite.startFeatureControls = () => {
-    if (featureControlsStarted) return;
-    featureControlsStarted = true;
-    const options = { document, window, preferences: suite.settings.initial, sidebarLinks: suite.settings.sidebarLinks, menuLayout: suite.menuLayout, classifyFilm: suite.classifyFilm,
-      ownsVideoMenuAction: (popup, target) => suite.ownsVideoMenuAction?.(popup, target),
-      isUnrelatedFeedDecorationMutation: suite.isUnrelatedFeedDecorationMutation,
-      MutationObserver: SharedMutationObserver,
-    };
-    const installers = {
+}, {
       playerControls: function installPlayerControls({ document, window, preferences = {}, MutationObserver = window.MutationObserver, reportError = () => {} }) {
   const p = preferences;
   const css = [];
@@ -9716,7 +9752,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   listen(document, 'visibilitychange', visibility);
   startObservation(); schedule();
   return () => {
-    disposed = true; suspend(); snapshotPending = false; observer.disconnect(); style.remove();
+    disposed = true; suspend(); snapshotPending = false; style.remove();
     for (const [url, timer] of downloads) { window.clearTimeout(timer); window.URL.revokeObjectURL(url); } downloads.clear();
     for (const [target, type, callback] of listeners) target.removeEventListener(type, callback, true);
   };
@@ -10005,10 +10041,11 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     }
     if (desired.size) cardDecorations.set(card, desired); else cardDecorations.delete(card);
   }
+  const listRoute = () => routeKind() === 'home' && p.homeList || routeKind() === 'subscriptions' && p.subscriptionsList;
   function decorateCard(card) {
     if (!p.listChannelHeaders && !p.hideThumbnailBadges && !p.hideViewsIcon && !p.viewsSeparateLine) return;
     const valid = eligibleFeed() && !card.closest(excluded) && card.closest(feedSurface);
-    const list = routeKind() === 'home' && p.homeList || routeKind() === 'subscriptions' && p.subscriptionsList;
+    const list = listRoute();
     let heading = cardHeadings.get(card);
     if (p.listChannelHeaders) for (const copy of card.querySelectorAll('.ytms-discovery-channel-heading')) {
       if (copy !== heading && canonicalCard(copy) === card && !headings.has(copy)) copy.remove();
@@ -10178,6 +10215,8 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   }
   function schedule(full = true) { if (full !== false) { guideDirty = true; scanAllCards = true; filmResults = new WeakMap(); } if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile); }
   const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
+  const creatorLinks = 'a[href^="/@"],a[href^="/channel/"],a[href*="youtube.com/@"],a[href*="youtube.com/channel/"]';
+  const watchListHeadings = p.listChannelHeaders && (p.homeList || p.subscriptionsList);
   const otherFilters = ['hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','listChannelHeaders'].some(key=>p[key]) || decorateChannel;
   const filters = watchFilm || otherFilters;
   const filmOnly = watchFilm && !otherFilters;
@@ -10234,6 +10273,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const watchTheme = ['dark','light'].includes(p.interfaceTheme);
     const onSearch = p.hideSearchAI && routeKind() === 'search';
     const feedIsEligible = filters && eligibleFeed();
+    const checkCreators = feedIsEligible && watchListHeadings && listRoute();
     let changed = false;
     for (const m of mutations) {
       if (isUnrelatedFeedDecorationMutation(m)) continue;
@@ -10254,7 +10294,9 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
       }
       const metadataStyle = m.attributeName === 'style' && (p.hideFeedVods || p.hideFeedLowViews) &&
         (el.closest(metadataSelector) || (el.firstElementChild && el.closest(cardSelector) && el.querySelector(metadataSelector)));
-      if (!surfaceStyle && !metadataStyle && m.attributeName === 'style' && !el.closest(filmBadges + ',yt-badge-view-model') &&
+      const creatorStyle = checkCreators && m.attributeName === 'style' &&
+        (el.matches(creatorLinks) || (el.firstElementChild && el.closest(cardSelector) && el.querySelector(creatorLinks)));
+      if (!surfaceStyle && !metadataStyle && !creatorStyle && m.attributeName === 'style' && !el.closest(filmBadges + ',yt-badge-view-model') &&
           !(el.firstElementChild && el.closest(cardSelector) && el.querySelector(filmBadges + ',yt-badge-view-model'))) continue;
       if (surfaceStyle || (feedIsEligible && m.attributeName === 'hidden' && !el.hidden && !el.closest(cardSelector) &&
           (el.closest(feedSurface) || el.matches('ytd-browse,ytd-search')))) {
@@ -10323,7 +10365,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     const nextGuideOnly = Boolean(compactGuide && !full);
     if (observerActive && guideOnly !== nextGuideOnly) { observer.disconnect(); observerActive = false; }
     guideOnly = nextGuideOnly;
-    if (needed && !observerActive) { observer.observe(root,guideOnly ? {subtree:true,childList:true,attributes:true,attributeFilter:guideAttributes} : {subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href',...(compactGuide ? ['aria-hidden','id'] : []),'aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
+    if (needed && !observerActive) { observer.observe(root,guideOnly ? {subtree:true,childList:true,attributes:true,attributeFilter:guideAttributes} : {subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href',...(compactGuide ? ['aria-hidden','id'] : []),'aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(watchListHeadings || p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
     else if (!needed && observerActive) { observer.disconnect(); observerActive = false; }
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };
@@ -10631,14 +10673,17 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     if (disposed || suspended) return;
     syncFullscreenChat();
     const route = onWatchRoute();
-    const visibleWatches = route && (flags.theatreHideHeader || flags.relatedBelowPlayer)
-      ? [...document.querySelectorAll('ytd-watch-flexy')].filter(watch => rendered(watch, document.documentElement)) : [];
+    const watches = route && (flags.theatreHideHeader || flags.relatedBelowPlayer)
+      ? document.querySelectorAll('ytd-watch-flexy') : [];
+    const visibleWatches = [...watches].filter(watch => rendered(watch, document.documentElement));
     // The masthead is global. A retained or ambiguous watch root cannot decide
     // its visibility on behalf of the currently displayed page.
     const hideHeader = flags.theatreHideHeader && visibleWatches.length === 1 && visibleWatches[0].matches(theatreHost);
     marker(document.documentElement, headerAttribute, hideHeader ? '1' : null);
     const active = new Set();
     if (flags.relatedBelowPlayer && route) {
+      // Clones copy placement attributes but have no entry in the ownership set.
+      for (const watch of watches) if (watch.hasAttribute(belowAttribute)) marked.add(watch);
       for (const watch of visibleWatches) {
         const secondary = watch.querySelector('#secondary');
         const related = secondary?.querySelector('#related');
@@ -11495,13 +11540,15 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     dialogs.delete(form);
     if (!state?.receipt || event.detail?.canceled) { state?.opener?.cancel?.(); return; }
     const origin = event.detail?.context?.openingElement;
-    if (origin != null && !(origin instanceof window.Element)) return;
+    // Only release the opener owned by this popup. A newer request may own the card.
+    const abandon = () => state.opener?.cancel?.();
+    if (origin != null && !(origin instanceof window.Element)) return abandon();
     const card = origin?.closest?.(cards);
     const s = state.opener || (card && latest.get(card));
-    if (!s || (origin && !s.row.contains(origin) && !origin.contains(s.row))) return;
+    if (!s || (origin && !s.row.contains(origin) && !origin.contains(s.row))) return abandon();
     // A generic survey or a popup opened by a container cannot identify its button on its own.
-    if (!s.isReason && !(form.localName === 'ytd-dismissal-follow-up-renderer' && origin && s.row.contains(origin))) return;
-    if (!sameCard(s) || latest.get(s.card) !== s) return;
+    if (!s.isReason && !(form.localName === 'ytd-dismissal-follow-up-renderer' && origin && s.row.contains(origin))) return abandon();
+    if (!sameCard(s) || latest.get(s.card) !== s) return abandon();
     if (!s.cancel) track(s);
     void state.receipt.then(text => {
       if (!pending.has(s.cancel)) return;
@@ -13971,18 +14018,13 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     for (const [type, listener] of listeners) window.removeEventListener(type, listener, true);
   };
 }
-    };
-    for (const [id, install] of Object.entries(installers)) {
-      const reportError = () => reportModuleError('suiteSettings', id);
-      try { install({ ...options, reportError }); } catch { reportError(); }
-    }
-  };
+  });
 
   installDiagnostics();
 
   suite.registerModule(
     "commentCleaner",
-    "Comment Cleaner v1.41",
+    "Comment Cleaner v1.42",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -14479,6 +14521,24 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           });
         };
 
+        const releaseFreshCommentGuard = (comments, destination) => {
+          if (comments.isConnected && comments.hasAttribute(STALE_COMMENTS_ATTRIBUTE) &&
+              getCommentsVideoIds(comments).has(destination)) {
+            comments.removeAttribute(STALE_COMMENTS_ATTRIBUTE);
+            clearStaleCommentNotice(comments);
+          }
+        };
+
+        // Permalinks can arrive after timeout while the host is hidden. Reuse the
+        // delivery cache before each reset without observing all hidden attributes.
+        const releaseFreshHiddenGuards = (visibility) => {
+          if (!visibility.size || !commentsVideoGuardFailOpenVideoId ||
+              commentsVideoGuardFailOpenVideoId !== getCurrentVideoId()) return;
+          for (const [comments, visible] of visibility) {
+            if (!visible) releaseFreshCommentGuard(comments, commentsVideoGuardFailOpenVideoId);
+          }
+        };
+
         const releaseCommentsVideoGuardAfterTimeout = (destinationVideoId) => {
           if (!destinationVideoId || getCurrentVideoId() !== destinationVideoId) {
             return false;
@@ -14491,6 +14551,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           commentsVideoGuardTrackedVideoId = destinationVideoId;
           commentsVideoGuardFailOpenVideoId = destinationVideoId;
           preNavigationCommentNodes = new Set();
+          // A temporarily hidden container is excluded from visible reconciliation.
+          // Release its guard only on positive evidence of the destination video.
+          for (const comments of pendingStaleCommentContainers) {
+            releaseFreshCommentGuard(comments, destinationVideoId);
+          }
           pendingStaleCommentContainers.clear();
           cancelCommentsVideoGuardRecovery();
           reconcileTimedOutComments(destinationVideoId);
@@ -15193,6 +15258,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               ) {
                 bindCommentsVideoGuardDestination();
                 syncCommentsVideoGuard();
+                releaseFreshHiddenGuards(visibility);
                 visibility.clear();
                 scheduleCommentsVideoGuardRecovery();
                 continue;
@@ -15259,6 +15325,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             });
           }
 
+          releaseFreshHiddenGuards(visibility);
           commentsVideoGuardRoots.forEach((comments) =>
             syncCommentsVideoGuard(comments),
           );
@@ -15376,7 +15443,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "feedUiCleaner",
-    "Feed UI Cleaner v2.60",
+    "Feed UI Cleaner v2.61",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -16057,7 +16124,10 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
 
           let changed = false;
-          collectMatchingElements(root, FEED_SURFACE_SELECTOR).forEach((surface) => {
+          const surfaces = collectMatchingElements(root, FEED_SURFACE_SELECTOR);
+          surfaces.forEach((surface) => {
+            // Search can nest a section list inside its two-column results.
+            if (surfaces.size > 1 && surfaces.has(surface.parentElement?.closest(FEED_SURFACE_SELECTOR))) return;
             changed = reconcileFilteredCards(surface) || changed;
           });
           if (changed || root === document) scheduleFilterToggleUpdate();
@@ -16560,15 +16630,18 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         syncMutationObservation();
         reconcileHistoryActions();
 
-        suite.addWindowListener('yt-navigate-start', () => {
+        function stopFeedWork() {
           clearConfirmations();
-          resetTemporaryReveal();
           stopMutationObservation();
           resetScheduledWork();
           for (const row of hiddenHistoryActions) {
             if (row.getAttribute(HISTORY_AUX_ATTRIBUTE) === '1') row.removeAttribute(HISTORY_AUX_ATTRIBUTE);
           }
           hiddenHistoryActions.clear();
+        }
+        suite.addWindowListener('yt-navigate-start', () => {
+          resetTemporaryReveal();
+          stopFeedWork();
         }, true);
         suite.addWindowListener('yt-navigate-finish', reconcileRoute, true);
         suite.addWindowListener('yt-page-data-updated', reconcileRoute, true);
@@ -16578,13 +16651,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         });
         suite.addWindowListener('pagehide', () => {
           clearExplanations();
-          clearConfirmations();
-          stopMutationObservation();
-          resetScheduledWork();
-          for (const row of hiddenHistoryActions) {
-            if (row.getAttribute(HISTORY_AUX_ATTRIBUTE) === '1') row.removeAttribute(HISTORY_AUX_ATTRIBUTE);
-          }
-          hiddenHistoryActions.clear();
+          stopFeedWork();
         }, true);
         suite.addWindowListener('pageshow', reconcileRoute, true);
     },
@@ -16592,7 +16659,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "miniplayerButtonRestorer",
-    "Miniplayer Button Restorer v1.23",
+    "Miniplayer Button Restorer v1.24",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -16788,27 +16855,20 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           );
         }
 
-        function getRightControls() {
-          // Insertion and activation must resolve the same current watch player.
-          // Do not borrow a toolbar from a preview or a retained native miniplayer.
-          const roots = [getPlayerEl()].filter(Boolean);
-          for (const r of roots) {
-            const candidates = [...r.querySelectorAll(RIGHT_CONTROLS_SELECTOR)].filter(controls =>
-              !controls.closest('[hidden], [inert], [aria-hidden="true"]') && controls.getClientRects().length);
-            // A retained hidden toolbar is not the current insertion target. Keep a
-            // sole structural toolbar through YouTube's ordinary controls auto-hide.
-            const c = candidates.find(controls => {
-              const box = controls.getBoundingClientRect();
-              if (!(box.width > 0 && box.height > 0)) return false;
-              for (let node = controls; node && node !== r; node = node.parentElement) {
-                const css = getComputedStyle(node);
-                if (css.visibility === 'hidden' || css.visibility === 'collapse' || Number(css.opacity) === 0) return false;
-              }
-              return true;
-            }) || (candidates.length === 1 ? candidates[0] : null);
-            if (c) return c;
-          }
-          return null;
+        function getRightControls(player, toolbars) {
+          const candidates = toolbars.filter(controls =>
+            !controls.closest('[hidden], [inert], [aria-hidden="true"]') && controls.getClientRects().length);
+          // A retained hidden toolbar is not the current insertion target. Keep a
+          // sole structural toolbar through YouTube's ordinary controls auto-hide.
+          return candidates.find(controls => {
+            const box = controls.getBoundingClientRect();
+            if (!(box.width > 0 && box.height > 0)) return false;
+            for (let node = controls; node && node !== player; node = node.parentElement) {
+              const css = getComputedStyle(node);
+              if (css.visibility === 'hidden' || css.visibility === 'collapse' || Number(css.opacity) === 0) return false;
+            }
+            return true;
+          }) || (candidates.length === 1 ? candidates[0] : null);
         }
 
         function clickNativeMiniplayerIfPresent() {
@@ -17099,12 +17159,16 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           observedControlTargets = [];
         }
 
-        function syncControlObservation(controls) {
+        function syncControlObservation(player, controls, toolbars) {
+          // After bounded polling, a retained toolbar may become visible through
+          // an attribute alone. Observe its ancestry without inserting into it.
           const targets = [];
-          const player = getPlayerEl();
-          for (let element = controls; element; element = element.parentElement) {
-            targets.push(element);
-            if (element === player) break;
+          for (const toolbar of controls ? [controls] : toolbars) {
+            for (let element = toolbar; element; element = element.parentElement) {
+              if (targets.includes(element)) break;
+              targets.push(element);
+              if (element === player) break;
+            }
           }
           const watchRoot = player?.closest?.("ytd-watch-flexy") || document
             .querySelector("#ytsmp-player-placeholder")?.closest?.("ytd-watch-flexy");
@@ -17138,12 +17202,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             return true;
           }
 
-          const controls = getRightControls();
-          if (!controls) {
+          const player = getPlayerEl();
+          const toolbars = player ? [...player.querySelectorAll(RIGHT_CONTROLS_SELECTOR)] : [];
+          if (!toolbars.length) {
             stopControlObservation();
             return false;
           }
-          syncControlObservation(controls);
+          const controls = getRightControls(player, toolbars);
+          syncControlObservation(player, controls, toolbars);
+          if (!controls) return false;
           // In a right-aligned toolbar, adding or removing a button can move the
           // pressed control out from under the pointer. Let the bounded installer
           // retry after the native click instead of changing its target mid-press.
@@ -18175,7 +18242,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.176",
+    "Player Preferences Lite v1.177",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -18644,6 +18711,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         let playerLayoutRefreshFrame = 0;
         const playerLayoutRefreshAttemptTimers = new Map();
         let liveChatCollapseAttemptTimers = [];
+        let liveChatScheduledThisTurn = false;
         let liveChatCollapsePendingTimer = 0;
         let pendingLiveChatFrame = null;
         let rightButtonHeldOnPlayer = false;
@@ -22481,9 +22549,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           pendingLiveChatFrame = null;
         }
 
-        function clearLiveChatCollapseAttempts() {
+        function cancelLiveChatRetries() {
           liveChatCollapseAttemptTimers.forEach((timerId) => clearTimeout(timerId));
           liveChatCollapseAttemptTimers = [];
+          liveChatScheduledThisTurn = false;
+        }
+
+        function clearLiveChatCollapseAttempts() {
+          cancelLiveChatRetries();
           clearPendingLiveChatCollapse();
         }
 
@@ -22547,16 +22620,18 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function scheduleLiveChatCollapseAttempts() {
-          liveChatCollapseAttemptTimers.forEach((timerId) => clearTimeout(timerId));
-          liveChatCollapseAttemptTimers = [];
-
           if (!CONFIG.hideChat || !isWatchPath() || liveChatOverride !== null) {
+            cancelLiveChatRetries();
             return;
           }
-
+          // Navigation and page-data events can arrive in the same turn.
+          if (liveChatScheduledThisTurn) return;
+          cancelLiveChatRetries();
           liveChatCollapseAttemptTimers = LIVE_CHAT_COLLAPSE_DELAYS_MS.map((delay) =>
             setTimeout(collapseLiveChatIfExpanded, delay),
           );
+          liveChatScheduledThisTurn = true;
+          queueMicrotask(() => { liveChatScheduledThisTurn = false; });
         }
 
         function nodeContainsLiveChatFrame(node) {
@@ -23017,7 +23092,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           if (event && !event.target?.matches?.("#movie_player video.html5-main-video")) return;
           // Playing can arrive before the player ID and native volume are ready.
           // It must not replace the pending startup check with a zero-delay attempt.
-          if (event?.type === "playing" && volumeTimer) return;
+          if (event?.type === "playing") {
+            if (volumeTimer) return;
+            const id = getVideoMirrorRouteId();
+            if (id && volumeApplied.get(event.target) === id) return;
+          }
           clearTimeout(volumeTimer);
           volumeTimer = setTimeout(restoreVolume, 350);
         }
@@ -24343,7 +24422,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           let watchDynamicRootsChanged = false;
           let videoMirrorChanged = false;
           let liveChatChanged = false;
-          const discoverCollapsibleChat = CONFIG.hideChat && liveChatOverride === null && isWatchPath();
+          let discoverCollapsibleChat = CONFIG.hideChat && liveChatOverride === null && isWatchPath();
           const routedTargets = new Set();
 
           for (const mutation of mutations) {
@@ -24355,6 +24434,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
               mutation.addedNodes.length &&
               Array.from(mutation.addedNodes).some(nodeContainsLiveChatFrame)
             ) {
+              discoverCollapsibleChat = false;
               scheduleLiveChatCollapseAttempts();
             }
 
@@ -24507,7 +24587,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "scrollMiniplayer",
-    "Scroll Miniplayer v5.51",
+    "Scroll Miniplayer v5.52",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -24759,12 +24839,12 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
         function getWatchRoot() {
           const playerRoot = document
-            .querySelector(`#${MOVIE_PLAYER_ID}`)
+            .getElementById(MOVIE_PLAYER_ID)
             ?.closest?.(WATCH_ROOT_SELECTOR);
           if (isRenderedWatchRoot(playerRoot)) return playerRoot;
 
           const placeholderRoot = document
-            .querySelector(`#${PLACEHOLDER_ID}`)
+            .getElementById(PLACEHOLDER_ID)
             ?.closest?.(WATCH_ROOT_SELECTOR);
           if (isRenderedWatchRoot(placeholderRoot)) return placeholderRoot;
 
@@ -24838,13 +24918,14 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         function getWatchHostPlayer(excludedPlayer = null, watchRoot = getWatchRoot()) {
           if (!watchRoot?.isConnected) return null;
 
-          const candidates = [
-            ...watchRoot.querySelectorAll(MOVIE_PLAYER_SELECTOR),
-            ...watchRoot.querySelectorAll(HTML5_PLAYER_SELECTOR),
-          ].filter(
-            (player) => player !== excludedPlayer && isWatchPlayerCandidate(player),
-          );
-          const uniqueCandidates = Array.from(new Set(candidates));
+          // A combined selector deduplicates players. Preserve native ID priority
+          // even when an alternate HTML5 host appears earlier in document order.
+          const primary = [], alternate = [];
+          for (const player of watchRoot.querySelectorAll(`${MOVIE_PLAYER_SELECTOR}, ${HTML5_PLAYER_SELECTOR}`)) {
+            if (player === excludedPlayer || !isWatchPlayerCandidate(player)) continue;
+            (player.id === MOVIE_PLAYER_ID ? primary : alternate).push(player);
+          }
+          const uniqueCandidates = primary.concat(alternate);
           const urlVideoId = getVideoIdFromUrl(location.href);
           if (urlVideoId) {
             const exactCandidate = uniqueCandidates.find(
@@ -26345,7 +26426,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
         }
 
         function scheduleScrollSync() {
-          if (navigationInProgress || !isEligiblePath() || scrollSyncFrame) return;
+          if (!CONFIG.enabled || navigationInProgress || !isEligiblePath() || scrollSyncFrame) return;
 
           scrollSyncFrame = requestAnimationFrame(syncScrollState);
         }
@@ -26727,7 +26808,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "watchLayoutCleaner",
-    "Watch Layout Cleaner v1.133",
+    "Watch Layout Cleaner v1.134",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -27147,15 +27228,15 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           return queueThumbnailFallbackObserver;
         }
 
-        function addQueueItemsFromNode(items, node) {
-          const element =
-            node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
-          if (!element) return;
+        function addQueueItemsFromNode(items, node, includeDescendants = true) {
+          if (node?.nodeType !== Node.ELEMENT_NODE) return;
+          const element = node;
 
           const closestItem = element.closest?.(QUEUE_ITEM_SELECTOR);
           if (closestItem?.closest(PLAYLIST_PANEL_SELECTOR)) {
             items.add(closestItem);
           }
+          if (!includeDescendants) return;
           element.querySelectorAll?.(QUEUE_ITEM_SELECTOR).forEach((item) => {
             if (item.closest(PLAYLIST_PANEL_SELECTOR)) items.add(item);
           });
@@ -27524,7 +27605,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             }
             if (mutation.type !== "childList") return;
 
-            addQueueItemsFromNode(items, mutation.target);
+            // Only new subtrees need discovery. The parent can itself be inside a row.
+            addQueueItemsFromNode(items, mutation.target, false);
             mutation.addedNodes?.forEach((node) => addQueueItemsFromNode(items, node));
             mutation.removedNodes?.forEach(unobserveRemovedQueueItems);
             targetsMayHaveChanged ||=
@@ -30088,7 +30170,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           listen(window, 'pagehide', () => { pageSuspended = true; suspend(); });
           const resume = () => { navigating = navigationPending || pageSuspended; schedule(); };
           listen(window, 'yt-navigate-finish', () => { navigationPending = false; resume(); });
-          listen(window, 'pageshow', () => { pageSuspended = false; resume(); });
+          listen(window, 'pageshow', event => {
+            if (pageSuspended && event.persisted) navigationPending = false;
+            pageSuspended = false;
+            resume();
+          });
           schedule();
           return () => {
             suspend(); disposed = true;
@@ -30642,7 +30728,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "suiteSettings",
-    "Suite Settings v1.106",
+    "Suite Settings v1.107",
     "document-start",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -31414,6 +31500,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
           function openPanel() {
             if (dialog.open) return;
+            // close events are queued. Finish the previous session before reopening.
+            endPanelSession();
             panelSession = true;
             clearReloadConfirmation();
             saved = settings.read(); draft = { ...saved };
@@ -31434,14 +31522,17 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           }
 
           for (const id of ['close-panel', 'cancel-panel']) $(id).addEventListener('click', () => dialog.close());
-          dialog.addEventListener('close', () => {
+          function endPanelSession() {
+            if (dialog.open || !panelSession) return;
             panelSession = false;
             javascriptPanel.close();
             clearReloadConfirmation();
             applyMiniplayerSize(settings.read());
             extraControls.close();
             closePicker(false); resetSearch(); channelEntry = 'settings'; channelManager.reset({ defer: true });
-          });
+            supportPanel.close();
+          }
+          dialog.addEventListener('close', endPanelSession);
           // Holding Enter while search moves focus must not activate the destination.
           dialog.addEventListener('keydown', event => {
             if (event.repeat && event.key === 'Enter' && event.target.closest?.('button')) {
@@ -31999,7 +32090,6 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
             }
           });
           searchClear.addEventListener('click', event => { if (event.isTrusted && panelSession && dialog.open) { selectTab(currentTab); searchInput.focus(); } });
-          dialog.addEventListener('close', () => supportPanel.close());
           populate(); selectTab('comments');
           return { dialog, open: openPanel, openChannels, openFilterSetting, resetChannels: () => channelManager.reset({ defer: true }),
             updateTheme: updateColours, updateChannels: renderChannelRules, reconcileSaved: reconcileStoredPreferences,

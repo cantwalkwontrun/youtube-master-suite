@@ -48,6 +48,11 @@ function instrumentBroker(source, sequential) {
   const measure = operation => `window.mirrorBrokerAudit.measuring = true; try { ${operation} } finally { window.mirrorBrokerAudit.measuring = false; }`;
   replace(registration, measure(sequential ? 'registrations.forEach(([target, options]) => videoMirrorTooltipObserver.observe(target, options));' : registration));
   replace(disconnect, measure(disconnect));
+  // Attribute deferred native teardown to the operation that queued it.
+  const deferred = 'if (mutationRefreshPending && !batchDepth) refreshNativeMutationObserver();';
+  const enqueue = source.match(/mutationRefreshPending = true;\s+queueMicrotask\(\(\) => \{/)[0];
+  replace(enqueue, 'const measured = window.mirrorBrokerAudit.measuring; ' + enqueue);
+  replace(deferred, 'if (measured) { ' + measure(deferred) + ' } else { ' + deferred + ' }');
   replace('function refreshNativeMutationObserver() {', 'function refreshNativeMutationObserver() { if(window.mirrorBrokerAudit.measuring) window.mirrorBrokerAudit.refreshes++; window.mirrorBrokerAudit.activeObservers = sharedMutationObservers.size;');
   replace('const replacementObserver = createObserver();', 'if(window.mirrorBrokerAudit.measuring) window.mirrorBrokerAudit.replacements++; const replacementObserver = createObserver();');
   replace('if (direct) direct.observe(requestedCoverage.root, requestedCoverage.rootAttributes);',

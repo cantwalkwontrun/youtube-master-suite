@@ -479,3 +479,32 @@ test('revealed cards explain combined rules, open only trusted settings and remo
   await page.evaluate(() => window.dispatchEvent(new Event('yt-navigate-start')));
   assert.equal(await bar.count(),0);
 });
+
+test("nested Search surfaces share one advertisement scan", async t => {
+  const page = await open(t, { route: "/results?search_query=fixture" });
+  await page.evaluate(() => {
+    feedQueueProbe.pause();
+    const contents = document.querySelector('#contents');
+    const search = document.createElement('ytd-search');
+    search.append(document.querySelector('ytd-two-column-search-results-renderer'));
+    document.body.append(search);
+    const inner = document.createElement('ytd-section-list-renderer');
+    contents.before(inner);
+    inner.append(contents);
+    const ad = document.createElement('ytd-ad-slot-renderer');
+    ad.textContent = 'Sponsored';
+    document.getElementById('card-0').append(ad);
+    window.adScans = 0;
+    const query = Element.prototype.querySelectorAll;
+    Element.prototype.querySelectorAll = function(selector) {
+      if (this.contains(ad) && selector.startsWith('ytd-ad-slot-renderer,')) adScans++;
+      return query.call(this, selector);
+    };
+    feedQueueProbe.schedule(document);
+  });
+  await settle(page);
+  assert.equal(await page.evaluate(() => adScans), 1);
+  assert.equal(await page.locator('ytd-ad-slot-renderer').getAttribute('data-clean-up-youtube-permanent-hidden'), '1');
+  assert.equal(await page.locator('ytd-ad-slot-renderer').isVisible(), false);
+  assert.equal(await page.locator('#card-1').isVisible(), true);
+});

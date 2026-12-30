@@ -427,3 +427,14 @@ for (const modern of [true,false]) test('replacing text inside a confirmed '+(mo
   assert.equal(await status.count(),0);
   assert.equal(await page.locator('#first strong').innerText(),'Updated native message');
 });
+
+test('mismatched popup origin releases the tracked feedback request immediately', async t => {
+  const script = suite.replace('pending.add(cancel);', 'pending.add(cancel); window.pendingFeedback = pending;');
+  const page = await open(t, { script });
+  await page.evaluate(() => {
+    const close = feedback.close;
+    feedback.close = () => close(document.querySelector('#second'));
+  });
+  await submit(page);
+  assert.equal(await page.evaluate(() => window.pendingFeedback.size), 0);
+});

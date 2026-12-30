@@ -181,13 +181,15 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
     dialogs.delete(form);
     if (!state?.receipt || event.detail?.canceled) { state?.opener?.cancel?.(); return; }
     const origin = event.detail?.context?.openingElement;
-    if (origin != null && !(origin instanceof window.Element)) return;
+    // Only release the opener owned by this popup. A newer request may own the card.
+    const abandon = () => state.opener?.cancel?.();
+    if (origin != null && !(origin instanceof window.Element)) return abandon();
     const card = origin?.closest?.(cards);
     const s = state.opener || (card && latest.get(card));
-    if (!s || (origin && !s.row.contains(origin) && !origin.contains(s.row))) return;
+    if (!s || (origin && !s.row.contains(origin) && !origin.contains(s.row))) return abandon();
     // A generic survey or a popup opened by a container cannot identify its button on its own.
-    if (!s.isReason && !(form.localName === 'ytd-dismissal-follow-up-renderer' && origin && s.row.contains(origin))) return;
-    if (!sameCard(s) || latest.get(s.card) !== s) return;
+    if (!s.isReason && !(form.localName === 'ytd-dismissal-follow-up-renderer' && origin && s.row.contains(origin))) return abandon();
+    if (!sameCard(s) || latest.get(s.card) !== s) return abandon();
     if (!s.cancel) track(s);
     void state.receipt.then(text => {
       if (!pending.has(s.cancel)) return;

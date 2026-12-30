@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Watch Layout Cleaner
 // @namespace    cantwalkwontrun.youtube.watch-layout-cleaner
-// @version      1.133
+// @version      1.134
 // @description  Expands YouTube watch pages, keeps the right rail fixed at SponsorBlock-friendly width, preserves its visible popup, and widens metadata/comments.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -416,15 +416,15 @@ ${buildQueueCompatibilityCss()}
     return queueThumbnailFallbackObserver;
   }
 
-  function addQueueItemsFromNode(items, node) {
-    const element =
-      node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
-    if (!element) return;
+  function addQueueItemsFromNode(items, node, includeDescendants = true) {
+    if (node?.nodeType !== Node.ELEMENT_NODE) return;
+    const element = node;
 
     const closestItem = element.closest?.(QUEUE_ITEM_SELECTOR);
     if (closestItem?.closest(PLAYLIST_PANEL_SELECTOR)) {
       items.add(closestItem);
     }
+    if (!includeDescendants) return;
     element.querySelectorAll?.(QUEUE_ITEM_SELECTOR).forEach((item) => {
       if (item.closest(PLAYLIST_PANEL_SELECTOR)) items.add(item);
     });
@@ -803,7 +803,8 @@ ${buildQueueCompatibilityCss()}
       }
       if (mutation.type !== "childList") return;
 
-      addQueueItemsFromNode(items, mutation.target);
+      // Only new subtrees need discovery. The parent can itself be inside a row.
+      addQueueItemsFromNode(items, mutation.target, false);
       mutation.addedNodes?.forEach((node) => addQueueItemsFromNode(items, node));
       mutation.removedNodes?.forEach(unobserveRemovedQueueItems);
       targetsMayHaveChanged ||=
@@ -3376,7 +3377,11 @@ ${buildQueueCompatibilityCss()}
     listen(window, 'pagehide', () => { pageSuspended = true; suspend(); });
     const resume = () => { navigating = navigationPending || pageSuspended; schedule(); };
     listen(window, 'yt-navigate-finish', () => { navigationPending = false; resume(); });
-    listen(window, 'pageshow', () => { pageSuspended = false; resume(); });
+    listen(window, 'pageshow', event => {
+      if (pageSuspended && event.persisted) navigationPending = false;
+      pageSuspended = false;
+      resume();
+    });
     schedule();
     return () => {
       suspend(); disposed = true;

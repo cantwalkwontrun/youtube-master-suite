@@ -321,7 +321,11 @@ export function createPlayheadMarker({ document, window, getStorage, subscribeSt
     }, { once: true });
     image.src = current.dataUrl; container.append(image);
   }
-  function schedule() { if (started && !disposed && !pageSuspended && !navigationPending && !document.hidden && !frame) frame = window.requestAnimationFrame(sync); }
+  function schedule() {
+    if (!started || disposed || pageSuspended || navigationPending || document.hidden || frame || !current) return;
+    if (!playbackPage()) { disconnectObservers(); clearMarker(); return; }
+    frame = window.requestAnimationFrame(sync);
+  }
   function reconcileRuntime() {
     if (!started || disposed) return;
     const shouldObserve = !!current && !!document.documentElement && playbackPage() && !navigationPending && !pageSuspended && !document.hidden;
@@ -330,6 +334,7 @@ export function createPlayheadMarker({ document, window, getStorage, subscribeSt
       frame = 0;
       disconnectObservers();
       clearMarker(); style?.remove(); style = null;
+      return;
     }
     schedule();
   }

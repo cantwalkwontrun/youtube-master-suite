@@ -285,10 +285,11 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     }
     if (desired.size) cardDecorations.set(card, desired); else cardDecorations.delete(card);
   }
+  const listRoute = () => routeKind() === 'home' && p.homeList || routeKind() === 'subscriptions' && p.subscriptionsList;
   function decorateCard(card) {
     if (!p.listChannelHeaders && !p.hideThumbnailBadges && !p.hideViewsIcon && !p.viewsSeparateLine) return;
     const valid = eligibleFeed() && !card.closest(excluded) && card.closest(feedSurface);
-    const list = routeKind() === 'home' && p.homeList || routeKind() === 'subscriptions' && p.subscriptionsList;
+    const list = listRoute();
     let heading = cardHeadings.get(card);
     if (p.listChannelHeaders) for (const copy of card.querySelectorAll('.ytms-discovery-channel-heading')) {
       if (copy !== heading && canonicalCard(copy) === card && !headings.has(copy)) copy.remove();
@@ -458,6 +459,8 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
   }
   function schedule(full = true) { if (full !== false) { guideDirty = true; scanAllCards = true; filmResults = new WeakMap(); } if (!disposed && !suspended && !frame) frame = window.requestAnimationFrame(reconcile); }
   const watchFilm = ['free','paid','none'].includes(p.filmVisibility);
+  const creatorLinks = 'a[href^="/@"],a[href^="/channel/"],a[href*="youtube.com/@"],a[href*="youtube.com/channel/"]';
+  const watchListHeadings = p.listChannelHeaders && (p.homeList || p.subscriptionsList);
   const otherFilters = ['hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','listChannelHeaders'].some(key=>p[key]) || decorateChannel;
   const filters = watchFilm || otherFilters;
   const filmOnly = watchFilm && !otherFilters;
@@ -514,6 +517,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     const watchTheme = ['dark','light'].includes(p.interfaceTheme);
     const onSearch = p.hideSearchAI && routeKind() === 'search';
     const feedIsEligible = filters && eligibleFeed();
+    const checkCreators = feedIsEligible && watchListHeadings && listRoute();
     let changed = false;
     for (const m of mutations) {
       if (isUnrelatedFeedDecorationMutation(m)) continue;
@@ -534,7 +538,9 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
       }
       const metadataStyle = m.attributeName === 'style' && (p.hideFeedVods || p.hideFeedLowViews) &&
         (el.closest(metadataSelector) || (el.firstElementChild && el.closest(cardSelector) && el.querySelector(metadataSelector)));
-      if (!surfaceStyle && !metadataStyle && m.attributeName === 'style' && !el.closest(filmBadges + ',yt-badge-view-model') &&
+      const creatorStyle = checkCreators && m.attributeName === 'style' &&
+        (el.matches(creatorLinks) || (el.firstElementChild && el.closest(cardSelector) && el.querySelector(creatorLinks)));
+      if (!surfaceStyle && !metadataStyle && !creatorStyle && m.attributeName === 'style' && !el.closest(filmBadges + ',yt-badge-view-model') &&
           !(el.firstElementChild && el.closest(cardSelector) && el.querySelector(filmBadges + ',yt-badge-view-model'))) continue;
       if (surfaceStyle || (feedIsEligible && m.attributeName === 'hidden' && !el.hidden && !el.closest(cardSelector) &&
           (el.closest(feedSurface) || el.matches('ytd-browse,ytd-search')))) {
@@ -603,7 +609,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     const nextGuideOnly = Boolean(compactGuide && !full);
     if (observerActive && guideOnly !== nextGuideOnly) { observer.disconnect(); observerActive = false; }
     guideOnly = nextGuideOnly;
-    if (needed && !observerActive) { observer.observe(root,guideOnly ? {subtree:true,childList:true,attributes:true,attributeFilter:guideAttributes} : {subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href',...(compactGuide ? ['aria-hidden','id'] : []),'aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
+    if (needed && !observerActive) { observer.observe(root,guideOnly ? {subtree:true,childList:true,attributes:true,attributeFilter:guideAttributes} : {subtree:true,childList:true,characterData:true,attributes:true,attributeOldValue:true,attributeFilter:['href',...(compactGuide ? ['aria-hidden','id'] : []),'aria-label','title','overlay-style','is-collaboration','class','hidden','inert','data-darkreader-mode',...(p.hideAIChapters ? ['target-id'] : []),...(watchListHeadings || p.hideFeedAiContent || p.hideFeedFeatured || p.hideFeedDubbed || p.hideFeedVods || p.hideFeedLowViews || ['free','paid','none'].includes(p.filmVisibility) ? ['style'] : [])]}); observerActive = true; }
     else if (!needed && observerActive) { observer.disconnect(); observerActive = false; }
   }
   const cancel = () => { if (frame) window.cancelAnimationFrame(frame); frame = 0; observer.disconnect(); observerActive = false; };

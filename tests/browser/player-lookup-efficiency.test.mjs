@@ -349,3 +349,18 @@ test("normal navigation skips retained comments and resumes stale detection on w
   assert.equal(result.stale, true);
   assert.equal(result.fresh, false);
 });
+
+test('a structural toolbar revealed after polling ends restores exactly one button', async t => {
+  const page = await open(t, { native: false });
+  await page.evaluate(() => {
+    fixture.controls = document.querySelector('.ytp-right-controls');
+    fixture.controls.hidden = true;
+  });
+  await page.addScriptTag({ content: MINIPLAYER.replace('pollMaxMs: 20000', 'pollMaxMs: 20')
+    .replace('pollTimer = 0;\n  }', 'pollTimer = 0; fixture.pollEnded = true;\n  }') });
+  await page.waitForFunction(() => fixture.pollEnded);
+  assert.equal(await page.locator('#tmk-miniplayer-button').count(), 0);
+  await page.evaluate(() => { fixture.controls.hidden = false; });
+  await page.locator('#tmk-miniplayer-button').waitFor({ timeout: 2200 });
+  assert.equal(await page.locator('#tmk-miniplayer-button').count(), 1);
+});

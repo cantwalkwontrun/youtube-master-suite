@@ -1,6 +1,7 @@
+import { validateCanonicalInventory } from "./sources/source-inventory.mjs";
 import { extractMetadata as metadata } from "./verify-userscript-metadata.mjs";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -134,42 +135,8 @@ if (sourceLock.schemaVersion !== 2) {
   throw new Error(`Unsupported source-lock schema ${sourceLock.schemaVersion}`);
 }
 
-const modules = Object.entries(sourceLock.modules || {});
-if (!modules.length) {
-  throw new Error("The source lock does not contain any canonical modules");
-}
-
-const sourcePaths = new Set();
-for (const [moduleId, lockedSource] of modules) {
-  if (!/^sources\/modules\/[a-z0-9-]+\.user\.js$/.test(lockedSource.path)) {
-    throw new Error(`${moduleId}: invalid canonical source path`);
-  }
-  if (sourcePaths.has(lockedSource.path)) {
-    throw new Error(`${moduleId}: duplicate canonical source path`);
-  }
-  sourcePaths.add(lockedSource.path);
-}
-
-const canonicalSourcePaths = readdirSync(
-  join(suiteDirectory, "sources", "modules"),
-  { withFileTypes: true },
-)
-  .filter((entry) => entry.isFile() && entry.name.endsWith(".user.js"))
-  .map((entry) => `sources/modules/${entry.name}`)
-  .sort();
-const lockedSourcePaths = [...sourcePaths].sort();
-if (
-  canonicalSourcePaths.length !== lockedSourcePaths.length ||
-  canonicalSourcePaths.some(
-    (sourcePath, index) => sourcePath !== lockedSourcePaths[index],
-  )
-) {
-  throw new Error(
-    "Source lock and canonical module directory differ: " +
-      `locked [${lockedSourcePaths.join(", ")}], ` +
-      `found [${canonicalSourcePaths.join(", ")}]`,
-  );
-}
+validateCanonicalInventory(sourceLock, suiteDirectory);
+const modules = Object.entries(sourceLock.modules);
 
 const refreshedSources = modules.map(([moduleId, lockedSource]) => {
   const source = readFileSync(join(suiteDirectory, lockedSource.path), "utf8")

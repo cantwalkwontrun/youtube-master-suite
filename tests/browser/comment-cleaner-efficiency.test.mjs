@@ -165,7 +165,7 @@ async function styling(page, expression = "document.querySelector('ytd-comments'
   }, expression);
 }
 
-for (const hideAllComments of [false,true]) test("confirmed stale comments respect Hide all comments " + hideAllComments, { timeout: 15000 }, async t => {
+async function startCommentTransition(t, hideAllComments, hideDuringNavigation = false) {
   const page = await open(t);
   await page.evaluate(hideAllComments => { window.suite = { settings: { initial: { hideAllComments } } }; }, hideAllComments);
   await page.evaluate(() => {
@@ -185,12 +185,39 @@ for (const hideAllComments of [false,true]) test("confirmed stale comments respe
     "const COMMENTS_VIDEO_GUARD_FAIL_OPEN_DELAY_MS = 8000;",
     "const COMMENTS_VIDEO_GUARD_FAIL_OPEN_DELAY_MS = 120;",
   )), SOURCE);
-  await page.evaluate(() => {
+  await page.evaluate(hide => {
     window.dispatchEvent(new Event("yt-navigate-start"));
     history.replaceState(null, "", "/watch?v=bbbbbbbbbbb");
     document.querySelector("ytd-watch-flexy").setAttribute("video-id", "bbbbbbbbbbb");
     window.dispatchEvent(new Event("yt-navigate-finish"));
-  });
+    if (hide) {
+      const node = document.querySelector('ytd-comments');
+      if (!node.hasAttribute('data-iow-stale-video')) throw Error('Missing guard');
+      node.hidden = true;
+      if (hide === 'before') node.querySelector('#published-time-text a').href = '/watch?v=bbbbbbbbbbb&lc=new';
+    }
+  }, hideDuringNavigation);
+  return page;
+}
+
+for (const timing of ['before', 'after', 'after with concurrent video-id']) test('hidden comments updated relative to guard timeout (' + timing + ') recover when revealed', async t => {
+  const page = await startCommentTransition(t, false, timing);
+  if (timing !== 'before') {
+    await page.waitForTimeout(400);
+    await page.evaluate(concurrent => {
+      document.querySelector('#published-time-text a').href = '/watch?v=bbbbbbbbbbb&lc=new';
+      if (concurrent) document.querySelector('ytd-watch-flexy').setAttribute('video-id', 'bbbbbbbbbbb');
+    }, timing.includes('concurrent'));
+  }
+  const comments = page.locator('ytd-comments').first();
+  await page.waitForFunction(() => !document.querySelector('ytd-comments').hasAttribute('data-iow-stale-video'), null, { timeout: 2500 });
+  await comments.evaluate(node => { node.hidden = false; });
+  await comments.waitFor({ state: 'visible', timeout: 1800 });
+  assert.equal(await comments.getAttribute('data-iow-stale-video'), null);
+});
+
+for (const hideAllComments of [false,true]) test("confirmed stale comments respect Hide all comments " + hideAllComments, { timeout: 15000 }, async t => {
+  const page = await startCommentTransition(t, hideAllComments);
   const notice = page.locator('[data-iow-stale-notice="1"]');
   if (hideAllComments) {
     await page.waitForTimeout(480);

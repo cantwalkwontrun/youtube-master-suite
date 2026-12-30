@@ -28,13 +28,13 @@ export async function initialiseIsolatedStorage({ createAdapter, adapterOptions 
 
   const controller = new AbortController();
   const timer = scheduleTimeout(() => controller.abort(), timeoutMs);
-  function waitForSnapshot() {
+  function waitForBaseline() {
     return new Promise((resolve, reject) => {
-      let listenerId, settled = false;
+      const subscriptions = [];
+      let settled = false;
       const cleanup = () => {
         controller.signal.removeEventListener('abort', abort);
-        if (listenerId !== undefined) {
-          const id = listenerId; listenerId = undefined;
+        for (const id of subscriptions.splice(0)) {
           try { removeValueChangeListener(id); } catch { /* Preserve the startup result. */ }
         }
       };
@@ -53,13 +53,17 @@ export async function initialiseIsolatedStorage({ createAdapter, adapterOptions 
       };
       const check = () => {
         if (settled) return;
-        try { if (readSnapshot() !== undefined) finish(); } catch (error) { finish(error); }
+        try { if (baselineAvailable()) finish(); } catch (error) { finish(error); }
       };
       controller.signal.addEventListener('abort', abort, { once: true });
       try {
         // Register first, then read: a delivery during registration must not be lost.
-        listenerId = synchronous(addValueChangeListener(migrationKey, check));
-        if (typeof listenerId !== 'number' && typeof listenerId !== 'string') fail();
+        for (const key of [migrationKey, emptyBaselineKey]) {
+          const id = synchronous(addValueChangeListener(key, check));
+          if (typeof id !== 'number' && typeof id !== 'string') fail();
+          subscriptions.push(id);
+          if (settled) break;
+        }
         if (settled) cleanup();
         else if (controller.signal.aborted) abort();
         else check();
@@ -100,7 +104,7 @@ export async function initialiseIsolatedStorage({ createAdapter, adapterOptions 
         }
         // A previous writer may have committed while our GM cache was still stale.
         // The lock alone cannot make that cache fresh; wait without migrating again.
-        await waitForSnapshot();
+        await waitForBaseline();
         return { ok: true, value: openAdapter() };
       } catch (error) {
         // Firefox can report a rejected lock callback as an uncaught page error

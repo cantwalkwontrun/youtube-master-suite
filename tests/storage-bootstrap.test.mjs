@@ -108,7 +108,7 @@ test('simultaneous stale GM caches migrate once despite different legacy snapsho
   assert.equal(second.cache.has(migrationKey), false);
   assert.equal(second.legacyReads(), 0);
   assert.deepEqual(f.privateWrites, [[migrationKey, snapshot('first legacy')]]);
-  assert.equal(second.listeners.size, 1);
+  assert.deepEqual([...second.listeners.values()].map(entry => entry.key), [migrationKey, 'yt-master-suite.storage-empty-baseline.v1']);
   f.deliver();
   const b = await secondOpen;
   assert.equal(a.getItem(settingsKey), 'first legacy');
@@ -240,4 +240,20 @@ test('migration failures reject startup after releasing the lock without rejecti
     assert.deepEqual(f.privateWrites, []);
     assert.equal(tab.legacy.getItem(settingsKey), 'synthetic setting');
   }
+});
+
+test('a delayed empty baseline releases the migration lock without waiting for timeout', async () => {
+  const f = fixture(), tab = f.client();
+  f.publicStore.set(guardKey, '1');
+  let expire;
+  const opening = tab.open({ setTimeout: fn => { expire = fn; return 1; }, clearTimeout() {} });
+  await turn();
+  tab.deliver('yt-master-suite.storage-empty-baseline.v1', '1');
+  const ready = await Promise.race([opening.then(() => true), turn().then(() => false)]);
+  if (!ready) expire();
+  const storage = await opening;
+  assert.equal(ready, true);
+  assert.equal(tab.legacyReads(), 0);
+  storage.dispose();
+  assert.equal(tab.listeners.size, 0);
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Scroll Miniplayer
 // @namespace    cantwalkwontrun.youtube.scroll-miniplayer
-// @version      5.51
+// @version      5.52
 // @description  Floats the active YouTube player with compact queue context, YouTube-style controls, and synchronised corner selection across open windows.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -255,12 +255,12 @@
 
   function getWatchRoot() {
     const playerRoot = document
-      .querySelector(`#${MOVIE_PLAYER_ID}`)
+      .getElementById(MOVIE_PLAYER_ID)
       ?.closest?.(WATCH_ROOT_SELECTOR);
     if (isRenderedWatchRoot(playerRoot)) return playerRoot;
 
     const placeholderRoot = document
-      .querySelector(`#${PLACEHOLDER_ID}`)
+      .getElementById(PLACEHOLDER_ID)
       ?.closest?.(WATCH_ROOT_SELECTOR);
     if (isRenderedWatchRoot(placeholderRoot)) return placeholderRoot;
 
@@ -334,13 +334,14 @@
   function getWatchHostPlayer(excludedPlayer = null, watchRoot = getWatchRoot()) {
     if (!watchRoot?.isConnected) return null;
 
-    const candidates = [
-      ...watchRoot.querySelectorAll(MOVIE_PLAYER_SELECTOR),
-      ...watchRoot.querySelectorAll(HTML5_PLAYER_SELECTOR),
-    ].filter(
-      (player) => player !== excludedPlayer && isWatchPlayerCandidate(player),
-    );
-    const uniqueCandidates = Array.from(new Set(candidates));
+    // A combined selector deduplicates players. Preserve native ID priority
+    // even when an alternate HTML5 host appears earlier in document order.
+    const primary = [], alternate = [];
+    for (const player of watchRoot.querySelectorAll(`${MOVIE_PLAYER_SELECTOR}, ${HTML5_PLAYER_SELECTOR}`)) {
+      if (player === excludedPlayer || !isWatchPlayerCandidate(player)) continue;
+      (player.id === MOVIE_PLAYER_ID ? primary : alternate).push(player);
+    }
+    const uniqueCandidates = primary.concat(alternate);
     const urlVideoId = getVideoIdFromUrl(location.href);
     if (urlVideoId) {
       const exactCandidate = uniqueCandidates.find(
@@ -1847,7 +1848,7 @@
   }
 
   function scheduleScrollSync() {
-    if (navigationInProgress || !isEligiblePath() || scrollSyncFrame) return;
+    if (!CONFIG.enabled || navigationInProgress || !isEligiblePath() || scrollSyncFrame) return;
 
     scrollSyncFrame = requestAnimationFrame(syncScrollState);
   }

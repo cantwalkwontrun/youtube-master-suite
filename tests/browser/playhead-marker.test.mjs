@@ -250,3 +250,22 @@ test('pageshow after pagehide clears an interrupted old-page navigation',async t
   await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));await applied(page);
   assert.equal(await page.locator('.ytms-playhead-marker').count(),1);
 });
+
+test('page data alone retires playhead observers when leaving an ad', async t => {
+  const page = await open(t);
+  await page.evaluate(() => document.querySelector('#movie_player').classList.add('ad-showing'));
+  await settle(page);
+  await page.evaluate(() => {
+    history.replaceState(null, '', '/');
+    dispatchEvent(new Event('yt-page-data-updated'));
+  });
+  await settle(page);
+  await page.evaluate(() => {
+    history.replaceState(null, '', '/watch?v=aaaaaaaaaaa');
+    document.querySelector('#movie_player').classList.remove('ad-showing');
+  });
+  await settle(page);
+  assert.equal(await page.locator('.ytms-playhead-marker').count(), 0);
+  await page.evaluate(() => dispatchEvent(new Event('yt-page-data-updated')));
+  await applied(page);
+});

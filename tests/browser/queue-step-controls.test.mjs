@@ -1025,3 +1025,15 @@ test('queue steps recover after pagination and ignore visible preview players', 
   assert.equal(await steps.count(),expected);
   await unchangedPlayback(page);
 });
+
+test('persisted pageshow recovers a queue suspended mid-navigation', async t => {
+  const page = await open(t);
+  await ready(page);
+  await page.evaluate(() => {
+    dispatchEvent(new Event('yt-navigate-start'));
+    dispatchEvent(new Event('pagehide'));
+    fixture.restamp(true);
+    dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  });
+  await page.waitForFunction(() => document.querySelectorAll('#items [data-ywlc-queue-step]').length === 36, null, { timeout: 2500 });
+});

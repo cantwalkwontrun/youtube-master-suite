@@ -1041,3 +1041,16 @@ test('outgoing Home keeps films hidden until History takes over', async t=>{
   await page.evaluate(()=>window.dispatchEvent(new Event('yt-navigate-finish')));
   await hidden(page,'movie',false);
 });
+
+test('list heading follows inline creator visibility changes', async t => {
+  const page = await open(t, { homeList: true, listChannelHeaders: true });
+  await page.evaluate(() => addCard('example').querySelector('ytd-rich-grid-media').insertAdjacentHTML('beforeend',
+    '<a id="creator-source" href="/@Fixture">Fixture</a>'));
+  const heading = page.locator('#example .ytms-discovery-channel-heading');
+  await heading.waitFor();
+  for (const display of ['none', 'block']) {
+    await page.locator('#creator-source').evaluate((link, value) => { link.style.display = value; }, display);
+    await settle(page);
+    assert.equal(await heading.count(), display === 'none' ? 0 : 1);
+  }
+});
