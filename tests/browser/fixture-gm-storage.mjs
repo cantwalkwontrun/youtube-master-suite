@@ -10,7 +10,7 @@ function bootstrap({ keys, migrationKey }) {
   window.GM_info = { isIncognito: false, sandboxMode: 'raw', scriptHandler: 'Tampermonkey' };
   let values = new Map();
   const listeners = new Map(), pending = new Set(), failedWrites = new Set();
-  let sequence = 0, audit = null;
+  let sequence = 0, audit = null, failedReadKey = null;
   const notify = (key, oldValue, newValue, remote) => {
     if (oldValue === newValue) return;
     for (const listener of listeners.values()) if (listener.key === key) listener.callback(key, oldValue, newValue, remote);
@@ -19,7 +19,14 @@ function bootstrap({ keys, migrationKey }) {
     const oldValue = values.get(key); values.set(key, value);
     notify(key, oldValue, value, true);
   };
-  window.GM_getValue = (key, fallback) => { if (audit?.key === key) audit.reads++; return values.has(key) ? values.get(key) : fallback; };
+  window.GM_getValue = (key, fallback) => {
+    if (audit?.key === key) audit.reads++;
+    if (key === failedReadKey) {
+      failedReadKey = null;
+      throw new Error('Synthetic read failure');
+    }
+    return values.has(key) ? values.get(key) : fallback;
+  };
   window.GM_setValue = (key, value) => {
     if (audit?.key === key) audit.writes++;
     if (failedWrites.has(key)) throw new DOMException('Synthetic protected-storage failure', 'QuotaExceededError');
@@ -41,6 +48,7 @@ function bootstrap({ keys, migrationKey }) {
     removeItem: key => window.GM_setValue(key, null),
     clear: () => keys.forEach(key => window.GM_setValue(key, null)),
     snapshot: () => Object.fromEntries(keys.map(key => [key, getItem(key)]).filter(([, value]) => value !== null)),
+    failNextRead: key => { failedReadKey = key; },
     failWrites: (key, enabled = true) => enabled ? failedWrites.add(key) : failedWrites.delete(key),
     startAudit: key => { audit = { key, reads: 0, writes: 0 }; },
     finishAudit: () => { const result = { reads: audit?.reads || 0, writes: audit?.writes || 0 }; audit = null; return result; },

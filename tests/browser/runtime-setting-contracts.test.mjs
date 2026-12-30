@@ -280,3 +280,172 @@ test('remembered volume ignores bad records, ads and failed writes', async t => 
   await expectVolume(other, 40);
   assert.equal(await other.evaluate(key => GM_getValue(key), volumeKey), '150');
 });
+
+for (const delay of [150, 600]) test(`volume startup waits for a matching player after early playing (${delay} ms)`, async t => {
+  const page = await open(t, {});
+  await page.evaluate(([key, delay]) => {
+    GM_setValue(key, '100');
+    const player = document.querySelector('#movie_player'), video = player.querySelector('video');
+    video.volume = .63;
+    video.muted = true;
+    document.querySelector('#next-video').click();
+    const data = player.getVideoData;
+    player.getVideoData = () => ({video_id: 'aaaaaaaaaaa'});
+    window.writes = [];
+    player.setVolume = n => {
+      window.writes.push([player.getVideoData().video_id, n]);
+      video.volume = n / 100;
+    };
+    video.dispatchEvent(new Event('playing'));
+    setTimeout(() => { player.getVideoData = data; }, delay);
+  }, [volumeKey, delay]);
+  await expectVolume(page, 100);
+  assert.deepEqual(await page.evaluate(() => [window.writes, document.querySelector('video').muted]),
+    [[['bbbbbbbbbbb', 100]], true]);
+});
+
+test('volume startup absorbs a late native level and retries a silently ignored setter', async t => {
+  const page = await open(t, {});
+  await page.evaluate(key => {
+    GM_setValue(key, '35');
+    const player = document.querySelector('#movie_player'), video = player.querySelector('video');
+    video.volume = .35;
+    window.calls = 0;
+    player.setVolume = n => { if (++window.calls > 1) video.volume = n / 100; };
+    document.querySelector('#next-video').click();
+    video.dispatchEvent(new Event('playing'));
+    setTimeout(() => { video.volume = .63; }, 100);
+  }, volumeKey);
+  await page.waitForFunction(() => window.calls >= 2, null, { timeout: 3000 });
+  await expectVolume(page, 35);
+  assert.equal(await page.evaluate(() => window.calls), 2);
+});
+
+test('volume wheel retains the manual choice through a pending navigation on a verified player', async t => {
+  const page = await open(t, { wheelStep: '5' });
+  await page.evaluate(key => {
+    GM_setValue(key, '63');
+    document.querySelector('#movie_player').setVolume(95);
+    window.dispatchEvent(new Event('yt-navigate-start'));
+  }, volumeKey);
+  await wheel(page, true);
+  await page.evaluate(() => document.querySelector('#next-video').click());
+  await page.waitForTimeout(950);
+  assert.deepEqual(await page.evaluate(key => [GM_getValue(key), document.querySelector('#movie_player').getVolume()], volumeKey), ['100', 100]);
+  await expectVolume(await nextWindow(page, .63), 100);
+});
+
+test('volume wheel retries a temporary storage failure without replacing a newer preference', async t => {
+  const page = await open(t, { wheelStep: '5' });
+  await page.evaluate(key => {
+    GM_setValue(key, '63');
+    fixtureGMStorage.failWrites(key);
+    document.querySelector('#movie_player').setVolume(95);
+  }, volumeKey);
+  await wheel(page, true);
+  await page.evaluate(key => fixtureGMStorage.failWrites(key, false), volumeKey);
+  await page.waitForFunction(key => GM_getValue(key) === '100', volumeKey, {timeout: 3000});
+  await page.evaluate(key => {
+    fixtureGMStorage.failWrites(key);
+    document.querySelector('#movie_player').setVolume(40);
+  }, volumeKey);
+  await wheel(page, true);
+  await page.evaluate(key => {
+    fixtureGMStorage.failWrites(key, false);
+    GM_setValue(key, '25');
+  }, volumeKey);
+  await page.waitForTimeout(1100);
+  assert.equal(await page.evaluate(key => GM_getValue(key), volumeKey), '25');
+});
+
+test('volume wheel separates slider level from normalized media gain', async t => {
+  const page = await open(t, { wheelStep: '5' });
+  await page.evaluate(() => {
+    const player = document.querySelector('#movie_player'), video = player.querySelector('video');
+    player.insertAdjacentHTML('beforeend', '<div class="ytp-volume-panel" role="slider" aria-valuenow="95" aria-valuemax="100"></div>');
+    video.volume = .58;
+    delete player.getVolume;
+    player.setVolume = n => {
+      player.querySelector('.ytp-volume-panel').setAttribute('aria-valuenow', n);
+      video.volume = n / 100 * .6;
+    };
+  });
+  await wheel(page, true);
+  assert.deepEqual(await page.evaluate(key => [GM_getValue(key), document.querySelector('video').volume], volumeKey), ['100', .6]);
+});
+
+test('volume saves the wheel choice after the first storage read fails', async t => {
+  const page = await open(t, { wheelStep: '5' });
+  await page.waitForTimeout(500);
+  await page.evaluate(key => {
+    GM_setValue(key, '63');
+    document.querySelector('#movie_player').setVolume(95);
+    fixtureGMStorage.failNextRead(key);
+  }, volumeKey);
+  await wheel(page, true);
+  await page.waitForFunction(key => GM_getValue(key) === '100', volumeKey, { timeout: 3000 });
+});
+
+test('volume verification follows a replacement player and preserves mute when a setter throws', async t => {
+  const page = await open(t, {});
+  await page.evaluate(key => {
+    GM_setValue(key, '35');
+    const player = document.querySelector('#movie_player');
+    window.silent = true;
+    player.isMuted = () => window.silent;
+    player.mute = () => { window.silent = true; };
+    player.setVolume = () => {
+      window.silent = false;
+      const fresh = player.querySelector('video').cloneNode(false);
+      fresh.volume = .63;
+      player.querySelector('video').replaceWith(fresh);
+      player.getVolume = () => fresh.volume * 100;
+      player.setVolume = n => { fresh.volume = n / 100; };
+      setTimeout(() => fresh.dispatchEvent(new Event('playing')), 20);
+      throw Error('Transient player error');
+    };
+    document.querySelector('#next-video').click();
+  }, volumeKey);
+  await expectVolume(page, 35);
+  assert.equal(await page.evaluate(() => window.silent), true);
+});
+
+test('volume slider at maximum supersedes a stale saved level even without a level change', async t => {
+  const page = await open(t, {});
+  await page.waitForTimeout(500);
+  await page.evaluate(key => {
+    GM_setValue(key, '63');
+    document.querySelector('#movie_player').setVolume(100);
+  }, volumeKey);
+  await slider(page, 100);
+  await page.waitForFunction(key => GM_getValue(key) === '100', volumeKey, { timeout: 3000 });
+});
+
+test('volume ignores unrelated players during navigation and cancels stale verification on manual input', async t => {
+  const page = await open(t, { wheelStep: '5' });
+  await page.evaluate(key => {
+    GM_setValue(key, '35');
+    const player = document.querySelector('#movie_player');
+    player.setVolume(85);
+    window.dispatchEvent(new Event('yt-navigate-start'));
+    window.originalData = player.getVideoData;
+    player.getVideoData = () => ({video_id: 'ccccccccccc'});
+  }, volumeKey);
+  await wheel(page, true);
+  assert.equal(await page.evaluate(key => GM_getValue(key), volumeKey), '35');
+  await page.evaluate(() => {
+    const player = document.querySelector('#movie_player');
+    player.getVideoData = window.originalData;
+    const original = player.setVolume;
+    window.ignored = 0;
+    player.setVolume = n => {
+      if (n === 35) window.ignored++;
+      else original(n);
+    };
+    document.querySelector('#next-video').click();
+  });
+  await page.waitForFunction(() => window.ignored > 0);
+  await wheel(page, true);
+  await page.waitForTimeout(950);
+  assert.deepEqual(await page.evaluate(key => [GM_getValue(key), document.querySelector('#movie_player').getVolume()], volumeKey), ['95', 95]);
+});

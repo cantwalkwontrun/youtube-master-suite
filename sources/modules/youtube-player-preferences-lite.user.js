@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.175
+// @version      1.176
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -4763,9 +4763,15 @@
           return clamp(percent / 100, 0, 1);
         }
       } catch {
-        // Fall back while the player API is unavailable during navigation.
+        // Prefer the native slider while the player API is unavailable.
       }
     }
+    // A missing API does not imply that normalized media gain is the user's level.
+    const slider = player.querySelector?.(".ytp-volume-panel[aria-valuenow], .ytp-volume-slider[aria-valuenow], .ytp-volume-area[aria-valuenow]");
+    const value = slider?.getAttribute("aria-valuenow")?.trim();
+    if (value && Number(slider.getAttribute("aria-valuemin") ?? 0) === 0 &&
+        Number(slider.getAttribute("aria-valuemax") ?? 100) === 100 &&
+        Number(value) >= 0 && Number(value) <= 100) return Number(value) / 100;
     return video.volume;
   }
 
@@ -4773,55 +4779,99 @@
   // normalisation can all emit volumechange without a new user preference.
   const volumeMemory = typeof suite !== "undefined" && suite.playerVolume;
   const volumeApplied = new WeakMap();
-  let volumeTimer = 0, volumeDrag = null;
+  const wheelFallback = new WeakMap();
+  let volumeTimer = 0, volumeDrag = null, volumeSample = null;
+  let volumeSaveTimer = 0, unsavedVolume = null;
 
-  function volumeTarget() {
-    if (!volumeMemory || dynamicNavigationPending || videoMirrorPageSuspended) return null;
+  function volumeTarget(manual = false) {
+    if (!volumeMemory || videoMirrorPageSuspended || (dynamicNavigationPending && !manual)) return null;
     const id = getVideoMirrorRouteId();
-    const target = getVideoMirrorTarget(id, true);
+    // During a handoff only accept an explicit gesture on a positively identified player.
+    const target = getVideoMirrorTarget(id, !dynamicNavigationPending);
     if (!target || target.player.matches(".ad-showing, .ad-interrupting")) return null;
     return { ...target, id };
+  }
+
+  function saveVolume(entry, attempt = 0) {
+    if (entry !== unsavedVolume) return;
+    try {
+      const current = volumeMemory.read();
+      if ("previous" in entry && current !== entry.previous) {
+        // Another window made a newer choice while this write was pending.
+        unsavedVolume = null;
+        return;
+      }
+      entry.previous = current;
+      if (current !== entry.value) {
+        volumeMemory.write(entry.value);
+        if (volumeMemory.read() !== entry.value) throw new Error("Volume write was not retained");
+      }
+      unsavedVolume = null;
+    } catch {
+      // Keep the manual choice usable in this document if storage is unavailable.
+      if (attempt < 3) volumeSaveTimer = setTimeout(() => saveVolume(entry, attempt + 1), 250 * (attempt + 1));
+    }
   }
 
   function rememberVolume(target, percent) {
     if (!target || !Number.isInteger(percent) || percent < 0 || percent > 100) return;
     volumeApplied.set(target.video, target.id);
-    try {
-      if (volumeMemory.read() !== String(percent)) volumeMemory.write(String(percent));
-    } catch { /* Storage failures must not block the native controls. */ }
+    volumeSample = null;
+    clearTimeout(volumeSaveTimer);
+    unsavedVolume = { value: String(percent) };
+    saveVolume(unsavedVolume);
   }
 
-  function restoreVolume() {
+  function restoreVolume(attempt = 0, verification = null) {
     volumeTimer = 0;
+    const retry = (check = verification) => {
+      if (attempt < 4) volumeTimer = setTimeout(() => restoreVolume(attempt + 1, check), 250);
+    };
     const target = volumeTarget();
-    if (!target || volumeDrag || volumeApplied.get(target.video) === target.id) return;
+    if (!target || volumeDrag || volumeSample) return retry();
     const { player, video, id } = target;
-    // Even a first run with no saved value counts as initialised. A later
-    // resume must not pick up changes from another window.
-    volumeApplied.set(video, id);
+    if (volumeApplied.get(video) === id) return;
+    if (verification && (verification.video !== video || verification.id !== id)) verification = null;
     let saved;
-    try { saved = volumeMemory.read(); } catch { return; }
-    if (typeof saved !== "string" || !/^(?:100|[1-9]?\d)$/.test(saved)) return;
-    const level = Number(saved);
-    if (Math.round(getPlayerVolume(player, video) * 100) === level) return;
-    const muted = video.muted;
     try {
-      const playerMuted = player.isMuted?.() === true;
+      saved = volumeMemory.read();
+      if (unsavedVolume && saved === unsavedVolume.previous) saved = unsavedVolume.value;
+    } catch { return retry(); }
+    const before = Math.round(getPlayerVolume(player, video) * 100);
+    // A different level during verification can be another controller or a
+    // newer preference. Never fight either, or keep enforcing volume on resume.
+    if (typeof saved !== "string" || !/^(?:100|[1-9]?\d)$/.test(saved) ||
+        before === Number(saved) || (verification && (saved !== verification.saved || before !== verification.before))) {
+      volumeApplied.set(video, id);
+      return;
+    }
+    const level = Number(saved);
+    const muted = video.muted;
+    let playerMuted = false;
+    try {
+      playerMuted = player.isMuted?.() === true;
       if (typeof player.setVolume === "function") player.setVolume(level);
       else video.volume = level / 100;
-      if (playerMuted && !player.isMuted()) player.mute?.();
     } catch {
-      volumeApplied.delete(video);
+      return retry({ video, id, before, saved });
     } finally {
+      try {
+        if (playerMuted && !player.isMuted()) player.mute?.();
+      } catch { /* The player may already have been replaced. */ }
       if (muted && !video.muted) video.muted = true;
     }
+    if (Math.round(getPlayerVolume(player, video) * 100) === level) volumeApplied.set(video, id);
+    else retry({ video, id, before, saved });
   }
 
   function scheduleVolumeRestore(event) {
     if (!volumeMemory || !isWatchPath() || videoMirrorPageSuspended) return;
     if (event && !event.target?.matches?.("#movie_player video.html5-main-video")) return;
+    // Playing can arrive before the player ID and native volume are ready.
+    // It must not replace the pending startup check with a zero-delay attempt.
+    if (event?.type === "playing" && volumeTimer) return;
     clearTimeout(volumeTimer);
-    volumeTimer = setTimeout(restoreVolume, event?.type === "playing" ? 0 : 350);
+    volumeTimer = setTimeout(restoreVolume, 350);
   }
 
   function observeVolumeInput(event) {
@@ -4833,21 +4883,36 @@
             !(slider && ["ArrowLeft","ArrowRight","Home","End"].includes(event.key))) ||
           closestElement(event.target, "input, textarea, [contenteditable=true], .ytp-settings-menu")) return;
     } else if (!slider || event.button !== 0) return;
-    const target = volumeTarget();
+    const target = volumeTarget(true);
     if (!target || !target.player.contains(event.target)) return;
+    volumeSample?.(true);
     const before = Math.round(getPlayerVolume(target.player, target.video) * 100);
-    const sample = () => {
-      if (target.id !== getVideoMirrorRouteId() || !target.video.isConnected || dynamicNavigationPending || videoMirrorPageSuspended) return;
+    const sample = final => {
+      if (volumeSample !== sample) return;
+      if (target.id !== getVideoMirrorRouteId() || volumeTarget(true)?.video !== target.video) {
+        volumeSample = null;
+        return;
+      }
       const level = Math.round(getPlayerVolume(target.player, target.video) * 100);
-      if ((level !== before || slider) && volumeTarget()?.video === target.video) rememberVolume(target, level);
+      if (level === before && !final) return;
+      volumeSample = null;
+      if (level !== before || (slider && (level === 100 || level === 0))) rememberVolume(target, level);
     };
     if (event.type === "pointerdown") volumeDrag = sample;
-    else requestAnimationFrame(sample);
+    else queueVolumeSample(sample);
+  }
+
+  function queueVolumeSample(sample) {
+    volumeSample = sample;
+    requestAnimationFrame(() => sample(false));
+    // Background Firefox windows can suspend animation frames.
+    setTimeout(() => sample(true), 120);
   }
 
   function cancelVolumeInput() {
     clearTimeout(volumeTimer);
-    volumeDrag = null;
+    volumeTimer = 0;
+    volumeDrag = volumeSample = null;
   }
 
   if (volumeMemory) {
@@ -4856,7 +4921,7 @@
     scheduleVolumeRestore();
     document.addEventListener("pointerdown", observeVolumeInput, true);
     document.addEventListener("pointerup", () => {
-      if (volumeDrag) requestAnimationFrame(volumeDrag);
+      if (volumeDrag) queueVolumeSample(volumeDrag);
       volumeDrag = null;
     }, true);
     document.addEventListener("pointercancel", () => { volumeDrag = null; }, true);
@@ -4867,8 +4932,8 @@
     window.addEventListener("blur", () => { volumeDrag = null; }, false);
   }
 
-  function setPlayerVolume(player, video, nextVolume, delta) {
-    let nextPercent = Math.round(clamp(nextVolume, 0, 1) * 100);
+  function setPlayerVolume(player, video, nextVolume, reported) {
+    const nextPercent = Math.round(clamp(nextVolume, 0, 1) * 100);
     let written = false;
 
     if (typeof player.setVolume === "function") {
@@ -4880,9 +4945,11 @@
       }
     }
 
-    // A readable API may stay frozen after its setter disappears or throws.
-    if (!written) nextPercent = Math.round(clamp(video.volume + delta, 0, 1) * 100);
-    video.volume = nextPercent / 100;
+    // Respect the player's own gain calculation. When only the media element
+    // works, continue the next wheel step there instead of using a frozen getter.
+    if (!written || !nextPercent) video.volume = nextPercent / 100;
+    if (!written) wheelFallback.set(video, { volume: video.volume, reported });
+    else wheelFallback.delete(video);
 
     if (nextPercent > 0) {
       if (typeof player.unMute === "function") {
@@ -4941,12 +5008,14 @@
 
     const direction = event.deltaY < 0 ? 1 : -1;
     const step = clamp(CONFIG.wheelVolumeStep, 1, 100) / 100;
-    const nextVolume = clamp(getPlayerVolume(player, video) + direction * step, 0, 1);
-
-    const nextPercent = setPlayerVolume(player, video, nextVolume, direction * step);
+    const fallback = wheelFallback.get(video);
+    const reported = getPlayerVolume(player, video);
+    const current = fallback && fallback.volume === video.volume && fallback.reported === reported
+      ? video.volume : reported;
+    const nextPercent = setPlayerVolume(player, video, current + direction * step, reported);
 
     if (event.isTrusted && volumeMemory) {
-      const target = volumeTarget();
+      const target = volumeTarget(true);
       if (target?.video === video) rememberVolume(target, nextPercent);
     }
     showVolumeOverlay(player, nextPercent);
