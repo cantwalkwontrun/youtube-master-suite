@@ -166,6 +166,7 @@ function createWheelVolumeHarness({ player, video }) {
       wheelVolumeStep: 5,
       contextMenuSuppressionWindowMs: 500,
     },
+    wheelFallback: new WeakMap(),
     rightButtonHeldOnPlayer: false,
     contextMenuSuppressionExpiresAt: 0,
     clamp: (n, low, high) => Math.max(low, Math.min(high, n)),
