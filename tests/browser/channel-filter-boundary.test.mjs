@@ -131,3 +131,38 @@ test('Home counts visible thumbnail progress inside aria-hidden links and releas
   await fill.evaluate(el => el.style.width = '95%');
   await page.locator('#complete').waitFor({ state: 'hidden', timeout: 3000 });
 });
+
+test('Home reads late watched segments independently of tracks and hover playback', async t => {
+  const page = await open(t, '/');
+  await page.evaluate(() => {
+    const grid = document.querySelector('ytd-rich-grid-renderer');
+    for (const [id, width] of [['full', 100], ['limit', 90], ['below', 89], ['track', null]]) {
+      const card = document.createElement('ytd-rich-item-renderer');
+      card.id = id;
+      card.innerHTML = `<yt-lockup-view-model><a aria-hidden="true" href="/watch?v=ccccccccccc">
+        <yt-thumbnail-view-model><yt-thumbnail-bottom-overlay-view-model>
+        <yt-thumbnail-overlay-progress-bar-view-model class="ytThumbnailOverlayProgressBarHost ytThumbnailOverlayProgressBarHostMedium">
+          <div class="ytThumbnailOverlayProgressBarHostWatchedProgressBar ytThumbnailOverlayProgressBarHostUseLegacyBar" style="width:100%"></div>
+        </yt-thumbnail-overlay-progress-bar-view-model>
+        </yt-thumbnail-bottom-overlay-view-model></yt-thumbnail-view-model></a><h3>Video</h3></yt-lockup-view-model>`;
+      if (width !== null) {
+        const fill = document.createElement('div');
+        fill.className = 'ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment';
+        fill.style.width = width + '%';
+        card.querySelector('.ytThumbnailOverlayProgressBarHostWatchedProgressBar').append(fill);
+      }
+      grid.append(card);
+    }
+    document.querySelector('#below').insertAdjacentHTML('beforeend',
+      '<ytd-video-preview><div id="inline-preview-player" class="html5-video-player"><div id="progress" style="width:100%"></div></div></ytd-video-preview>');
+  });
+  await page.locator('#full').waitFor({ state: 'hidden', timeout: 3000 });
+  for (const id of ['full', 'limit', 'below', 'track']) {
+    assert.equal(await page.locator('#'+id).isVisible(), ['below', 'track'].includes(id), id);
+  }
+  const fill = page.locator('#full .ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment');
+  await fill.evaluate(el => el.style.width = '10%');
+  await page.locator('#full').waitFor({state:'visible', timeout:3000});
+  await fill.evaluate(el => el.style.width = '99%');
+  await page.locator('#full').waitFor({state:'hidden', timeout:3000});
+});

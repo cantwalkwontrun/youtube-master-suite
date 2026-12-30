@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.219
+// @version      1.2.220
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.219";
+  const MASTER_VERSION = "1.2.220";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -18175,7 +18175,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
 
   suite.registerModule(
     "playerPreferencesLite",
-    "Player Preferences Lite v1.174",
+    "Player Preferences Lite v1.175",
     "document-idle",
     () => {
       const MutationObserver = class extends suite.SharedMutationObserver {
@@ -18369,6 +18369,8 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           "tp-yt-paper-progress#progress",
           "tp-yt-paper-progress #primaryProgress",
           "yt-progress-bar-line",
+          // Only the segment carries the watched percentage. The outer track spans the thumbnail.
+          ".ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment",
           ".ytThumbnailOverlayProgressBarProgress",
           ".ytThumbnailOverlayProgressBarViewModelProgress",
         ].join(",");
@@ -19339,6 +19341,7 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
           const threshold = clamp(CONFIG.watchedVideoThresholdPercent, 1, 100);
           return Array.from(card.querySelectorAll(WATCHED_PROGRESS_SELECTOR)).some(progressEl => {
             if (progressEl.parentElement?.closest(WATCHED_PROGRESS_SELECTOR)) return false;
+            if (progressEl.closest("ytd-video-preview, #inline-preview-player, .html5-video-player")) return false;
             const progress = getWatchedProgressPercent(progressEl, card, visualOnly);
             return progress !== null && progress >= threshold;
           });
