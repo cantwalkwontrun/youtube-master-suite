@@ -295,3 +295,32 @@ test("style recovery adds no polling or listeners and preserves the already-read
   assert.equal(harness.moduleErrors.length, 0);
   assert.equal(context.batchDepth, 0);
 });
+
+test("style recovery uses current CSS, bounds repeat removal and honours disposal", () => {
+  const { context, document } = createHarness({ root: true, head: true });
+  let notify, disconnected = false, now = 0;
+  context.performance = { now: () => now };
+  context.SharedMutationObserver = class {
+    constructor(callback) { notify = callback; }
+    replaceRegistrations(targets) { assert.ok(targets.has(document.head)); }
+    disconnect() { disconnected = true; }
+  };
+  context.setStyle("watchLayoutCleaner", ".old {}");
+  context.setStyle("watchLayoutCleaner", ".current {}");
+  const node = context.styleElement;
+  node.textContent = "";
+  notify();
+  assert.match(node.textContent, /\.current/);
+  for (let i = 0; i < 10; i++) {
+    node.remove();
+    notify();
+  }
+  assert.equal(node.isConnected, false);
+  now = 1001;
+  notify();
+  assert.equal(node.isConnected, true);
+  context.removeStyle("watchLayoutCleaner");
+  assert.ok(disconnected);
+  notify();
+  assert.equal(node.isConnected, false);
+});
