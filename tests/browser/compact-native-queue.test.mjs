@@ -991,3 +991,17 @@ test('oversized queues skip per-child geometry and recover when shortened', asyn
   await settle(page);
   assert.equal((await state(page)).compact, true);
 });
+
+test('navigation ends an interrupted resize even without mouseup', async t => {
+  const page = await open(t);
+  const box = await page.locator('.ytdMiniplayerComponentResizer').boundingBox();
+  await page.mouse.move(box.x + 6, box.y + 100);
+  await page.mouse.down();
+  assert.equal((await state(page)).top, 298);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('yt-navigate-start'));
+    window.dispatchEvent(new Event('yt-navigate-finish'));
+  });
+  await page.waitForFunction(() => compactFixture.host.hasAttribute('data-ytms-compact-native-queue'), null, { timeout: 2500 });
+  await page.mouse.up();
+});

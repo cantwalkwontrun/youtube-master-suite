@@ -248,3 +248,113 @@ for (const enabled of [true, false]) test(`Hide Shorts ${enabled} in Search and 
   await mini.locator('a').evaluate(a => a.href = '/feed/subscriptions');
   assert.equal(await mini.isVisible(), true);
 });
+
+for (const hideShorts of [true, false]) test('linkless Shorts shelf during Home to Watch transition, hideShorts=' + hideShorts, async t => {
+  const page = await open(t, { hideShorts, redirectShorts: false, hideFeedShelves: false }, '/');
+  await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  const frames = await page.evaluate(async () => {
+    const home = document.createElement('ytd-browse');
+    home.setAttribute('page-subtype', 'home');
+    home.innerHTML = '<ytd-rich-grid-renderer><ytd-rich-section-renderer><h2>Shorts</h2>' +
+      '<grid-shelf-view-model><ytm-shorts-lockup-view-model-v2></ytm-shorts-lockup-view-model-v2></grid-shelf-view-model>' +
+      '</ytd-rich-section-renderer></ytd-rich-grid-renderer>';
+    const shelf = home.querySelector('ytd-rich-section-renderer');
+    const mixed = shelf.cloneNode(true);
+    mixed.insertAdjacentHTML('beforeend', '<a href="/watch?v=bbbbbbbbbbb">Regular video</a>');
+    const playlist = shelf.cloneNode(true);
+    playlist.insertAdjacentHTML('beforeend', '<a href="/playlist?list=PLfixture">Playlist</a>');
+    shelf.after(mixed, playlist);
+    document.querySelector('ytd-app').append(home);
+    const samples = [];
+    for (const name of ['', 'yt-navigate-start', 'yt-page-data-updated', 'yt-navigate-finish']) {
+      if (name === 'yt-navigate-start') history.pushState({}, '', '/watch?v=aaaaaaaaaaa');
+      if (name) window.dispatchEvent(new Event(name));
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      samples.push([shelf.querySelector('h2'), mixed.querySelector('a'), playlist.querySelector('a')]
+        .map(node => !!node.getClientRects().length));
+    }
+    return samples;
+  });
+  assert.deepEqual(frames, Array(4).fill([!hideShorts, true, true]));
+});
+
+test('Watch keeps outgoing Home shelves hidden until the browse is recycled', async t => {
+  const page = await open(t, { hideFeedShelves: true, hideShorts: false }, '/');
+  await waitForSuiteHealth(page, manifest.registeredModules, { requireReady: true });
+  assert.deepEqual(await page.evaluate(() => {
+    const browse = document.createElement('ytd-browse');
+    browse.setAttribute('page-subtype', 'home');
+    browse.innerHTML = '<ytd-rich-grid-renderer><ytd-rich-section-renderer>Heading</ytd-rich-section-renderer></ytd-rich-grid-renderer>';
+    document.querySelector('ytd-app').append(browse);
+    const visible = () => !!browse.querySelector('ytd-rich-section-renderer').getClientRects().length;
+    const frames = [visible()];
+    window.dispatchEvent(new Event('yt-navigate-start'));
+    history.pushState({}, '', '/watch?v=aaaaaaaaaaa');
+    window.dispatchEvent(new Event('yt-page-data-updated'));
+    frames.push(visible());
+    window.dispatchEvent(new Event('yt-navigate-finish'));
+    frames.push(visible());
+    browse.setAttribute('page-subtype','channels');
+    frames.push(visible());
+    return frames;
+  }), [false, false, false, true]);
+});
+
+test('expanding a Home miniplayer to fullscreen keeps watched cards and Shorts hidden through Back', async t => {
+  const page = await open(t, {hideShorts:true, hideFeedShelves:false, hideWatchedVideos:true}, '/');
+  await waitForSuiteHealth(page, manifest.registeredModules, {requireReady:true});
+  await page.evaluate(() => {
+    const browse = document.createElement('ytd-browse');
+    browse.setAttribute('page-subtype','home');
+    browse.innerHTML = '<ytd-rich-grid-renderer>' +
+      '<ytd-rich-item-renderer id="watched"><yt-lockup-view-model><a href="/watch?v=ccccccccccc">' +
+      '<yt-thumbnail-overlay-progress-bar-view-model><div class="ytThumbnailOverlayProgressBarHostWatchedProgressBarSegment" style="width:100%"></div>' +
+      '</yt-thumbnail-overlay-progress-bar-view-model></a><h3>Video</h3></yt-lockup-view-model></ytd-rich-item-renderer>' +
+      '<ytd-rich-section-renderer id="shorts-heading">Shorts<grid-shelf-view-model><ytm-shorts-lockup-view-model-v2></ytm-shorts-lockup-view-model-v2></grid-shelf-view-model></ytd-rich-section-renderer>' +
+      '</ytd-rich-grid-renderer>';
+    const mini = document.createElement('ytd-miniplayer');
+    const player = document.querySelector('#movie_player');
+    const original = player.parentElement;
+    const expand = document.createElement('button');
+    expand.id = 'expand-fixture';
+    expand.textContent = 'Expand';
+    mini.append(player, expand);
+    document.querySelector('ytd-app').prepend(mini, browse);
+    expand.onclick = () => {
+      window.dispatchEvent(new Event('yt-navigate-start'));
+      history.pushState({}, '', '/watch?v=aaaaaaaaaaa');
+      original.append(player);
+      window.dispatchEvent(new Event('yt-page-data-updated'));
+      requestAnimationFrame(() => window.dispatchEvent(new Event('yt-navigate-finish')));
+      player.requestFullscreen();
+    };
+    window.addEventListener('popstate', () => {
+      window.dispatchEvent(new Event('yt-navigate-start'));
+      mini.append(player);
+      window.dispatchEvent(new Event('yt-navigate-finish'));
+    });
+  });
+  await page.waitForFunction(() => document.querySelector('#watched').getAttribute('data-ytppl-watched-hidden') === '1', null, {timeout:5000});
+  await page.evaluate(() => {
+    window.flashes = [];
+    requestAnimationFrame(function sample() {
+      for (const id of ['watched','shorts-heading']) {
+        if (document.getElementById(id).getClientRects().length) window.flashes.push(id);
+      }
+      window.sampleFrame = requestAnimationFrame(sample);
+    });
+  });
+  await page.locator('#expand-fixture').click({timeout:5000});
+  await page.waitForFunction(() => document.fullscreenElement?.id === 'movie_player', null, {timeout:5000});
+  await page.evaluate(async () => {
+    await new Promise(requestAnimationFrame);
+    await document.exitFullscreen();
+    history.back();
+  });
+  await page.waitForFunction(() => location.pathname === '/' && document.querySelector('ytd-miniplayer #movie_player'));
+  assert.deepEqual(await page.evaluate(async () => {
+    await new Promise(requestAnimationFrame);
+    cancelAnimationFrame(window.sampleFrame);
+    return [...new Set(window.flashes)];
+  }), []);
+});

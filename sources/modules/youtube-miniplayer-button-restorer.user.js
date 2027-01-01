@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Miniplayer Button Restorer
 // @namespace    cantwalkwontrun.youtube.miniplayer-button-restorer
-// @version      1.24
+// @version      1.25
 // @description  Restores a Miniplayer button to YouTube watch and live player controls, falling back to the native miniplayer shortcut when needed.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -628,6 +628,7 @@
     pollTimer = setInterval(() => {
       if (installOnce()) {
         clearPoll();
+        clearInstallAttempts();
         return;
       }
       if (Date.now() - start > maxMs) clearPoll();

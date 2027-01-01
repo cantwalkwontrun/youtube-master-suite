@@ -218,6 +218,14 @@ export function createFeatureCatalogue() {
     "default": false
   },
   {
+    "key": "hidePaidSearchEpisodes",
+    "tab": "feed",
+    "section": "Search",
+    "label": "Hide paid TV episodes",
+    "description": "Hide TV episode panels in search results that require a purchase, rental or membership. Free shows and ordinary videos stay visible. Save and reload to apply.",
+    "default": true
+  },
+  {
     "key": "hideSearchAI",
     "tab": "feed",
     "section": "Search",

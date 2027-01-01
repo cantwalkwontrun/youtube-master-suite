@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Page Coherence Guard
 // @namespace    cantwalkwontrun.youtube.page-coherence
-// @version      1.23
+// @version      1.24
 // @description  Detects incomplete YouTube queue navigation, publishes identity diagnostics, and rechecks restored foreground pages without hiding native page content.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -351,7 +351,7 @@
         videoIds.every((videoId) => videoId !== currentVideoId),
     );
 
-  const buildSnapshot = (allCommentIds = INCLUDE_DETAILED_DIAGNOSTICS) => {
+  const buildSnapshot = (allCommentIds = INCLUDE_DETAILED_DIAGNOSTICS, owner) => {
     const watchPath = isWatchPath();
     const urlVideoId = getVideoIdFromUrl(location.href);
     // A retained watch page still contributes public loading and comments
@@ -359,11 +359,11 @@
     const retained = !watchPath && !INCLUDE_DETAILED_DIAGNOSTICS && !urlVideoId
       ? document.querySelectorAll("ytd-watch-flexy") : null;
     const singleOwner = retained && retained.length <= 1;
-    const player = singleOwner ? null : getActivePlayer();
+    const player = singleOwner ? null : owner ? owner.player : getActivePlayer();
     const playerData = readPlayerData(player);
     const queue = retained ? { videoId: "" } : getQueueState();
     const playerVideoId = playerData.video_id || "";
-    const activeFlexy = singleOwner ? retained[0] : getActiveWatchFlexy(player);
+    const activeFlexy = singleOwner ? retained[0] : owner ? owner.flexy : getActiveWatchFlexy(player);
     // Off-watch snapshots still report retained provenance for diagnostics.
     // Only a visible comments owner may drive recovery on a watch route.
     const comments = isWatchPath() ? activeComments(activeFlexy) : activeFlexy?.querySelector("ytd-comments");
@@ -728,14 +728,15 @@
       !isWatchPath()
     ) return;
 
-    const flexy = getActiveWatchFlexy();
+    const player = getActivePlayer();
+    const flexy = getActiveWatchFlexy(player);
     if (
       event.target !== flexy ||
       !isRenderedWatchFlexy(flexy) ||
       flexy.loading !== false
     ) return;
 
-    const snapshot = buildSnapshot(true);
+    const snapshot = buildSnapshot(true, { player, flexy });
     if (
       !snapshot.confirmedCoherent ||
       snapshot.watchControllerVideoId !== snapshot.urlVideoId ||

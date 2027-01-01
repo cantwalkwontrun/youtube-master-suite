@@ -4,7 +4,7 @@ export function installPlayerPresentation({ document, window, keepHoverPreviews 
   if (!keepHoverPreviews && !disableVideoPreviews && !['elapsed', 'remaining'].includes(timeDisplayMode)) return () => {};
   const patches = new Map();
   const attemptedTimes = new WeakMap();
-  let suspended = false, pageSuspended = false, frame = 0, disposed = false, previewDirty = false, navigationPending = false;
+  let suspended = document.hidden, pageSuspended = false, frame = 0, disposed = false, previewDirty = false, navigationPending = false;
   const home = () => ['/', '/feed/recommended'].includes(window.location.pathname);
   const browseOrSearch = () => home() || window.location.pathname === '/results' ||
     window.location.pathname.startsWith('/feed/') || /^\/(?:@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)(?:\/|$)/.test(window.location.pathname);
@@ -187,7 +187,7 @@ export function installPlayerPresentation({ document, window, keepHoverPreviews 
     if (frame) window.cancelAnimationFrame(frame);
     frame = 0; restorePreviews();
   }
-  function resume() { if (!disposed && !pageSuspended && !navigationPending) { suspended = false; schedule(); } }
+  function resume() { if (!disposed && !document.hidden && !pageSuspended && !navigationPending) { suspended = false; schedule(); } }
   function navigateStart() { navigationPending = true; suspend(); }
   function navigateFinish() { navigationPending = false; resume(); }
   function pageHide() { pageSuspended = true; suspend(); }
@@ -226,6 +226,7 @@ export function installPlayerPresentation({ document, window, keepHoverPreviews 
     if (timeDisplayMode !== 'native' && target?.closest('#movie_player .ytp-time-display')) syncTime();
   }
   function media(event) {
+    if (suspended || disposed) return;
     if (event.target?.localName === 'video' && event.target.closest('#movie_player') &&
         !event.target.closest('ytd-video-preview, ytd-reel-video-renderer')) {
       tickingVideo = event.type === 'timeupdate' ? event.target : null;

@@ -57,7 +57,9 @@ function prepareMutationBatch(records, observerStates, preserved = false) {
         (paths ||= new Map()).set(record, path);
       }
       if (record.type === "childList") {
-        cached.clear();
+        // Inserting or removing children cannot change their parent's own
+        // ancestry. Keep that exact path across a run of sibling updates.
+        if (cached.size !== 1 || !cached.has(record.target)) cached.clear();
         for (const node of record.addedNodes || []) parents.set(node, null);
         for (const node of record.removedNodes || []) parents.set(node, record.target);
       }

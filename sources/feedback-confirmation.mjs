@@ -77,6 +77,10 @@ export function installFeedbackConfirmation({ document, window, MutationObserver
 
   function opened(event) {
     if (!event.target?.matches?.(forms)) return;
+    // Native popup renderers may be reused without a close event.
+    const previous = dialogs.get(event.target);
+    if (previous && !opener) return;
+    previous?.opener?.cancel?.();
     if (opener && sameCard(opener)) track(opener);
     dialogs.set(event.target, { opener });
     opener = null;

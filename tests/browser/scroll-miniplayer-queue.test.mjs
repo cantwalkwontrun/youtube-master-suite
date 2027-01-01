@@ -272,7 +272,14 @@ for (const suite of [false, true]) test(`a scale-hidden retained watch cannot do
     currentOwner: handoffFixture.player.parentElement === handoffFixture.currentHost,
   })), { oldAdoptions: 0, oldOwner: true, oldConnected: true, currentOwner: true });
   await page.evaluate(() => {
+    handoffFixture.player.remove();
     handoffFixture.current.style.top = "-600px";
+    window.dispatchEvent(new Event("resize"));
+  });
+  await settlePlayerFrames(page);
+  assert.equal(await page.evaluate(() => handoffFixture.oldAdoptions), 0, 'while waiting for the destination player');
+  await page.evaluate(() => {
+    handoffFixture.currentHost.append(handoffFixture.player);
     window.dispatchEvent(new Event("resize"));
   });
   await page.waitForFunction(() => handoffFixture.player.parentElement === document.body);

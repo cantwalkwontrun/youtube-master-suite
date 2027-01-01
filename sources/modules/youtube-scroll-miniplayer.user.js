@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Scroll Miniplayer
 // @namespace    cantwalkwontrun.youtube.scroll-miniplayer
-// @version      5.52
+// @version      5.53
 // @description  Floats the active YouTube player with compact queue context, YouTube-style controls, and synchronised corner selection across open windows.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -253,7 +253,7 @@
     );
   }
 
-  function getWatchRoot() {
+  function getWatchRoot(allowRetained = true) {
     const playerRoot = document
       .getElementById(MOVIE_PLAYER_ID)
       ?.closest?.(WATCH_ROOT_SELECTOR);
@@ -266,8 +266,8 @@
 
     const roots = Array.from(document.querySelectorAll(WATCH_ROOT_SELECTOR));
     return (
-      roots.find(isRenderedWatchRoot) ||
-      roots.find((root) => root.isConnected) ||
+      roots.find(root => isRenderedWatchRoot(root)) ||
+      (allowRetained && roots.find((root) => root.isConnected)) ||
       null
     );
   }
@@ -359,7 +359,12 @@
     return (
       hostedPlayer ||
       (floatedPlayer && document.documentElement.contains(floatedPlayer) ? floatedPlayer : null) ||
-      [document.getElementById(MOVIE_PLAYER_ID), document.querySelector(HTML5_PLAYER_SELECTOR)].find(isWatchPlayerCandidate) || null
+      [document.getElementById(MOVIE_PLAYER_ID), document.querySelector(HTML5_PLAYER_SELECTOR)].find(candidate => {
+        // A late player can live outside the watch tree. Never borrow one
+        // from a different retained watch while the current host is empty.
+        const owner = candidate?.closest(WATCH_ROOT_SELECTOR);
+        return (!owner || owner === watchRoot) && isWatchPlayerCandidate(candidate);
+      }) || null
     );
   }
 
@@ -493,13 +498,13 @@
     return false;
   }
 
-  function canFloatPlayer(watchRoot = getWatchRoot(), player = getPlayer(watchRoot)) {
+  function canFloatPlayer(watchRoot = getWatchRoot(false), player = getPlayer(watchRoot)) {
     if (!CONFIG.enabled || !isEligiblePath() || isFullscreen(watchRoot, player) || isNativeMiniplayerVisible()) return false;
     // Connected retained roots remain available to restoration bookkeeping,
     // but cannot donate their hidden player to the visible document body.
     const floatingOwner = floatedPlayer && (playerPlaceholder?.closest(WATCH_ROOT_SELECTOR) ||
       restoreParent?.closest?.(WATCH_ROOT_SELECTOR));
-    if (!isRenderedWatchRoot(floatedPlayer ? floatingOwner : watchRoot)) return false;
+    if (floatedPlayer ? !isRenderedWatchRoot(floatingOwner) : !watchRoot) return false;
 
     // The native host can be hidden independently of its watch root. Inspect
     // its ancestry without requiring a box: floating may leave an empty host.
@@ -1834,7 +1839,7 @@
   function syncScrollState() {
     scrollSyncFrame = 0;
 
-    const watchRoot = CONFIG.enabled && !navigationInProgress && isEligiblePath() ? getWatchRoot() : null;
+    const watchRoot = CONFIG.enabled && !navigationInProgress && isEligiblePath() ? getWatchRoot(false) : null;
     const player = watchRoot && shouldFloatFromScroll(watchRoot) ? getPlayer(watchRoot) : null;
     if (!player || !canFloatPlayer(watchRoot, player)) {
       suppressedUntilVisible = false;

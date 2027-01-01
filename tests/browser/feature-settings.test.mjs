@@ -15,7 +15,7 @@ const WATCH_URL = "https://www.youtube.com/watch?v=aaaaaaaaaaa&list=fixture-queu
 const KEY = "yt-master-suite.settings.v1";
 let browser;
 before(async () => { browser = await launchFixtureBrowser(); }, { timeout: 30000 });
-after(async () => { await browser?.close(); }, { timeout: 10000 });
+after(async () => { await browser?.close(); }, { timeout: process.env.YT_SUITE_TEST_BROWSER === 'zen' ? 60000 : 10000 });
 
 const openFixture = (...args) => openSettingsFixture({ browser, FIXTURE, WATCH_URL, KEY, SUITE, healthy }, ...args);
 async function healthy(page, errors = []) {
@@ -465,4 +465,59 @@ for (const enabled of [true, false]) test('late comment controls follow hideComm
   assert.equal(await page.locator('#late-dislike .ytppl-ryd-dislike-icon').count(), 0);
   for (const id of ['late-text', 'late-expand', 'movie_player']) assert.equal(await page.locator('#'+id).isVisible(), true, id);
   for (const id of ['late-like', 'late-dislike', 'late-reply', 'late-compose']) assert.equal(await page.locator('#'+id).isVisible(), !enabled, id);
+});
+
+test('paid TV episodes in Search default to hidden and can be restored independently', async t => {
+  const page = await openFixture(t, { theatreMode:false, filmVisibility:'all', hidePayToWatchCards:false });
+  const navigate = path => page.evaluate(path => {
+    window.dispatchEvent(new Event('yt-navigate-start'));
+    history.pushState({}, '', path);
+    window.dispatchEvent(new Event('yt-navigate-finish'));
+  }, path);
+  const insert = () => page.evaluate(() => {
+    const search = document.createElement('ytd-search');
+    search.innerHTML = '<ytd-two-column-search-results-renderer>' +
+      '<div id="primary"><ytd-video-renderer id="review">Buy Season 1 Episode 3 review</ytd-video-renderer></div>' +
+      '<ytd-secondary-search-container-renderer id="secondary" style="display:block;width:425px;min-height:500px"><div id="contents"><ytd-universal-watch-card-renderer id="series">' +
+      '<div id="header"><ytd-watch-card-rich-header-renderer><a href="/show/SCfixture">Series</a>' +
+      '<span id="watch-card-subtitle"><yt-formatted-string><span>29 seasons</span><span> · </span><span>332 episodes</span></yt-formatted-string></span>' +
+      '</ytd-watch-card-rich-header-renderer></div>' +
+      '<button>Season 1</button><button id="offer">Watch with membership</button>' +
+      '<ytd-watch-card-compact-video-renderer>Episode 1</ytd-watch-card-compact-video-renderer>' +
+      '</ytd-universal-watch-card-renderer>' +
+      '<ytd-universal-watch-card-renderer id="film">Movie trailer<button>Buy</button></ytd-universal-watch-card-renderer>' +
+      '<ytd-universal-watch-card-renderer id="free">2 seasons · 12 episodes<button>Watch free</button></ytd-universal-watch-card-renderer>' +
+      '</div></ytd-secondary-search-container-renderer></ytd-two-column-search-results-renderer>';
+    document.querySelector('ytd-app').append(search);
+  });
+  const searchPath = '/results?search_query=series';
+  await navigate(searchPath);
+  await insert();
+  const series = page.locator('#series');
+  await series.waitFor({state:'hidden', timeout:3000});
+  for (const id of ['review','film','free']) assert.equal(await page.locator('#'+id).isVisible(),true,id);
+  const rail = page.locator('ytd-secondary-search-container-renderer#secondary');
+  await rail.locator('#film,#free').evaluateAll(nodes => nodes.forEach(node => node.remove()));
+  assert.equal(await rail.isVisible(),false);
+  await page.locator('#offer').evaluate(node => node.textContent = 'Watch free');
+  await series.waitFor({state:'visible'});
+  await page.locator('#offer').evaluate(node => node.textContent = 'Buy');
+  await series.waitFor({state:'hidden'});
+  await navigate('/watch?v=aaaaaaaaaaa&list=fixture-queue');
+  await series.waitFor({state:'visible'});
+  await openPanel(page);
+  const field = await featureControl(page,'hidePaidSearchEpisodes');
+  assert.equal(await field.isChecked(),true);
+  assert.equal(await field.evaluate(node => node.closest('details').querySelector('summary').textContent.trim()), 'Search');
+  await field.uncheck();
+  await saveFixtureSettings(page);
+  const saved = await page.evaluate(key => JSON.parse(fixtureStorage.getItem(key)).values, KEY);
+  assert.equal(saved.hidePaidSearchEpisodes,false);
+  assert.equal(saved.filmVisibility,'all');
+  await page.reload();
+  await healthy(page);
+  await navigate(searchPath);
+  await insert();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await series.isVisible(),true);
 });

@@ -438,3 +438,24 @@ test('mismatched popup origin releases the tracked feedback request immediately'
   await submit(page);
   assert.equal(await page.evaluate(() => window.pendingFeedback.size), 0);
 });
+
+test('reusing a feedback popup releases the abandoned opener', async t => {
+  const script = suite.replace('pending.add(cancel);', 'pending.add(cancel); window.pendingFeedback = pending;');
+  const page = await open(t, {script});
+  for (const id of ['first', 'second']) {
+    await page.locator('#' + id + ' button').last().click();
+    assert.equal(await page.evaluate(() => window.pendingFeedback.size), 1);
+  }
+  await page.evaluate(() => feedback.close());
+  assert.equal(await page.evaluate(() => window.pendingFeedback.size), 0);
+});
+
+test('a duplicate popup-opened event preserves the pending feedback request', async t => {
+  const page = await open(t);
+  await page.locator('#first').getByRole('button', {name:'Tell us why'}).click();
+  await page.evaluate(() => feedback.form.dispatchEvent(new Event('yt-popup-opened', { bubbles:true })));
+  await page.getByRole('checkbox').check();
+  await page.getByRole('button', { name:'Submit', exact:true }).click();
+  await page.evaluate(value => feedback.requests[0].resolve(value), receipt);
+  await page.getByText(confirmation, {exact:true}).waitFor({timeout:3000});
+});

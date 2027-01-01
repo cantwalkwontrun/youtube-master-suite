@@ -7,7 +7,7 @@ import { installDiscoveryControls } from '../../sources/discovery-controls.mjs';
 import { launchFixtureBrowser } from './fixture-browser.mjs';
 let browser, browserLaunch;
 before(async () => { browser = await (browserLaunch = launchFixtureBrowser()); }, { timeout: 30000 });
-after(async () => { await (await browserLaunch)?.close(); }, { timeout: 10000 });
+after(async () => { await (await browserLaunch)?.close(); }, { timeout: process.env.YT_SUITE_TEST_BROWSER === 'zen' ? 60000 : 10000 });
 const html = `<!doctype html><html lang="en-GB"><head><style>
 ytd-app,ytd-masthead,ytd-browse,ytd-search,ytd-rich-grid-renderer,ytd-rich-item-renderer,ytd-rich-grid-media,ytd-playlist-panel-renderer,ytd-guide-renderer,ytd-guide-section-renderer,ytd-channel-video-player-renderer {display:block}
 ytd-rich-item-renderer{min-height:40px} #movie_player{width:640px;height:360px}
@@ -1053,4 +1053,56 @@ test('list heading follows inline creator visibility changes', async t => {
     await settle(page);
     assert.equal(await heading.count(), display === 'none' ? 0 : 1);
   }
+});
+
+test('a departing Home badge stays hidden until navigation finishes or the page suspends', async t => {
+  const page = await open(t, {hideThumbnailBadges:true});
+  await page.evaluate(() => {
+    const card = addCard('outgoing');
+    const badge = document.createElement('span');
+    badge.className = 'ytThumbnailOverlayBadgeViewModelHost';
+    badge.textContent = '4K';
+    card.append(badge);
+  });
+  await settle(page);
+  const badge = page.locator('#outgoing .ytThumbnailOverlayBadgeViewModelHost');
+  assert.equal(await badge.isVisible(), false);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('yt-navigate-start'));
+    history.pushState({}, '', '/watch?v=aaaaaaaaaaa');
+    window.dispatchEvent(new Event('yt-page-data-updated'));
+  });
+  await settle(page);
+  assert.equal(await badge.isVisible(), false);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await badge.getAttribute('data-ytms-discovery-badge-hidden'), null);
+});
+
+test('Search episode panels follow late offers, free alternatives, recycling and disposal', async t => {
+  const page = await open(t, {hidePaidSearchEpisodes:true}, '/results?search_query=fixture');
+  await page.evaluate(() => {
+    const search = document.createElement('ytd-search');
+    search.innerHTML = '<ytd-universal-watch-card-renderer id="tv"><ytd-watch-card-rich-header-renderer><span id="watch-card-subtitle">4 seasons · 28 episodes</span></ytd-watch-card-rich-header-renderer>' +
+      '<yt-button-view-model><a href="/offer" aria-label="Rent"></a></yt-button-view-model>' +
+      '<button hidden>Watch free</button></ytd-universal-watch-card-renderer>';
+    document.querySelector('ytd-app').append(search);
+  });
+  const panel = page.locator('#tv');
+  await settle(page);
+  assert.equal(await panel.isVisible(), false);
+  await panel.locator('button').evaluate(el => el.hidden = false);
+  await settle(page);
+  assert.equal(await panel.isVisible(), true);
+  await panel.locator('button').evaluate(el => el.remove());
+  await settle(page);
+  assert.equal(await panel.isVisible(), false);
+  await panel.locator('a').evaluate(el => el.setAttribute('aria-label','Play'));
+  await settle(page);
+  assert.equal(await panel.isVisible(), true);
+  await panel.locator('a').evaluate(el => el.setAttribute('aria-label','Buy'));
+  await settle(page);
+  assert.equal(await panel.isVisible(), false);
+  await page.evaluate(() => window.disposeDiscovery());
+  assert.equal(await panel.isVisible(), true);
+  assert.equal(await panel.getAttribute('data-ytms-discovery-reason'), null);
 });

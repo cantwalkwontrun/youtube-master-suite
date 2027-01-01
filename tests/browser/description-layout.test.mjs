@@ -173,3 +173,29 @@ test('compact description labels keep the native button and remove only control 
   await page.waitForTimeout(150);
   assert.equal(await button.textContent(), 'Show less');
 });
+
+test('rapid description clicks share one retry sequence and release it on navigation', async t => {
+  const page = await open(t, { collapseDescriptionBlankRows: true });
+  const counts = await page.evaluate(() => {
+    const original = window.setTimeout;
+    const clear = window.clearTimeout;
+    const pending = new Set();
+    const track = window.setTimeout = (fn, delay, ...args) => {
+      const id = original(fn, delay, ...args);
+      if (delay === 1500) pending.add(id);
+      return id;
+    };
+    window.clearTimeout = id => { pending.delete(id); clear(id); };
+    try {
+      const toggle = document.querySelector('#description-toggle');
+      for (let n = 0; n < 8; n++) toggle.click();
+      const active = pending.size;
+      window.setTimeout = original;
+      window.dispatchEvent(new Event('yt-navigate-start'));
+      window.setTimeout = track;
+      toggle.click();
+      return [active, pending.size];
+    } finally { window.setTimeout = original; window.clearTimeout = clear; }
+  });
+  assert.deepEqual(counts, [1, 0]);
+});

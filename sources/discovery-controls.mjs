@@ -4,7 +4,7 @@ import { badgeVisible, classifyCatalogueFilm } from './catalogue-film.mjs';
 export function installDiscoveryControls({ document, window, preferences = {}, sidebarLinks, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
   const p = preferences, root = document.documentElement;
   const compactGuide = p.hideSidebarSections && typeof sidebarLinks === 'function';
-  const keys = ['hideSidebarSections','homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
+  const keys = ['hideSidebarSections','homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hidePaidSearchEpisodes','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
   if (!root || (!['free','paid','none'].includes(p.filmVisibility) && !keys.some(key => p[key] === true) && !['dark','light'].includes(p.interfaceTheme) && !/^[2-6]$/.test(p.feedColumns || '') && !/^[3-6]$/.test(p.shortsColumns || '') && !['small','medium','large'].includes(p.searchThumbnailSize))) return () => {};
   const attr = 'data-ytms-discovery-hidden', uiAttr = 'data-ytms-discovery-ui-hidden', reasonAttr = 'data-ytms-discovery-reason';
   const owned = new Set(), filteredCards = new Set(), pendingCards = new Set(), badgeNodes = new Set(), viewNodes = new Set(), headings = new Set(), restoredNavigation = new Set(), cardHeadings = new WeakMap(), cardDecorations = new WeakMap(), decorationOwners = new WeakMap(), rootOwned = new Map(), logoRecords = new Map(), attemptedRoutes = new Set();
@@ -48,6 +48,10 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
   add(true, `:root[data-ytms-discovery-route="home"]:not([data-yt-master-show-filtered="1"]) :where(${feedSurface}) [${attr}="1"]:not(:where(${excluded}) *)`);
   // Temporary card reveal must not override independent sidebar/AI settings.
   add(true, `[${uiAttr}="1"]`);
+  const paidSeriesReason = 'Paid TV episodes';
+  // Collapse the secondary column only when all its results are paid TV panels.
+  const paidPanel = `[${uiAttr}="1"][${reasonAttr}="${paidSeriesReason}"]`;
+  add(p.hidePaidSearchEpisodes, `ytd-search ytd-secondary-search-container-renderer#secondary:has(> #contents > ${paidPanel}):not(:has(> #contents > :not(${paidPanel})))`);
   add(p.hideAllComments, ':is(ytd-watch-flexy,ytd-watch-grid) :is(ytd-comments,[data-iow-stale-notice="1"])');
   // Native comment GIFs can be proxied or served as WebP, without a GIF URL.
   // Hide the attachment host so its reserved space disappears as well. CSS
@@ -391,65 +395,97 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     const state = trailerState(video);
     if (!state.manual && !state.paused && !video.paused && !video.ended) { state.paused = true; video.pause(); }
   }
+  function reconcileCards(kind) {
+    const candidates = !filters ? [] : !eligibleFeed() ? [...filteredCards,...badgeNodes,...viewNodes,...headings] : scanAllCards ? document.querySelectorAll(cardSelector) : pendingCards;
+    const cards = new Set([...candidates].map(canonicalCard).filter(Boolean));
+    for (const card of cards) {
+      clearNestedCardOwnership(card);
+      // Cloning a card copies attributes but not ownership. Restore the native
+      // badge before measuring its visibility or classifying updated text.
+      for (const node of card.querySelectorAll('[' + badgeAttribute + '="1"],[' + viewAttribute + '="1"]')) {
+        for (const attribute of [badgeAttribute, viewAttribute]) {
+          if (node.getAttribute(attribute) === '1' && !decorationOwners.get(node)?.has(attribute)) node.removeAttribute(attribute);
+        }
+      }
+      decorateCard(card);
+      const reason = kind === 'home' ? filterReason(card) : '';
+      if (reason) { filteredCards.add(card); if (card.getAttribute(attr) !== '1') card.setAttribute(attr,'1'); if (card.getAttribute(reasonAttr) !== reason) card.setAttribute(reasonAttr,reason); }
+      else { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
+    }
+    if (scanAllCards || removalsPending) {
+      removalsPending = false;
+      for (const card of filteredCards) if (!card.isConnected || card.closest(excluded) || !card.closest(feedSurface)) { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
+      for (const node of badgeNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-badge-hidden'); badgeNodes.delete(node); }
+      for (const node of viewNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-view-line'); viewNodes.delete(node); }
+      for (const node of headings) if (!node.isConnected) { node.remove(); headings.delete(node); }
+    }
+    scanAllCards = false; pendingCards.clear();
+  }
+  const seriesPanels = 'ytd-search ytd-universal-watch-card-renderer,ytd-search ytd-show-renderer';
+  function isPaidSeries(panel) {
+    // Search also uses watch cards for films and music. Require both a TV
+    // catalogue signal and an actual offer, never a match in a video title.
+    const actions = panel.querySelectorAll('button,[role="button"],ytd-button-renderer a,yt-button-view-model a,yt-button-shape a');
+    let episodic = false, paid = false;
+    for (const action of actions) {
+      const label = text(action) || action.getAttribute('aria-label')?.trim() || '';
+      if (!/^(?:watch|free|season|buy|rent|purchase|pay)\b/i.test(label) || !badgeVisible(action, panel)) continue;
+      if (/^(?:watch (?:for )?free|free with ads)$/i.test(label)) return false;
+      if (/^season\s+\d+$/i.test(label)) episodic = true;
+      if (/^(?:watch with membership|buy(?: or rent)?|rent|purchase|pay to watch)(?:\s+(?:season|episode|from|for|[£$€]).*)?$/i.test(label)) paid = true;
+    }
+    if (!paid) return false;
+    if (episodic || panel.matches('ytd-show-renderer') ||
+        panel.querySelector('ytd-watch-card-rich-header-renderer a[href^="/show/"]')) return true;
+    const metadata = panel.querySelectorAll('#watch-card-subtitle,ytd-watch-card-compact-video-renderer,#subtitle,#metadata,.yt-content-metadata-view-model__metadata-row');
+    return [...metadata].some(node => badgeVisible(node, panel) &&
+      /(?:\d+\s+(?:seasons?|episodes?)\b|\b(?:season|episode)\s+\d+)/i.test(text(node)));
+  }
+  function reconcilePageControls(kind) {
+    const found = new Set();
+    if (p.hidePaidSearchEpisodes && kind === 'search') {
+      for (const panel of document.querySelectorAll(seriesPanels)) {
+        if (isPaidSeries(panel)) hide(panel, paidSeriesReason, found);
+      }
+    }
+    if (p.hideSearchAI && kind === 'search') for (const el of document.querySelectorAll('ytd-search yt-ai-search-input-view-model,ytd-search yt-ai-search-result-section-renderer,ytd-search yt-ai-search-ghost-card-view-model')) hide(el,'AI search',found);
+    if (p.hideSearchAI && kind === 'search') for (const shelf of document.querySelectorAll('ytd-search ytd-shelf-renderer')) if (/^(?:AI-powered overview|AI overview|AI-generated summary)$/i.test(text(shelf.querySelector('#title')))) hide(shelf,'AI search',found);
+    if (p.hideAIChapters) for (const panel of document.querySelectorAll('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) {
+      if ([...panel.querySelectorAll('#header,.ytd-macro-markers-list-renderer')].some(el => /^(?:AI-generated chapters|Chapters generated with AI)$/i.test(text(el)))) { found.add(panel); owned.add(panel); if (panel.getAttribute(uiAttr) !== '1') panel.setAttribute(uiAttr,'1'); }
+    }
+    syncGuide();
+    if (p.hideSidebarSubscriptions) for (const section of document.querySelectorAll('ytd-guide-section-renderer')) {
+      if (compactGuide && section.closest(guide)) continue;
+      if (!/^Subscriptions$/i.test(text(section.querySelector('#guide-section-title')))) continue;
+      const link = 'a[href="/feed/subscriptions"]';
+      if (!section.querySelector(link)) hide(section,'Subscribed channels',found);
+      else {
+        // A shared section must stay visible for its navigation row. Walk
+        // only the sibling branches outside the link's native entry.
+        const hideList = parent => {
+          for (const child of parent.children) {
+            if (child.matches(link)) continue;
+            if (!child.querySelector(link)) hide(child,'Subscribed channels',found);
+            else if (!child.matches('ytd-guide-entry-renderer')) hideList(child);
+          }
+        };
+        hideList(section);
+      }
+    }
+    for (const el of owned) if (!found.has(el)) { el.removeAttribute(uiAttr); el.removeAttribute(reasonAttr); owned.delete(el); }
+  }
   function reconcile() {
     frame = 0; if (disposed || suspended) return;
     try {
-      const kind = routeKind(), found = new Set();
+      const kind = routeKind();
       if (observedRoute !== route()) { observedRoute = route(); attemptedRoutes.clear(); }
       setRoot('data-ytms-discovery-route',kind);
       setRoot('data-ytms-discovery-list', (kind === 'home' && p.homeList || kind === 'subscriptions' && p.subscriptionsList) ? '1' : null);
       const explicitTheme = ['dark','light'].includes(p.interfaceTheme);
       const darkReader = explicitTheme && (document.querySelector('style.darkreader,link.darkreader') || root.hasAttribute('data-darkreader-mode'));
       setRoot('data-ytms-discovery-theme', !darkReader && explicitTheme ? p.interfaceTheme : null);
-      const candidates = !filters ? [] : !eligibleFeed() ? [...filteredCards,...badgeNodes,...viewNodes,...headings] : scanAllCards ? document.querySelectorAll(cardSelector) : pendingCards;
-      const cards = new Set([...candidates].map(canonicalCard).filter(Boolean));
-      for (const card of cards) {
-        clearNestedCardOwnership(card);
-        // Cloning a card copies attributes but not ownership. Restore the native
-        // badge before measuring its visibility or classifying updated text.
-        for (const node of card.querySelectorAll('[' + badgeAttribute + '="1"],[' + viewAttribute + '="1"]')) {
-          for (const attribute of [badgeAttribute, viewAttribute]) {
-            if (node.getAttribute(attribute) === '1' && !decorationOwners.get(node)?.has(attribute)) node.removeAttribute(attribute);
-          }
-        }
-        decorateCard(card);
-        const reason = kind === 'home' ? filterReason(card) : '';
-        if (reason) { filteredCards.add(card); if (card.getAttribute(attr) !== '1') card.setAttribute(attr,'1'); if (card.getAttribute(reasonAttr) !== reason) card.setAttribute(reasonAttr,reason); }
-        else { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
-      }
-      if (scanAllCards || removalsPending) {
-        removalsPending = false;
-        for (const card of filteredCards) if (!card.isConnected || card.closest(excluded) || !card.closest(feedSurface)) { card.removeAttribute(attr); card.removeAttribute(reasonAttr); filteredCards.delete(card); }
-        for (const node of badgeNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-badge-hidden'); badgeNodes.delete(node); }
-        for (const node of viewNodes) if (!node.isConnected) { node.removeAttribute('data-ytms-discovery-view-line'); viewNodes.delete(node); }
-        for (const node of headings) if (!node.isConnected) { node.remove(); headings.delete(node); }
-      }
-      scanAllCards = false; pendingCards.clear();
-      if (p.hideSearchAI && kind === 'search') for (const el of document.querySelectorAll('ytd-search yt-ai-search-input-view-model,ytd-search yt-ai-search-result-section-renderer,ytd-search yt-ai-search-ghost-card-view-model')) hide(el,'AI search',found);
-      if (p.hideSearchAI && kind === 'search') for (const shelf of document.querySelectorAll('ytd-search ytd-shelf-renderer')) if (/^(?:AI-powered overview|AI overview|AI-generated summary)$/i.test(text(shelf.querySelector('#title')))) hide(shelf,'AI search',found);
-      if (p.hideAIChapters) for (const panel of document.querySelectorAll('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) {
-        if ([...panel.querySelectorAll('#header,.ytd-macro-markers-list-renderer')].some(el => /^(?:AI-generated chapters|Chapters generated with AI)$/i.test(text(el)))) { found.add(panel); owned.add(panel); if (panel.getAttribute(uiAttr) !== '1') panel.setAttribute(uiAttr,'1'); }
-      }
-      syncGuide();
-      if (p.hideSidebarSubscriptions) for (const section of document.querySelectorAll('ytd-guide-section-renderer')) {
-        if (compactGuide && section.closest(guide)) continue;
-        if (!/^Subscriptions$/i.test(text(section.querySelector('#guide-section-title')))) continue;
-        const link = 'a[href="/feed/subscriptions"]';
-        if (!section.querySelector(link)) hide(section,'Subscribed channels',found);
-        else {
-          // A shared section must stay visible for its navigation row. Walk
-          // only the sibling branches outside the link's native entry.
-          const hideList = parent => {
-            for (const child of parent.children) {
-              if (child.matches(link)) continue;
-              if (!child.querySelector(link)) hide(child,'Subscribed channels',found);
-              else if (!child.matches('ytd-guide-entry-renderer')) hideList(child);
-            }
-          };
-          hideList(section);
-        }
-      }
-      for (const el of owned) if (!found.has(el)) { el.removeAttribute(uiAttr); el.removeAttribute(reasonAttr); owned.delete(el); }
+      reconcileCards(kind);
+      reconcilePageControls(kind);
       syncLogos(); syncSubscriptionsLink();
       if (p.homeRedirect && kind === 'home' && document.querySelector('ytd-masthead #avatar-btn') && !hasActivePlayback()) nativeNavigate('subscriptions');
       if (p.channelDefaultVideos && channelBase() && !hasActivePlayback()) nativeNavigate('videos');
@@ -467,6 +503,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
   const filmBadges = badgeSelector + ',.badge-style-type-ypc,.badge-style-type-ypc-green,.badge-style-type-ypc-transparent,.badge,.badge-label,.ytBadgeShapeBadgeText,.yt-badge-shape__text,.ytThumbnailOverlayBadgeViewModelHost';
   const filmStructure = cardSelector + ',ytd-rich-grid-media,' + filmBadges;
   const searchAiSurfaces = ['yt-ai-search-input-view-model','yt-ai-search-result-section-renderer','yt-ai-search-ghost-card-view-model','ytd-shelf-renderer'].map(selector => 'ytd-search '+selector).join(',');
+  const searchSurfaces = [p.hideSearchAI && searchAiSurfaces, p.hidePaidSearchEpisodes && seriesPanels].filter(Boolean).join(',');
   function affectsFilm(record, element, inBadge) {
     if (inBadge) return true;
     if (record.attributeName === 'hidden' || record.attributeName === 'style') return Boolean(element.querySelector(filmStructure));
@@ -515,7 +552,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     }
     const targets = new Map(), checkedSurfaces = new Set();
     const watchTheme = ['dark','light'].includes(p.interfaceTheme);
-    const onSearch = p.hideSearchAI && routeKind() === 'search';
+    const onSearch = searchSurfaces && routeKind() === 'search';
     const feedIsEligible = filters && eligibleFeed();
     const checkCreators = feedIsEligible && watchListHeadings && listRoute();
     let changed = false;
@@ -559,7 +596,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
             card,
             ignoreCard,
             inFilmBadge: card && !ignoreCard && watchFilm && Boolean(el.closest(filmBadges)),
-            isSearchAi: onSearch && Boolean(el.closest(searchAiSurfaces)),
+            isSearchPanel: onSearch && Boolean(el.closest(searchSurfaces)),
             isNavigation: !ignoreCard && Boolean(el.closest('ytd-masthead,ytd-guide-renderer,ytd-mini-guide-renderer,yt-tab-group-shape,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer')),
           };
         }
@@ -569,7 +606,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
       if (!scope) continue;
       if (m.attributeName === 'data-darkreader-mode' && el === root) changed = true;
       if (watchTheme && m.attributeName === 'class' && el.matches('style,link')) changed = true;
-      if (scope.isSearchAi) changed = true;
+      if (scope.isSearchPanel) changed = true;
       if (scope.ignoreCard) continue;
       const card = scope.card;
       if (card) {
@@ -588,7 +625,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
         if (compactGuide && !guideDirty && addsGuide(node)) guideDirty = true;
         if (node.matches('ytd-browse,ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab,ytd-engagement-panel-section-list-renderer,style.darkreader,link.darkreader') || (node.firstElementChild && node.querySelector('ytd-guide-renderer,ytd-mini-guide-renderer,ytd-masthead,yt-tab-shape,tp-yt-paper-tab'))) changed = true;
         if (p.hideAIChapters && node.querySelector('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"]')) changed = true;
-        if (onSearch && (node.matches(searchAiSurfaces) || node.querySelector(searchAiSurfaces))) changed = true;
+        if (onSearch && (node.matches(searchSurfaces) || node.querySelector(searchSurfaces))) changed = true;
       }
       // Native virtualisation can remove cards without adding a replacement.
       // Release detached owned markers in the next batch, without a feed scan.
@@ -604,7 +641,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     if (changed) schedule(false);
   });
   function syncObservation() {
-    const full = filters && eligibleFeed() || p.logoToSubscriptions || p.restoreSubscriptionsLink || p.homeRedirect && routeKind() === 'home' || p.channelDefaultVideos && channelBase() || p.hideSearchAI && routeKind() === 'search' || p.hideAIChapters || p.hideSidebarSubscriptions || ['dark','light'].includes(p.interfaceTheme);
+    const full = filters && eligibleFeed() || p.logoToSubscriptions || p.restoreSubscriptionsLink || p.homeRedirect && routeKind() === 'home' || p.channelDefaultVideos && channelBase() || searchSurfaces && routeKind() === 'search' || p.hideAIChapters || p.hideSidebarSubscriptions || ['dark','light'].includes(p.interfaceTheme);
     const needed = !disposed && !suspended && (compactGuide || full);
     const nextGuideOnly = Boolean(compactGuide && !full);
     if (observerActive && guideOnly !== nextGuideOnly) { observer.disconnect(); observerActive = false; }
@@ -618,8 +655,11 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     suspended = true;
     cancel();
     restoreLogos();
-    for (const el of owned) { el.removeAttribute(uiAttr); el.removeAttribute(reasonAttr); }
-    owned.clear();
+    if (pageSuspended || root.getAttribute('data-ytms-discovery-route') !== 'home') {
+      for (const el of owned) { el.removeAttribute(uiAttr); el.removeAttribute(reasonAttr); }
+      owned.clear();
+      clearAllDecorations();
+    }
     // YouTube still paints Home while fetching the next page. Freeze existing
     // card decisions until the destination scan, but release them for bfcache.
     if (pageSuspended) {
@@ -627,7 +667,6 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
       filteredCards.clear();
     }
     pendingCards.clear();
-    clearAllDecorations();
     scanAllCards = true;
   };
   const navigateStart = start;

@@ -1122,3 +1122,17 @@ test('a full sidebar selection and large menu survive a settings backup', () => 
   assert.equal(target.settings.read().sidebarExtras,sidebarExtras);
   assert.equal(target.backup.preview(JSON.stringify(documentFor(f,{sidebarExtras:sidebarExtras+'000000000000'}))).ok,false);
 });
+
+test('accepted local colours export canonically without relaxing file validation', () => {
+  const values = { viewerColour: '#abcdef', ownerColour: 'fedcba' };
+  const f = fixture({ [SETTINGS]: JSON.stringify({ version: 1, values }) });
+  const result = f.backup.exportData();
+  assert.equal(result.ok, true, result.error);
+  const saved = JSON.parse(result.text).settings;
+  assert.equal(saved.viewerColour, '#ABCDEF');
+  assert.equal(saved.ownerColour, '#FEDCBA');
+  assert.equal(f.backup.preview(result.text).ok, true);
+  assert.equal(f.backup.preview(JSON.stringify(documentFor(f, values))).ok, false);
+  assert.deepEqual(f.writes, []);
+  assert.equal(fixture({ [SETTINGS]: JSON.stringify({version: 1, values: {viewerColour:'invalid'}}) }).backup.exportData().ok, false);
+});

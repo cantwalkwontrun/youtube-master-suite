@@ -15,6 +15,7 @@ For installation and everyday use, see the [README](../README.md#installation).
 | `sources/settings-schema.mjs` | Preference defaults, migrations, validation and conflict resolution. |
 | `sources/sidebar-links.mjs` | Discovery and ranking of native guide links. |
 | `sources/source-inventory.mjs` | Module identity and path checks used by both build tools. |
+| `sources/module-transform.mjs` | Extracts standalone module bodies and checks source transformations before assembly. |
 | `sources/build-self-tests.mjs` | Transform fixtures loaded by the builder's self-test. |
 | `sources/modules/` | Canonical feature-module userscripts. |
 | `sources/` | Shared preference, filter, backup and support infrastructure. |

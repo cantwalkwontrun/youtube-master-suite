@@ -371,7 +371,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     ['transitionend', animation], ['transitioncancel', animation], ['animationend', animation], ['animationcancel', animation],
     ['pagehide', lifecycle], ['pageshow', lifecycle], ['visibilitychange', lifecycle],
     ['scroll', scroll],
-    ['yt-navigate-start', clearClickGuard],
+    ['yt-navigate-start', () => { clearClickGuard(); resetGesture(); }],
     ['yt-navigate-finish', schedule], ['yt-page-data-updated', schedule], ['yt-playlist-data-updated', schedule]];
   for (const [name, listener] of events) window.addEventListener(name, listener, { capture: true, passive: true });
   sync();

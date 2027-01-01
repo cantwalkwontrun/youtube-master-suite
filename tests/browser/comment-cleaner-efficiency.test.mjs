@@ -568,3 +568,16 @@ test("text-only comment updates skip permalink scans while timestamp changes sti
   });
   assert.deepEqual(scans, [0,50,true]);
 });
+
+test('a lone retained watch with a conflicting video ID cannot supply uploader paths', async t => {
+  const page = await open(t);
+  await page.evaluate(() => document.querySelector('ytd-watch-flexy').setAttribute('video-id','bbbbbbbbbbb'));
+  await install(page);
+  await settle(page);
+  assert.notEqual(await page.locator('ytd-comments a').first().evaluate(node => node.style.color), 'rgb(255, 159, 28)');
+  await page.evaluate(() => {
+    document.querySelector('ytd-watch-flexy').setAttribute('video-id','aaaaaaaaaaa');
+    window.dispatchEvent(new Event('yt-navigate-finish'));
+  });
+  await page.waitForFunction(() => document.querySelector('ytd-comments a').style.color === 'rgb(255, 159, 28)');
+});

@@ -129,8 +129,10 @@ test('invalid, oversized and cancelled imports leave saved data unchanged', asyn
   await importBackup(page, '{broken');
   await page.waitForFunction(() => !document.querySelector('#ytms-backup-status').textContent.includes('Reading'));
   assert.equal(await page.locator('#ytms-backup-preview').isHidden(), true);
+  assert.equal(await page.locator('#ytms-import-backup').inputValue(), '');
   await importBackup(page, 'x'.repeat(131073));
   assert.match(await page.locator('#ytms-backup-status').innerText(), /128 KiB/);
+  assert.equal(await page.locator('#ytms-import-backup').inputValue(), '');
   await importBackup(page, envelope()); await page.locator('#ytms-cancel-restore').click();
   assert.equal(await page.locator('#ytms-backup-preview').isHidden(), true);
   assert.deepEqual(await stored(page), initial);

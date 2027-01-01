@@ -45,6 +45,7 @@ export function installNativeMenuVisibility({ document, window, preferences = {}
     const expectedSignature=signature(expected);
     return expectedSignature!==null&&expectedSignature===signature(candidate);
   }
+  const portals = new Set();
   const topology=new MutationObserver(refreshRoots), observer=new MutationObserver(menuMutated);
   const style=document.createElement('style');style.textContent=`[${marker}] { display:none !important; }`;
   (document.head || document.documentElement).append(style);
@@ -131,13 +132,25 @@ export function installNativeMenuVisibility({ document, window, preferences = {}
     const next=[...document.querySelectorAll('ytd-popup-container')];ancestors=new Set();
     for(const popup of document.querySelectorAll(popupSelector)){
       for(let node=popup;node;node=node.parentElement)ancestors.add(node);
-      if(!next.some(root=>root.contains(popup)))next.push(popup.closest('tp-yt-iron-dropdown')||popup);
+      if(!next.some(root=>root.contains(popup))){
+        const menuRoot = popup.closest('tp-yt-iron-dropdown') || popup;
+        if (menuRoot.parentElement) portals.add(menuRoot.parentElement);
+        next.push(menuRoot);
+      }
+    }
+    // A portal can empty for a frame while another menu remains open.
+    // Follow direct child changes along each path so detach also releases it.
+    for (const portal of portals) {
+      if (!portal.isConnected) { portals.delete(portal); continue; }
+      for (let node = portal; node && !discoveryRoots.has(node); node = node.parentElement) {
+        discoveryRoots.add(node);
+      }
     }
     // Observe only the exact outside ancestors whose visibility controls a menu.
     // A body-wide subtree observer would include unrelated video/comment churn.
     for(const node of new Set([...discoveryRoots,...ancestors])) {
       const external=ancestors.has(node)&&!next.some(root=>root===node||root.contains(node));
-      if(discoveryRoots.has(node)||external)registrations.set(node,{childList:discoveryRoots.has(node),attributes:external,
+      if(discoveryRoots.has(node)||external)registrations.set(node,{childList:true,attributes:external,
         ...(external?{attributeFilter:['hidden','aria-hidden','inert','class','style']}: {})});
     }
     if(registrations.size!==topologyRoots.size || [...registrations].some(([node,options])=>{
@@ -164,7 +177,7 @@ export function installNativeMenuVisibility({ document, window, preferences = {}
   function motionFinished(event) {
     if(ancestors.has(event.target))schedule();
   }
-  function clear(){generation++;scheduled=false;topology.disconnect();topologyRoots=new Map();observer.disconnect();roots=[];ancestors.clear();for(const row of [...owned.keys()])release(row);}
+  function clear(){portals.clear();generation++;scheduled=false;topology.disconnect();topologyRoots=new Map();observer.disconnect();roots=[];ancestors.clear();for(const row of [...owned.keys()])release(row);}
   const start=()=>{navigating=true;clear();},finish=()=>{navigating=false;refreshRoots();};
   const hide=()=>{pageHidden=true;clear();},show=()=>{if(pageHidden)navigating=false;pageHidden=false;refreshRoots();};
   const listeners=[['transitionend',motionFinished],['animationend',motionFinished],['transitioncancel',motionFinished],['animationcancel',motionFinished],['yt-popup-opened',refreshRoots],['iron-overlay-opened',refreshRoots],['yt-popup-closed',schedule],['iron-overlay-closed',schedule],['yt-navigate-start',start],['yt-navigate-finish',finish],['yt-page-data-updated',refreshRoots],['pagehide',hide],['pageshow',show],['DOMContentLoaded',refreshRoots]];

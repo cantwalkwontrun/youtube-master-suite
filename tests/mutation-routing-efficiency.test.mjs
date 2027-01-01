@@ -198,3 +198,21 @@ test('document root attributes stay local when merged with deep child and attrib
   assert.equal(all.rootAttributes, undefined);
   assert.equal(all.registrations.get(root).attributeFilter, undefined);
 });
+
+test('one thousand sibling insertions reuse the parent path until its owner changes', () => {
+  let walks = 0;
+  const old = {contains: () => false}, current = {contains: () => true};
+  const target = {get parentNode() { walks++; return current; }};
+  const r = broker([old, current].map(root => new Map([[root, {childList:true, subtree:true}]])));
+  const counts = [];
+  for (const [id, state] of r.states) state.observer.callback = records => { counts[id] = records.length; };
+  const append = () => ({type:'childList', target, addedNodes:[{}]});
+  r.dispatchMutations([
+    append(),
+    {type:'childList', target:old, removedNodes:[target]},
+    {type:'childList', target:current, addedNodes:[target]},
+    ...Array.from({length:1000}, append),
+  ]);
+  assert.deepEqual(counts, [2, 1001]);
+  assert.equal(walks, 1);
+});
