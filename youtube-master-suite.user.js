@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.223
+// @version      1.2.224
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.223";
+  const MASTER_VERSION = "1.2.224";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -1186,6 +1186,56 @@
       .join("\n\n");
   }
 
+  // Observe only the two owned sheets and their immediate containers. A healthy
+  // module registry can outlive a replaced head or a cleared style element.
+  const managedStyles = new Map();
+  let styleObserver, observedHead;
+  let repairWindow = 0, repairs = 0;
+
+  function observeStyleTargets() {
+    observedHead = document.head;
+    const children = { childList: true };
+    const targets = new Map([[document.documentElement, children]]);
+    if (observedHead) targets.set(observedHead, children);
+    for (const node of managedStyles.keys()) {
+      targets.set(node, { childList: true, characterData: true, subtree: true });
+    }
+    styleObserver.replaceRegistrations(targets);
+  }
+
+  function recoverStyles() {
+    const parent = document.head || document.documentElement;
+    if (!parent || !managedStyles.size) return;
+    if (observedHead !== document.head) observeStyleTargets();
+    for (const [node, css] of managedStyles) {
+      if (node.isConnected && node.firstChild?.length) continue;
+      // Bound retries if another extension continually strips injected CSS.
+      const now = performance.now();
+      if (now - repairWindow >= 1000) { repairWindow = now; repairs = 0; }
+      if (repairs >= 8) return;
+      repairs++;
+      if (!node.firstChild?.length) node.textContent = css;
+      if (!node.isConnected) parent.appendChild(node);
+    }
+  }
+
+  function watchStyle(node, css) {
+    if (typeof SharedMutationObserver !== "function") return;
+    const known = managedStyles.has(node);
+    managedStyles.set(node, css);
+    if (!known) {
+      styleObserver ??= new SharedMutationObserver(recoverStyles);
+      observeStyleTargets();
+    }
+    return () => {
+      if (!managedStyles.delete(node)) return;
+      if (managedStyles.size) observeStyleTargets();
+      else { styleObserver.disconnect(); observedHead = null; }
+    };
+  }
+
+  let unwatchCombinedStyle;
+
   function requestStyleRender() {
     styleRenderPending = true;
     if (!batchDepth) renderStyles();
@@ -1195,6 +1245,8 @@
     styleRenderPending = false;
     const css = getCombinedCss();
     if (!css) {
+      unwatchCombinedStyle?.();
+      unwatchCombinedStyle = null;
       styleElement?.remove();
       styleElement = null;
       return;
@@ -1207,6 +1259,7 @@
         styleRenderPending = true;
         return;
       }
+      unwatchCombinedStyle?.();
       styleElement = document.createElement("style");
       styleElement.id = "yt-master-suite-style";
       parent.appendChild(styleElement);
@@ -1214,6 +1267,7 @@
     }
     if (restored || styleElement.textContent !== css) {
       styleElement.textContent = css;
+      unwatchCombinedStyle = watchStyle(styleElement, css);
     }
   }
 
@@ -4199,6 +4253,7 @@
     registerModule,
     reportModuleError,
     removeStyle,
+    watchStyle,
     setStyle,
     settings: createSuiteSettings(() => storage, () => Boolean(document.documentElement?.hasAttribute("dark")), createFeatureCatalogue(), menuLayout),
     menuLayout,
@@ -8882,6 +8937,7 @@
     if (controlsStarted) return;
     controlsStarted = true;
     const options = {
+      watchStyle: suite.watchStyle,
       preferences: settings.initial,
       sidebarLinks: settings.sidebarLinks,
       menuLayout: suite.menuLayout,
@@ -9773,7 +9829,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     for (const [target, type, callback] of listeners) target.removeEventListener(type, callback, true);
   };
 },
-      discoveryControls: function installDiscoveryControls({ document, window, preferences = {}, sidebarLinks, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
+      discoveryControls: function installDiscoveryControls({ document, window, watchStyle, preferences = {}, sidebarLinks, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
   const p = preferences, root = document.documentElement;
   const compactGuide = p.hideSidebarSections && typeof sidebarLinks === 'function';
   const keys = ['hideSidebarSections','homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hidePaidSearchEpisodes','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
@@ -9950,6 +10006,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
     }
   }
   style.textContent = rules.join('\n'); (document.head || root).append(style);
+  const unwatchStyle = watchStyle?.(style, style.textContent);
 
   let viewLocale = null, viewSeparators = null;
   function parseViews(value) {
@@ -10464,7 +10521,7 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   return () => {
     for (const node of marked) node.removeAttribute(marker);
     marked.clear(); guideRoots.clear();
-    disposed = true; cancel(); restoreLogos(); style.remove();
+    disposed = true; cancel(); restoreLogos(); unwatchStyle?.(); style.remove();
     for (const node of restoredNavigation) if (node.getAttribute('data-ytms-subscriptions-restore') === '1') node.removeAttribute('data-ytms-subscriptions-restore'); restoredNavigation.clear();
     for (const [target,type,handler] of listeners) target.removeEventListener(type,handler,true);
     for (const el of [...owned,...filteredCards]) { el.removeAttribute(attr); el.removeAttribute(uiAttr); el.removeAttribute(reasonAttr); } owned.clear(); filteredCards.clear(); pendingCards.clear();

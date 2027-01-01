@@ -85,6 +85,9 @@ for (const tidy of ['default', true, false]) test('compact sidebar follows nativ
   ]);
   assert.deepEqual(decoration,tidy === false ? ['""','""'] : ['none','""']);
   assert.deepEqual(await visible(), expected);
+  await page.evaluate(() => document.getElementById('ytms-discovery-controls-style').remove());
+  await page.waitForSelector('#ytms-discovery-controls-style', {state:'attached',timeout:2000});
+  assert.deepEqual(await visible(), expected);
   if (tidy !== false) {
     const positions = await page.locator('#legacy-guide').evaluate((guide, ids) => {
       const origin = guide.querySelector('#sections').getBoundingClientRect();
@@ -239,4 +242,77 @@ test('the generated Suite counts and reveals filtered cards without exposing hid
   await reason.click();
   await page.locator('#ytms-hideFeedLowViews').waitFor({state:'visible'});
   assert.equal(await page.locator('#ytms-hideFeedLowViews').isChecked(),true);
+});
+
+for (const damage of ['remove', 'empty', 'disabled']) test('Home style recovery, ' + damage, async t => {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  t.after(() => context.close());
+  const url = 'https://www.youtube.com/';
+  await context.route('**/*', route => route.request().url() === url
+    ? route.fulfill({ contentType: 'text/html', body: fixture }) : route.abort());
+  if (damage === 'disabled') await context.addInitScript(() => {
+    localStorage.setItem('yt-master-suite.settings.v1', JSON.stringify({version:1,values:{hideShorts:false,hideMixes:false,hideFeedShelves:false}}));
+  });
+  await context.addInitScript({content:source});
+  const page = await context.newPage();
+  await page.goto(url);
+  await waitForSuiteHealth(page, manifest.registeredModules, {requireReady:true});
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('afterbegin', `
+      <ytd-browse page-subtype="home">
+        <ytd-feed-filter-chip-bar-renderer><div class="ytd-feed-filter-chip-bar-renderer" id="chips-content">Categories</div></ytd-feed-filter-chip-bar-renderer>
+        <ytd-rich-grid-renderer>
+          <ytd-rich-section-renderer><ytd-reel-shelf-renderer><a id="reel" href="/shorts/aaaaaaaaaaa">Shorts</a></ytd-reel-shelf-renderer></ytd-rich-section-renderer>
+          <ytd-rich-item-renderer><ytd-rich-grid-media><span id="mix-result" class="ytThumbnailOverlayBadgeViewModelHost">Mix</span></ytd-rich-grid-media></ytd-rich-item-renderer>
+          <ytd-rich-item-renderer><a id="ordinary-result" href="/watch?v=bbbbbbbbbbb">Video</a></ytd-rich-item-renderer>
+        </ytd-rich-grid-renderer>
+      </ytd-browse>`);
+  });
+  const hidden = damage === 'disabled' ? ['#chips-content'] : ['#chips-content', '#reel', '#mix-result'];
+  const visible = damage === 'disabled' ? ['#reel', '#mix-result', '#ordinary-result'] : ['#ordinary-result'];
+  for (const selector of hidden) await page.locator(selector).waitFor({state:'hidden',timeout:3000});
+  const ids = ['yt-master-suite-style', 'ytms-discovery-controls-style'];
+  for (const selector of visible) assert.ok(await page.locator(selector).isVisible(), selector);
+  for (const id of ids) {
+    const sheet = page.locator('#' + id);
+    const css = await sheet.textContent({timeout:2000});
+    assert.ok(css.length);
+    await sheet.evaluate((node, damage) => {
+      if (damage === 'remove') node.remove();
+      else node.textContent = '';
+    }, damage);
+    await page.waitForFunction(id => document.getElementById(id)?.textContent.length > 0, id, {timeout:2000});
+    assert.equal(await sheet.textContent(), css);
+    for (const selector of hidden) assert.equal(await page.locator(selector).isVisible(), false, selector);
+    for (const selector of visible) assert.ok(await page.locator(selector).isVisible(), selector);
+  }
+  await page.evaluate(() => {
+    document.head.replaceWith(document.createElement('head'));
+  });
+  await page.waitForFunction(ids => ids.every(id => document.head.querySelector('#' + id)?.textContent), ids, {timeout:2000});
+  for (const path of ['/watch?v=bbbbbbbbbbb', '/']) {
+    await page.evaluate(path => {
+      document.dispatchEvent(new Event('yt-navigate-start'));
+      history.pushState({}, '', path);
+      document.dispatchEvent(new Event('yt-navigate-finish'));
+    }, path);
+    await page.waitForTimeout(150);
+  }
+  for (const selector of hidden) await page.locator(selector).waitFor({state:'hidden',timeout:3000});
+  for (const id of ids) assert.equal(await page.locator('#' + id).count(), 1);
+  for (const selector of visible) assert.ok(await page.locator(selector).isVisible(), selector);
+  const writes = await page.evaluate(async ids => {
+    let count = 0;
+    const observer = new MutationObserver(records => { count += records.length; });
+    for (const id of ids) observer.observe(document.getElementById(id), { childList:true, subtree:true, characterData:true });
+    try {
+      const container = document.body.appendChild(document.createElement('div'));
+      for (let i=0; i<1000; i++) container.append(document.createElement('span'));
+      container.remove();
+      document.head.appendChild(document.createElement('meta')).remove();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return count;
+    } finally { observer.disconnect(); }
+  }, ids);
+  assert.equal(writes, 0);
 });

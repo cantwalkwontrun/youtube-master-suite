@@ -21,6 +21,7 @@ export function connectFeatureControls(suite, document, window, installQueue, in
     if (controlsStarted) return;
     controlsStarted = true;
     const options = {
+      watchStyle: suite.watchStyle,
       preferences: settings.initial,
       sidebarLinks: settings.sidebarLinks,
       menuLayout: suite.menuLayout,

@@ -1,7 +1,7 @@
 // Language: en-GB. Optional native-page presentation and discovery controls.
 // All markers, styles and links are owned; native content and extension data stay intact.
 import { badgeVisible, classifyCatalogueFilm } from './catalogue-film.mjs';
-export function installDiscoveryControls({ document, window, preferences = {}, sidebarLinks, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
+export function installDiscoveryControls({ document, window, watchStyle, preferences = {}, sidebarLinks, classifyFilm = classifyCatalogueFilm, isUnrelatedFeedDecorationMutation = () => false, MutationObserver = window.MutationObserver, reportError = () => {} }) {
   const p = preferences, root = document.documentElement;
   const compactGuide = p.hideSidebarSections && typeof sidebarLinks === 'function';
   const keys = ['hideSidebarSections','homeRedirect','logoToSubscriptions','homeList','subscriptionsList','hideSubscriptionsHeaders','fullFeedTitles','squareCorners','disableThemedHover','disableVideoPreviews','hideSearchPrompts','hidePaidSearchEpisodes','hideSearchAI','hideAIChapters','hideCommentGifs','hideAllComments','hideFeedPlaylists','hideFeedVods','hideFeedCollaborations','hideFeedLowViews','hideFeedDubbed','hideFeedAiContent','hideFeedFeatured','hideHomeFeaturedBanners','hideHomePosts','hideThumbnailBadges','hidePremiumUpsells','hideOpenApp','hideViewsIcon','viewsSeparateLine','listChannelHeaders','hideSidebarSubscriptions','hideExplore','hideSubscriptionsChannels','restoreSubscriptionsLink','channelDefaultVideos','pauseChannelTrailers','hideChannelBanner','fullWidthChannel','shortsHideMetadata','shortsHideActions','shortsHideRelated','shortsHideMusic','shortsHideRemix'];
@@ -178,6 +178,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
     }
   }
   style.textContent = rules.join('\n'); (document.head || root).append(style);
+  const unwatchStyle = watchStyle?.(style, style.textContent);
 
   let viewLocale = null, viewSeparators = null;
   function parseViews(value) {
@@ -692,7 +693,7 @@ export function installDiscoveryControls({ document, window, preferences = {}, s
   return () => {
     for (const node of marked) node.removeAttribute(marker);
     marked.clear(); guideRoots.clear();
-    disposed = true; cancel(); restoreLogos(); style.remove();
+    disposed = true; cancel(); restoreLogos(); unwatchStyle?.(); style.remove();
     for (const node of restoredNavigation) if (node.getAttribute('data-ytms-subscriptions-restore') === '1') node.removeAttribute('data-ytms-subscriptions-restore'); restoredNavigation.clear();
     for (const [target,type,handler] of listeners) target.removeEventListener(type,handler,true);
     for (const el of [...owned,...filteredCards]) { el.removeAttribute(attr); el.removeAttribute(uiAttr); el.removeAttribute(reasonAttr); } owned.clear(); filteredCards.clear(); pendingCards.clear();
