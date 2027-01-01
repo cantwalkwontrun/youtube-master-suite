@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Player Preferences Lite
 // @namespace    cantwalkwontrun.youtube.player-preferences-lite
-// @version      1.177
+// @version      1.178
 // @description  Applies small YouTube player preferences without touching Enhancer-style miniplayer, queue, or background playback controls.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -2392,7 +2392,8 @@
         :root :is(
         :is(grid-shelf-view-model:has(ytm-shorts-lockup-view-model-v2),
             grid-shelf-view-model:has(ytm-shorts-lockup-view-model),
-            ytd-rich-section-renderer:has(${SHORTS_LINK_SELECTOR}, ${SHORTS_CONVERTED_LINK_SELECTOR})
+            ytd-rich-section-renderer:has(${SHORTS_LINK_SELECTOR}, ${SHORTS_CONVERTED_LINK_SELECTOR}),
+            ytd-rich-section-renderer:has(grid-shelf-view-model :is(ytm-shorts-lockup-view-model-v2, ytm-shorts-lockup-view-model)):not(:has(a[href]))
         ):not(:has(a[href*="/watch?"]:not([${SHORTS_CONVERTED_ATTRIBUTE}]))),
         ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts], ytd-reel-shelf-renderer),
         ytd-rich-shelf-renderer[is-shorts],
@@ -2417,12 +2418,17 @@
       `;
   }
 
+  // YouTube can leave Home visible behind the expanding native miniplayer.
+  // Scope preserved decisions to that grid, including during fullscreen exit.
+  const RETAINED_HOME_GRID = 'ytd-browse[page-subtype="home"] ytd-rich-grid-renderer';
+  const HOME_FILTER_SCOPE = `:is(:root:not([data-ytms-outside-home]), :root[data-ytms-outside-home="watch"] ${RETAINED_HOME_GRID})`;
+
   function buildFeedCleanupCss() {
     const rules = [
       `
         ${CARD_HIDE_ATTRIBUTE_SELECTORS.map(
           (selector) =>
-            `:root:not([data-ytms-outside-home]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}:not(:is(${EXCLUDED_FEED_SURFACE_SELECTOR}) *)`,
+            `${HOME_FILTER_SCOPE}:not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${selector}:not(:is(${EXCLUDED_FEED_SURFACE_SELECTOR}) *)`,
         ).join(",\n        ")} {
           display: none !important;
         }
@@ -2431,7 +2437,7 @@
 
     if (CONFIG.hideBrandVideoShelf) {
       rules.push(`
-        :root:not([data-ytms-outside-home]) :is(ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
+        ${HOME_FILTER_SCOPE} :is(ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
         ytd-brand-video-shelf-renderer) {
           display: none !important;
         }
@@ -5237,6 +5243,7 @@
       // Release stale marks once on entry. Cards outside Home need no scans.
       if (fullPageApply) {
         for (const card of document.querySelectorAll(CARD_HIDE_ATTRIBUTE_SELECTORS.join(","))) {
+          if (location.pathname === "/watch" && card.closest(RETAINED_HOME_GRID)) continue;
           for (const key of Object.keys(CARD_HIDE_ATTRIBUTES)) setCardHidden(card, key, false);
         }
       }
@@ -5346,7 +5353,14 @@
     event.stopImmediatePropagation();
   }
 
+  const descriptionRetries = new Map();
+  function cancelDescriptionRetries(root) {
+    descriptionRetries.get(root)?.forEach(timer => clearTimeout(timer));
+    descriptionRetries.delete(root);
+  }
+
   function handleDescriptionClick(event) {
+    if (dynamicNavigationPending || videoMirrorPageSuspended) return;
     if (!CONFIG.collapseDescriptionBlankRows || !isWatchPath()) {
       return;
     }
@@ -5358,13 +5372,19 @@
       return;
     }
 
-    [0, 100, 300, 800, 1500].forEach((delay) => {
-      setTimeout(() => {
+    cancelDescriptionRetries(descriptionRoot);
+    const retries = new Set();
+    descriptionRetries.set(descriptionRoot, retries);
+    for (const delay of [0, 100, 300, 800, 1500]) {
+      const timer = setTimeout(() => {
+        retries.delete(timer);
+        if (!retries.size) descriptionRetries.delete(descriptionRoot);
         if (descriptionRoot.isConnected !== false) {
           runDescriptionCleanup(descriptionRoot);
         }
       }, delay);
-    });
+      retries.add(timer);
+    }
   }
 
   function getApplyRoot(root) {
@@ -5437,6 +5457,7 @@
   }
 
   function cancelScheduledAnimationWork() {
+    for (const root of descriptionRetries.keys()) cancelDescriptionRetries(root);
     clearVideoControlsRecovery();
     if (applyFrame) cancelAnimationFrame(applyFrame);
     if (playerLayoutRefreshFrame) cancelAnimationFrame(playerLayoutRefreshFrame);

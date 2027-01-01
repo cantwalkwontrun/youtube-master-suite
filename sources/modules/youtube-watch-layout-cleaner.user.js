@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Watch Layout Cleaner
 // @namespace    cantwalkwontrun.youtube.watch-layout-cleaner
-// @version      1.134
+// @version      1.135
 // @description  Expands YouTube watch pages, keeps the right rail fixed at SponsorBlock-friendly width, preserves its visible popup, and widens metadata/comments.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -125,6 +125,8 @@
         `${watchSelector}[${EMPTY_SECONDARY_RAIL_ATTRIBUTE}="1"]:not([${MANAGED_LIVE_CHAT_ATTRIBUTE}="open"])`,
     ).join(",\n");
   let queueThumbnailFallbackTimers = [];
+  let railSuspended = false;
+  let railRefreshPending = false;
   let queueThumbnailFallbackObserver = null;
   let observedRailMutationTargets = new Set();
   let queueThumbnailMutationFrame = 0;
@@ -617,18 +619,19 @@ ${buildQueueCompatibilityCss()}
   }
 
   function scheduleSecondaryRailStateReconciliation() {
-    if (railStateReconciliationFrame) return;
+    if (railSuspended || railStateReconciliationFrame) return;
     railStateReconciliationFrame = requestAnimationFrame(
       reconcileSecondaryRailState,
     );
   }
 
   function getRailMutationTargets() {
-    if (!isWatchPath()) return [];
+    if (!isWatchPath()) return { panels: [], targets: new Set() };
 
     // The native miniplayer can adopt a queue without leaving the watch route.
     // Keep observing every panel that the thumbnail fallback itself can own.
-    const targets = new Set(document.querySelectorAll(PLAYLIST_PANEL_SELECTOR));
+    const panels = document.querySelectorAll(PLAYLIST_PANEL_SELECTOR);
+    const targets = new Set(panels);
     document.querySelectorAll("ytd-watch-flexy").forEach((watchFlexy) => {
       watchFlexy
         .querySelectorAll(RAIL_MUTATION_TARGET_SELECTOR)
@@ -640,7 +643,7 @@ ${buildQueueCompatibilityCss()}
         targets.add(secondary.parentElement);
       }
     });
-    return Array.from(targets);
+    return { panels, targets };
   }
 
   function getNodeElement(node) {
@@ -716,14 +719,14 @@ ${buildQueueCompatibilityCss()}
   }
 
   function refreshRailMutationObserver() {
-    const nextTargets = new Set(getRailMutationTargets());
+    const { panels, targets: nextTargets } = getRailMutationTargets();
     if (
       nextTargets.size === observedRailMutationTargets.size &&
       [...nextTargets].every((target) =>
         observedRailMutationTargets.has(target),
       )
     ) {
-      return;
+      return panels;
     }
 
     const registrations = [...nextTargets].map((target) => {
@@ -773,6 +776,7 @@ ${buildQueueCompatibilityCss()}
     });
     replaceObserverRegistrations(railMutationObserver, registrations);
     observedRailMutationTargets = nextTargets;
+    return panels;
   }
 
   function replaceObserverRegistrations(targetObserver, registrations) {
@@ -824,10 +828,7 @@ ${buildQueueCompatibilityCss()}
   });
 
   function applyQueueThumbnailFallbacks() {
-    const panels = isWatchPath()
-      ? Array.from(document.querySelectorAll(PLAYLIST_PANEL_SELECTOR))
-      : [];
-    refreshRailMutationObserver();
+    const panels = refreshRailMutationObserver();
     scheduleSecondaryRailStateReconciliation();
     if (!panels.length) return;
 
@@ -843,25 +844,57 @@ ${buildQueueCompatibilityCss()}
     });
   }
 
-  function scheduleQueueThumbnailFallbacks() {
+  function cancelQueueThumbnailFallbacks() {
     if (queueThumbnailFallbackObserver) {
       queueThumbnailFallbackObserver.disconnect();
       queueThumbnailFallbackObserver.takeRecords();
     }
     queueThumbnailFallbackTimers.forEach((timerId) => clearTimeout(timerId));
+    queueThumbnailFallbackTimers = [];
+  }
+
+  function cancelQueueThumbnailFrame() {
+    if (queueThumbnailMutationFrame) cancelAnimationFrame(queueThumbnailMutationFrame);
+    queueThumbnailMutationFrame = 0;
+    pendingQueueThumbnailItems.clear();
+  }
+
+  function scheduleQueueThumbnailFallbacks() {
+    if (railSuspended) return;
+    cancelQueueThumbnailFallbacks();
     refreshRailMutationObserver();
     scheduleSecondaryRailStateReconciliation();
     if (!isWatchPath()) {
-      queueThumbnailFallbackTimers = [];
-      if (queueThumbnailMutationFrame) cancelAnimationFrame(queueThumbnailMutationFrame);
-      queueThumbnailMutationFrame = 0;
-      pendingQueueThumbnailItems.clear();
+      cancelQueueThumbnailFrame();
       document.querySelectorAll(QUEUE_ITEM_SELECTOR).forEach(clearQueueThumbnailFallback);
       return;
     }
     queueThumbnailFallbackTimers = QUEUE_THUMBNAIL_FALLBACK_DELAYS_MS.map(
       (delay) => setTimeout(applyQueueThumbnailFallbacks, delay),
     );
+  }
+
+  // The finish and data events often arrive together. Read the final DOM
+  // once before paint, while still handling later data in a separate task.
+  function requestRailRefresh() {
+    if (railSuspended || railRefreshPending) return;
+    railRefreshPending = true;
+    queueMicrotask(() => {
+      railRefreshPending = false;
+      if (railSuspended) return;
+      ensureStyle();
+      scheduleQueueThumbnailFallbacks();
+    });
+  }
+
+  function suspendRail() {
+    railSuspended = true;
+    cancelQueueThumbnailFallbacks();
+    cancelQueueThumbnailFrame();
+    if (railStateReconciliationFrame) cancelAnimationFrame(railStateReconciliationFrame);
+    railStateReconciliationFrame = 0;
+    railMutationObserver.disconnect();
+    observedRailMutationTargets.clear();
   }
 
   function installQueuePlayingMarkerReconciliation() {
@@ -3909,29 +3942,11 @@ ${buildQueueCompatibilityCss()}
     scheduleSecondaryRailStateReconciliation,
   );
 
-  // YouTube is an SPA; re-apply after in-site navigation
-  window.addEventListener(
-    "yt-navigate-finish",
-    () => {
-      ensureStyle();
-      scheduleQueueThumbnailFallbacks();
-    },
-    true,
-  );
-  window.addEventListener(
-    "yt-page-data-updated",
-    () => {
-      ensureStyle();
-      scheduleQueueThumbnailFallbacks();
-    },
-    true,
-  );
-  window.addEventListener(
-    "pageshow",
-    () => {
-      ensureStyle();
-      scheduleQueueThumbnailFallbacks();
-    },
-    true,
-  );
+  window.addEventListener("yt-navigate-finish", requestRailRefresh, true);
+  window.addEventListener("yt-page-data-updated", requestRailRefresh, true);
+  window.addEventListener("pagehide", suspendRail, true);
+  window.addEventListener("pageshow", () => {
+    railSuspended = false;
+    requestRailRefresh();
+  }, true);
 })();

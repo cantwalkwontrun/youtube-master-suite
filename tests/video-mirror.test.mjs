@@ -291,6 +291,7 @@ function createHarness({ enabled = true } = {}) {
       observe(target, options) { this.registrations.push({ target, options }); }
       disconnect() { this.registrations = []; }
     },
+    descriptionRetries: new Map(),
     addMutationApplyRoots() {}, mutationChangesWatchDynamicRoots: () => false,
     nodeContainsLiveChatFrame: () => false,
     scheduleApply() { counts.documentApplies++; },

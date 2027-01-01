@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Feed UI Cleaner
 // @namespace    cantwalkwontrun.youtube.feed-ui-cleaner
-// @version      2.61
+// @version      2.62
 // @description  Removes unwanted YouTube UI and filtered feed cards, reconciles recycled renderers, and offers a temporary non-ad reveal control.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -232,7 +232,11 @@
     return location.pathname === '/' || location.pathname === '/feed/recommended';
   }
   function syncFeedScope() {
-    document.documentElement.toggleAttribute(OUTSIDE_HOME, !isHomeFeed());
+    const root = document.documentElement;
+    const scope = isHomeFeed() ? null : location.pathname === '/watch' ? 'watch' : '';
+    if (root.getAttribute(OUTSIDE_HOME) === scope) return;
+    if (scope === null) root.removeAttribute(OUTSIDE_HOME);
+    else root.setAttribute(OUTSIDE_HOME, scope);
   }
   syncFeedScope();
 
@@ -319,8 +323,11 @@
       if (selector.includes('ytd-rich-section-renderer')) return CONFIG.hideFeedShelves !== false;
       return CONFIG.hideGuideFooter !== false;
     });
+    // The Watch URL can arrive several frames before YouTube hides Home.
+    // Match only the retained Home browse, never a recycled channel or feed.
+    const homeBrowse = `:is(:root:not([${OUTSIDE_HOME}]) ytd-browse, :root[${OUTSIDE_HOME}="watch"] ytd-browse[page-subtype="home"])`;
     return enabled.length ? buildHideCss(enabled.map(selector =>
-      selector.startsWith('ytd-browse ') ? `:root:not([${OUTSIDE_HOME}]) ${selector}` : selector)) : '';
+      selector.replace(/^ytd-browse /, homeBrowse + ' '))) : '';
   }
 
   function buildFeedGridCss() {
@@ -382,7 +389,7 @@
       display: none !important;
     }
 
-    :root:not([${OUTSIDE_HOME}]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
+    :is(:root:not([${OUTSIDE_HOME}]), :root[${OUTSIDE_HOME}="watch"] ytd-browse[page-subtype="home"]):not([${FILTER_REVEAL_ATTRIBUTE}="1"]) ${eligibleCard}[${HIDDEN_FLAG}="1"] {
       display: none !important;
     }
 

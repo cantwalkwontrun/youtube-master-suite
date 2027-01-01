@@ -340,6 +340,7 @@ const releaseManifest = JSON.parse(
   readFileSync(releaseManifestPath, "utf8"),
 );
 const sourceLock = JSON.parse(readFileSync(sourceLockPath, "utf8"));
+const transformSource = readFileSync(join(suiteDirectory, "sources/module-transform.mjs"), "utf8");
 const buildSource = readFileSync(
   join(suiteDirectory, "build-master.mjs"),
   "utf8",
@@ -389,13 +390,13 @@ assert.equal(
 );
 
 assert(
-  buildSource.includes(
+  transformSource.includes(
     String.raw`/\bwindow\s*\.\s*addEventListener\s*\(/g`,
   ),
   "The window-listener transform must tolerate whitespace",
 );
 assert(
-  buildSource.includes(
+  transformSource.includes(
     String.raw`/\bdocument\s*\.\s*createElement\s*\(\s*["']style["']\s*\)/`,
   ),
   "The stylesheet residual guard must tolerate whitespace and quote variants",
@@ -541,8 +542,8 @@ assert.doesNotMatch(
   "Queue drag assistance must retain native ordering, input and scroll-timer ownership",
 );
 assert(
-  buildSource.includes('suite.setStyle("watchLayoutCleanerDrag", css)') &&
-    buildSource.includes('suite.removeStyle("watchLayoutCleanerDrag")'),
+  transformSource.includes('suite.setStyle("watchLayoutCleanerDrag", css)') &&
+    transformSource.includes('suite.removeStyle("watchLayoutCleanerDrag")'),
   "Generated queue drag marker must use the shared stylesheet",
 );
 for (const emptyRailMasterRequirement of [
@@ -553,7 +554,7 @@ for (const emptyRailMasterRequirement of [
   '"    max-width: 0 !important;"',
 ]) {
   assert(
-    buildSource.includes(emptyRailMasterRequirement),
+    transformSource.includes(emptyRailMasterRequirement),
     `Generated master must preserve empty-rail collapse: ${emptyRailMasterRequirement}`,
   );
 }
@@ -946,7 +947,9 @@ assert.match(
 for (const navigationRequirement of [
   "let navigationInProgress = false;",
   "let navigationFinishPending = false;",
-  "CONFIG.enabled && !navigationInProgress && isEligiblePath() ? getWatchRoot() : null",
+  "CONFIG.enabled && !navigationInProgress && isEligiblePath() ? getWatchRoot(false) : null",
+  "allowRetained && roots.find((root) => root.isConnected)",
+  "(!owner || owner === watchRoot) && isWatchPlayerCandidate(candidate)",
   "isFullscreen(watchRoot, player) || isNativeMiniplayerVisible()",
   "if (!CONFIG.enabled || navigationInProgress || !isEligiblePath() || scrollSyncFrame) return;",
   "function beginNavigationLock()",

@@ -59,6 +59,10 @@ export function createSuiteBackup(getStorage, settings, channelAge) {
         if (!settings.isValidMenuLayout(input[name])) fail("The backup contains an invalid video menu layout.");
         continue;
       }
+      // Local storage accepts unprefixed and mixed-case hex. Imported files
+      // must still use the canonical representation produced by export.
+      if (!complete && (name === 'viewerColour' || name === 'ownerColour') &&
+          settings.normaliseHex(input[name]) === values[name]) continue;
       if (!same(input[name], values[name])) fail(`The backup contains an invalid setting: ${name}.`);
     }
     if (JSON.stringify({ version: 1, values }).length > settings.maxRecordLength) fail("The video menu layout makes these settings too large to restore safely.");

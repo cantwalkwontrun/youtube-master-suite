@@ -62,7 +62,7 @@ All 177 default keys (including 125 catalogue entries) pass through settings-sch
 
 | Consumer dependencies | Keys |
 | --- | --- |
-| discovery-controls | `channelDefaultVideos`, `disableThemedHover`, `feedColumns`, `fullFeedTitles`, `fullWidthChannel`, `hideAIChapters`, `hideChannelBanner`, `hideCommentGifs`, `hideExplore`, `hideHomeFeaturedBanners`, `hideHomePosts`, `hideOpenApp`, `hidePremiumUpsells`, `hideSearchAI`, `hideSearchPrompts`, `hideSidebarSubscriptions`, `hideSubscriptionsChannels`, `hideSubscriptionsHeaders`, `hideThumbnailBadges`, `hideViewsIcon`, `homeList`, `homeRedirect`, `interfaceTheme`, `listChannelHeaders`, `logoToSubscriptions`, `pauseChannelTrailers`, `restoreSubscriptionsLink`, `searchThumbnailSize`, `shortsColumns`, `squareCorners`, `subscriptionsList`, `viewsSeparateLine` |
+| discovery-controls | `channelDefaultVideos`, `disableThemedHover`, `feedColumns`, `fullFeedTitles`, `fullWidthChannel`, `hideAIChapters`, `hideChannelBanner`, `hideCommentGifs`, `hideExplore`, `hideHomeFeaturedBanners`, `hideHomePosts`, `hideOpenApp`, `hidePaidSearchEpisodes`, `hidePremiumUpsells`, `hideSearchAI`, `hideSearchPrompts`, `hideSidebarSubscriptions`, `hideSubscriptionsChannels`, `hideSubscriptionsHeaders`, `hideThumbnailBadges`, `hideViewsIcon`, `homeList`, `homeRedirect`, `interfaceTheme`, `listChannelHeaders`, `logoToSubscriptions`, `pauseChannelTrailers`, `restoreSubscriptionsLink`, `searchThumbnailSize`, `shortsColumns`, `squareCorners`, `subscriptionsList`, `viewsSeparateLine` |
 | player-controls | `classicProgressColour`, `disableAmbientMode`, `disableAutoplay`, `disableNumberKeySeeking`, `disablePlayerBlur`, `disableStableVolume`, `embedHidePauseOverlay`, `embedHideShare`, `hideClipButton`, `hideJumpAhead`, `hideNextButton`, `hidePlayerAnnotations`, `hidePlayerWatermark`, `originalAudio`, `playerBackground`, `playerControlsBackground`, `transcriptDownload` |
 | player-preferences-lite | `collapseDescriptionBlankRows`, `enableCleanVideoUrlCopy`, `hideAskPanels`, `hideBrandVideoShelf`, `hideDonationShelf`, `hideHashtags`, `hideInfoPanels`, `hideInlineSaveButton`, `hideJoinButton`, `hideMerchandise`, `hideShareButton`, `hideStatementBanners`, `hideStructuredDescription`, `hideThanksButton`, `hideVideoMetadata`, `requireRightMouseButtonForWheelVolume`, `showAutoplayUpNextCard`, `stopWatchedAutoplay`, `useStandardMastheadLogo` |
 | watch-layout-cleaner | `collapseEmptySidebar` |
@@ -151,3 +151,45 @@ Focused regressions check that a six-frame chat insertion burst schedules five r
 ### Scope of verification
 
 The 112 isolated browser files covered 3,571 cases across the final runs, including one Chromium-only touch case. Three Firefox cases timed out under concurrent load and passed individually with unchanged limits. Those exercised queue preparation, an explicit retry after rejection and volume persistence. The tests intercept synthetic pages and use disposable contexts. They verify the supported fixture shapes and setting interactions. Signed-in experiments, real ads and live streams, browser extension interactions, hardware touch, prolonged background use and heap growth remain live verification items.
+
+## Navigation and ownership changes since df4c2a7
+
+The prior measurements above describe the earlier refactor. The following contracts apply to the working tree based on v1.2.222.
+
+| Boundary | Responsibility and regression case |
+| --- | --- |
+| Build | The builder validates the source inventory and assembles one script. `module-transform.mjs` owns extraction, exact replacements and residual checks. Its extraction alone reproduced the original SHA-256. |
+| Home to Watch | Feed UI Cleaner marks the Watch route. Home CSS can still match an explicitly identified Home browse behind the player. Player Preferences preserves filter markers in that grid and hides linkless Shorts headings. The rules stop matching when the browse is recycled. Discovery Controls reconciles cards separately from other page controls and keeps Home decorations during navigation. |
+| Watch ownership | A comment owner with a conflicting video identity cannot supply uploader paths. Page Coherence reuses the player and watch owner for a single comments-ready event. Scroll Miniplayer distinguishes rendered roots from restoration candidates and rejects a fallback player owned by another watch tree. |
+| Deferred work | A description owns one retry sequence per root. Navigation and page suspension cancel it. Player Presentation resumes after visibility and navigation settle. An interrupted queue drag releases its pointer state. Successful toolbar polling cancels installation retries. |
+| Queue rail | Paired data and finish events share a microtask. The rail returns the playlist panels found while rebuilding its observer targets. Page suspension cancels pending work and releases the targets. Page restoration requests fresh discovery. |
+| Mutation delivery | Reverse traversal can reuse a parent's ancestry across changes to its children. A change involving another target invalidates that shortcut. The sibling insertion fixture exercises both sides of a move. |
+| Popup lifetime | Visibility observes direct children on external portal paths, including the gap between dropdowns. Detach and navigation release those paths. A new feedback opener supersedes the previous one. Duplicate open events preserve the pending request. |
+| Persistence | Backup export accepts locally valid colour spellings and serialises their canonical values. File imports retain strict validation. A failed read or validation resets the file chooser for a same-file retry. |
+
+The fullscreen fixture simulates the native adoption and navigation events, uses the browser fullscreen API, and samples a watched card and a Shorts heading on animation frames through Back. It cannot establish native event order or compositor behaviour on live YouTube.
+
+### Refactor measurements against df4c2a7 (before the paid TV search filter)
+
+The builder went from 813 to 538 lines, with 276 lines in the extracted transform module. JavaScript sources under `sources/` went from 65 files and 33,236 lines to 66 files and 33,601 lines. The generated script grew from 32,454 lines and 1,736,320 bytes to 32,543 lines and 1,741,450 bytes. Its metadata header, version, 17 versioned Suite storage keys and eight registered modules are unchanged.
+
+The Firefox profile above ran twice per build in reverse order for the second pair. Each build had ten fresh contexts. The table gives medians and elapsed ranges. DOM lookups count instrumented document and element selector calls plus document ID lookups.
+
+| Measure | Original | Staged |
+| --- | ---: | ---: |
+| Startup, ms | 89 (61–168) | 65 (54–141) |
+| 60 scroll events, ms | 511 (501–562) | 508.5 (463–595) |
+| 12 navigation cycles, ms | 258 (229–466) | 227.5 (202–255) |
+| DOM lookups during navigation | 2,228 | 2,143 |
+| Timers scheduled during navigation | 410 | 386 |
+| Window listener registrations at startup | 169 | 170 |
+| Additional window listener registrations during navigation | 0 | 0 |
+| MutationObserver.observe calls during navigation | 780 | 780 |
+
+The time ranges overlap and the first five-run comparison alone had higher median startup and scroll times. The reduction in navigation lookups and timers was consistent across both runs. The extra lifecycle listener handles queue rail suspension. Both two-second idle samples recorded zero instrumented calls after settling. This sample cannot establish long-session memory stability.
+
+The final full Firefox pass had 3,583 passes, zero failures and one Chromium-only skip. Chrome passed that touch test separately. The four focused Home handoff cases also passed in Chrome and Zen. Physical touch behaviour, signed-in YouTube experiments, actual stream and ad delivery, and browser extension interactions remain outside the fixture coverage.
+
+## Paid TV in Search
+
+Feed → Search → Hide paid TV episodes defaults to on, including for existing settings records without the key. Save and reload to apply changes. The Search filter uses native TV panel metadata and a visible purchase, rental or membership action. It preserves free alternatives and collapses the secondary column only when all its results are hidden paid panels. Home film and paid-video filters remain independent.

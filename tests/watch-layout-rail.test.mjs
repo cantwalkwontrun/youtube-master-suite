@@ -801,17 +801,17 @@ test("thumbnail observation follows a native-adopted Watch queue and releases ta
   const context = { ...getMutationConstants(), isWatchPath: () => watchRoute,
     document: { querySelectorAll: selector => selector === "ytd-watch-flexy" ? [watch] : connectedPanels } };
   vm.runInNewContext(extractFunction(WATCH_LAYOUT_SOURCE, "getRailMutationTargets"), context);
-  assert.deepEqual(new Set(context.getRailMutationTargets()), new Set([watchPanel, nativePanel, secondary, columns, watch]));
+  assert.deepEqual(new Set(context.getRailMutationTargets().targets), new Set([watchPanel, nativePanel, secondary, columns, watch]));
   watchChildren = [];
-  assert.equal(context.getRailMutationTargets().includes(watchPanel), true,
+  assert.equal(context.getRailMutationTargets().targets.has(watchPanel), true,
     "An existing panel remains observed when the native miniplayer adopts it");
   connectedPanels = [nativePanel];
-  assert.equal(context.getRailMutationTargets().includes(watchPanel), false,
+  assert.equal(context.getRailMutationTargets().targets.has(watchPanel), false,
     "Reconciliation releases a panel removed from the document");
   connectedPanels.push(watchPanel);
-  assert.equal(context.getRailMutationTargets().includes(watchPanel), true);
+  assert.equal(context.getRailMutationTargets().targets.has(watchPanel), true);
   watchRoute = false;
-  assert.equal(context.getRailMutationTargets().length, 0, "Home retains no Watch thumbnail observation");
+  assert.equal(context.getRailMutationTargets().targets.size, 0, "Home retains no Watch thumbnail observation");
 });
 
 test("detached non-intersecting queue rows are unobserved without loading thumbnails", () => {

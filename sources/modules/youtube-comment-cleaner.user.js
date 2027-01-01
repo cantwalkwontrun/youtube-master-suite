@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Comment Cleaner
 // @namespace    cantwalkwontrun.youtube.comment-cleaner
-// @version      1.42
+// @version      1.43
 // @description  Cleans YouTube comments, prevents stale comments across SPA navigation, preserves replies, compacts spacing, and colours commenter/uploader names.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -297,8 +297,8 @@
 
   const isRenderedWatchFlexy = (flexy) => isRenderedElement(flexy);
 
-  const getActiveWatchFlexy = () => {
-    const playerFlexy = getActivePlayer()?.closest("ytd-watch-flexy");
+  const getActiveWatchFlexy = (player = getActivePlayer()) => {
+    const playerFlexy = player?.closest("ytd-watch-flexy");
     if (isRenderedWatchFlexy(playerFlexy)) return playerFlexy;
 
     const placeholderFlexy = document
@@ -821,15 +821,20 @@
     const paths = new Set();
 
     // Retained watch trees must not donate creator identities to this video.
-    const root = getActiveWatchFlexy();
-    const visibleRoots = Array.from(document.querySelectorAll("ytd-watch-flexy")).filter(isRenderedWatchFlexy);
     const player = getActivePlayer();
-    const playerOwnsRoot = player?.closest("ytd-watch-flexy") === root &&
-      readPlayerVideoId(player) === getCurrentVideoId();
-    const floatingOwnsRoot = document.getElementById(SCROLL_PLAYER_PLACEHOLDER_ID)?.closest("ytd-watch-flexy") === root &&
-      readPlayerVideoId(player) === getCurrentVideoId();
-    if (!root || !isRenderedWatchFlexy(root) ||
-        (visibleRoots.length !== 1 && !playerOwnsRoot && !floatingOwnsRoot)) return paths;
+    const root = getActiveWatchFlexy(player);
+    if (!root) return paths;
+    const visibleRoots = Array.from(document.querySelectorAll("ytd-watch-flexy")).filter(isRenderedWatchFlexy);
+    if (!visibleRoots.includes(root)) return paths;
+    const videoId = getCurrentVideoId();
+    const playerId = readPlayerVideoId(player);
+    const ownerId = getFlexyVideoId(root, videoId, playerId);
+    if (videoId && ownerId && ownerId !== videoId) return paths;
+    if (visibleRoots.length > 1) {
+      const playerOwnsRoot = player?.closest("ytd-watch-flexy") === root ||
+        document.getElementById(SCROLL_PLAYER_PLACEHOLDER_ID)?.closest("ytd-watch-flexy") === root;
+      if (!playerOwnsRoot || playerId !== videoId) return paths;
+    }
 
     root
       .querySelectorAll(

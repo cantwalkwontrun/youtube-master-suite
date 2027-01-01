@@ -218,18 +218,19 @@ export function createSettingsSupportPanel(document, suite, hooks) {
     token = null; updatePreview = null; preview.replaceChildren(); preview.hidden = true;
     const request = ++generation;
     if (!file) return;
-    if (file.size > 131072) { setBackupStatus('Choose a JSON backup no larger than 128 KiB.', true); return; }
+    const rejectFile = message => { fileInput.value = ''; setBackupStatus(message, true); };
+    if (file.size > 131072) { rejectFile('Choose a JSON backup no larger than 128 KiB.'); return; }
     setBackupStatus('Reading backup for preview…');
     try {
       const text = await file.text();
       if (request !== generation) return;
       if (!isActive()) { fileInput.value = ''; setBackupStatus('Preview cancelled. Choose the file again.'); return; }
       const result = suite.backup.preview(text);
-      if (result.ok) showPreview(result); else setBackupStatus(result.error, true);
+      if (result.ok) showPreview(result); else rejectFile(result.error);
     } catch {
       if (request !== generation) return;
       if (!isActive()) { fileInput.value = ''; setBackupStatus('Preview cancelled. Choose the file again.'); return; }
-      setBackupStatus('The selected file could not be read.', true);
+      rejectFile('The selected file could not be read.');
     }
   });
   refreshButton.addEventListener('click', refresh);

@@ -186,3 +186,29 @@ test('inserting queue rows does not rescan their shared parent for each row', as
     .style.getPropertyValue('--ywlc-thumbnail-fallback-image'));
   assert.ok(await page.evaluate(() => panelScans) < 2);
 });
+
+test('paired navigation events share one rail refresh and pagehide cancels fallback timers', async t => {
+  const page = await open(t, false);
+  const result = await page.evaluate(async () => {
+    const set = window.setTimeout, clear = window.clearTimeout;
+    const pending = new Set();
+    let scheduled = 0;
+    window.setTimeout = (fn, delay, ...args) => {
+      const timer = set(fn, delay, ...args);
+      if (fn.name === 'applyQueueThumbnailFallbacks') { pending.add(timer); scheduled++; }
+      return timer;
+    };
+    window.clearTimeout = id => { pending.delete(id); clear(id); };
+    try {
+      window.dispatchEvent(new Event('yt-navigate-finish'));
+      window.dispatchEvent(new Event('yt-page-data-updated'));
+      await Promise.resolve();
+      const active = pending.size;
+      window.dispatchEvent(new Event('pagehide'));
+      window.dispatchEvent(new Event('yt-page-data-updated'));
+      await Promise.resolve();
+      return { scheduled, active, suspended:pending.size };
+    } finally { window.setTimeout = set; window.clearTimeout = clear; }
+  });
+  assert.deepEqual(result, {scheduled:2, active:2, suspended:0});
+});

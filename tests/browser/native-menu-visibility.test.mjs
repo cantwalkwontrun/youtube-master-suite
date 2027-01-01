@@ -211,3 +211,32 @@ for (const sheet of [false,true]) test('native overflow reapplies visibility aft
   await page.waitForFunction(()=>document.querySelectorAll('[data-ytms-native-menu-hidden]').length===2);
   for(const action of ['Download','Hype'])assert.equal(await page.locator('[data-action="'+action+'"]').isVisible(),false);
 });
+
+for (const delayed of [false, true]) test('external menu wrapper replaces a dropdown without events, delayed=' + delayed, async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    const wrapper = document.createElement('div');
+    wrapper.id = 'portal';
+    wrapper.append(f.popup.closest('tp-yt-iron-dropdown'));
+    const otherPortal = document.createElement('div');
+    otherPortal.append(document.createElement('ytd-menu-popup-renderer'));
+    document.body.append(wrapper, otherPortal);
+    window.dispatchEvent(new Event('yt-popup-opened'));
+  });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.evaluate(async delayed => {
+    const portal = document.querySelector('#portal');
+    const dropdown = portal.firstElementChild.cloneNode(true);
+    dropdown.querySelector('ytd-menu-popup-renderer').data = f.popup.data;
+    for (const row of dropdown.querySelectorAll('[data-action]')) {
+      row.data = f.popup.querySelector('[data-action="' + row.dataset.action + '"]').data;
+    }
+    const row = dropdown.querySelector('[data-action="Download"]');
+    for (const attr of row.getAttributeNames()) if (attr.startsWith('data-ytms-')) row.removeAttribute(attr);
+    if (delayed) { portal.replaceChildren(); await new Promise(requestAnimationFrame); }
+    portal.replaceChildren(dropdown);
+  }, delayed);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await page.locator('#portal [data-action="Download"]').isVisible(), false);
+  assert.equal(await page.locator('#portal [data-action="Other action"]').isVisible(), true);
+});
