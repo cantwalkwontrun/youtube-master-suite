@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.225
+// @version      1.2.226
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.225";
+  const MASTER_VERSION = "1.2.226";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -10939,6 +10939,11 @@ ${hostSelector}[${marker}] ${panelSelector}[${panelMarker}] {
   style.id = 'ytms-miniplayer-controls-style';
   style.textContent = `
     ytd-miniplayer .ytp-miniplayer-ui .ytp-play-button { position:relative !important; }
+    /* Expand keeps its native anchor. Size both possible backdrop layers to the label and key. */
+    ytd-miniplayer #movie_player:has(.ytp-miniplayer-expand-watch-page-button:is(:hover,:focus-visible)) .ytp-tooltip:not(.ytp-preview):not(#ytms-mini-navigation-tooltip),
+    ytd-miniplayer #movie_player:has(.ytp-miniplayer-expand-watch-page-button:is(:hover,:focus-visible)) .ytp-tooltip:not(.ytp-preview):not(#ytms-mini-navigation-tooltip) :is(.ytp-tooltip-text-wrapper,.ytp-tooltip-bottom-text) {
+      width:max-content !important;white-space:nowrap;
+    }
     /* Native control tooltips can retain zero inline width after minimisation.
        Correct only the hovered/focused central control, never seek previews. */
     ytd-miniplayer #movie_player:has(.ytp-miniplayer-ui .ytp-play-button:is(:hover,:focus-visible)):not(:has(:is(button,[role="button"]):not(.ytp-play-button):hover)) .ytp-tooltip.ytp-bottom:not(.ytp-preview) {

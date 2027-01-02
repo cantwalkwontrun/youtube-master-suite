@@ -680,3 +680,26 @@ for(const compiled of [false,true])test(`native previous getter cannot act after
  },{once:true,capture:true}));
  await previous.click();assert.deepEqual(await page.evaluate(()=>mini.calls),[]);
 });
+
+for(const compiled of [false,true]) test('Expand tooltip backing covers the label and shortcut, compiled '+compiled, async t=>{
+ const page=await open(t,{compiled});
+ await page.evaluate(()=>{
+  mini.p.classList.add('ytp-delhi-modern');
+  mini.p.insertAdjacentHTML('beforeend',`
+   <button class="ytp-miniplayer-expand-watch-page-button" style="position:absolute;left:10px;top:0">Expand</button>
+   <div id="expand-tip" class="ytp-tooltip ytp-bottom" style="width:0;left:7px;top:42px">
+    <div class="ytp-tooltip-text-wrapper" style="width:0"><div class="ytp-tooltip-bottom-text" style="width:0">
+     <span class="ytp-tooltip-text">Expand</span><div class="ytp-tooltip-keyboard-shortcut">I</div>
+    </div></div>
+   </div>`);
+ });
+ const button=page.locator('.ytp-miniplayer-expand-watch-page-button');
+ await button.hover();
+ const tip=page.locator('#expand-tip');
+ assert.ok(await tip.evaluate(node=>{
+  const rect=s=>node.querySelector(s).getBoundingClientRect();
+  return rect('.ytp-tooltip-bottom-text').right > rect('.ytp-tooltip-keyboard-shortcut').right && getComputedStyle(node).left==='7px';
+ }));
+ await page.mouse.move(600,500);
+ assert.equal(await tip.evaluate(node=>node.offsetWidth),0);
+});
