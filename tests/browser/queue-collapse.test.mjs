@@ -458,23 +458,23 @@ for (const nativeToggle of [false,true]) test('queue stays aligned with the vide
   await toggle.click();
   await page.waitForFunction(()=>document.querySelector('.playlist-items').getBoundingClientRect().height===0);
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-  assert.deepEqual(await geometry(),[0,58,0,0,0]);
+  assert.deepEqual(await geometry(),[6,58,0,0,0]);
   await page.locator('#primary').evaluate(n=>n.style.paddingTop='18px');
 
-  await page.waitForFunction(()=>document.querySelector('#title').getBoundingClientRect().top===document.querySelector('.panel #container').getBoundingClientRect().top);
-  assert.deepEqual(await geometry(),[0,58,0,0,0]);
+  await page.waitForFunction(()=>document.querySelector('#title').getBoundingClientRect().top+6===document.querySelector('.panel #container').getBoundingClientRect().top);
+  assert.deepEqual(await geometry(),[6,58,0,0,0]);
   await toggle.click();
   const settle=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await settle();
-  const expanded=[0,...initial.slice(1)];
+  const expanded=[6,...initial.slice(1)];
   assert.deepEqual(await geometry(),expanded);
   await page.locator('#primary').evaluate(n=>n.style.paddingTop='12px');
   await page.setViewportSize({width:900,height:700});
-  await page.waitForFunction(()=>document.querySelector('.panel #container').getBoundingClientRect().top===12);
+  await page.waitForFunction(()=>document.querySelector('.panel #container').getBoundingClientRect().top===18);
   for(let cycle=0;cycle<2;cycle++){
     await toggle.click();
     await settle();
-    assert.deepEqual(await geometry(),[0,58,0,0,0]);
+    assert.deepEqual(await geometry(),[6,58,0,0,0]);
     await toggle.click();
     await settle();
     assert.deepEqual(await geometry(),expanded);
@@ -504,7 +504,7 @@ for (const nativeToggle of [false, true]) test('queue respects neighbouring card
   await page.waitForFunction(() => fixture.panel.getBoundingClientRect().top > 20);
   assert.ok(await page.evaluate(() => fixture.panel.getBoundingClientRect().bottom <= document.querySelector('#after').getBoundingClientRect().top));
   await page.locator('#primary').evaluate(node => node.style.paddingTop = '16px');
-  await page.waitForFunction(() => fixture.panel.getBoundingClientRect().top === 16);
+  await page.waitForFunction(() => fixture.panel.getBoundingClientRect().top === 22);
   await page.locator('#primary').evaluate(node => node.style.paddingTop = '0px');
   await page.waitForFunction(() => fixture.panel.getBoundingClientRect().top < 16);
   assert.ok(await page.evaluate(() => fixture.panel.getBoundingClientRect().top >= document.querySelector('#before').getBoundingClientRect().bottom));
