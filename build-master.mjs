@@ -55,7 +55,7 @@ import { scopeStorageApis } from "./sources/storage-context.mjs";
 
 import { extractModuleBody, transformModuleBody } from "./sources/module-transform.mjs";
 
-const MASTER_VERSION = "1.2.224";
+const MASTER_VERSION = "1.2.225";
 const featureInstallers = {
   playerControls: installPlayerControls, discoveryControls: installDiscoveryControls,
   deArrowGuard: installDeArrowGuard, layoutControls: installLayoutControls,

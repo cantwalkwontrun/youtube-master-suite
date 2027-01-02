@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Master Suite
 // @namespace    youtube.master-suite
-// @version      1.2.224
+// @version      1.2.225
 // @description  Video mirroring, volume and quality controls, scrolling miniplayer, fullscreen comments, play next in queue, queue layout, feed and comment cleanup, colour settings, clean video links and optional-cookie rejection.
 // @author       cantwalkwontrun
 // @license      MIT
@@ -115,7 +115,7 @@
   // Consent pages need only the rejection action, not player/feed modules.
   if (window.location.hostname !== "www.youtube.com") return;
 
-  const MASTER_VERSION = "1.2.224";
+  const MASTER_VERSION = "1.2.225";
   const EXPECTED_MODULE_COUNT = 8;
   const HEALTH_ATTRIBUTE = "data-yt-master-suite";
   const ENABLED_MODULES = Object.freeze({
@@ -12810,9 +12810,11 @@ ${rows.split(', ').map(row => `${row}[${marker}] #meta`).join(',')} { padding-in
     if (title) {
       const row = title.getBoundingClientRect(), box = panel.getBoundingClientRect();
       const previous = parseFloat(panel.style.getPropertyValue(offset)) || 0;
-      const delta = row.top - box.top + previous;
+      // The first line of title text starts about 6px below the container edge.
+      const gutter = row.top - box.top + previous;
+      const delta = Math.min(24, gutter + 6);
       if (row.width && row.height && box.width && (row.right <= box.left || box.right <= row.left) &&
-          delta && Math.abs(delta) <= 24) shift = limitShift(panel, box, previous, delta);
+          delta && Math.abs(gutter) <= 24) shift = limitShift(panel, box, previous, delta);
     }
     panel.toggleAttribute(aligned, !!shift);
     if (!shift && panel.style.getPropertyValue(offset)) panel.style.removeProperty(offset);

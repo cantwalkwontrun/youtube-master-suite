@@ -128,9 +128,11 @@ export function installQueueCollapse({ document, window, MutationObserver = wind
     if (title) {
       const row = title.getBoundingClientRect(), box = panel.getBoundingClientRect();
       const previous = parseFloat(panel.style.getPropertyValue(offset)) || 0;
-      const delta = row.top - box.top + previous;
+      // The first line of title text starts about 6px below the container edge.
+      const gutter = row.top - box.top + previous;
+      const delta = Math.min(24, gutter + 6);
       if (row.width && row.height && box.width && (row.right <= box.left || box.right <= row.left) &&
-          delta && Math.abs(delta) <= 24) shift = limitShift(panel, box, previous, delta);
+          delta && Math.abs(gutter) <= 24) shift = limitShift(panel, box, previous, delta);
     }
     panel.toggleAttribute(aligned, !!shift);
     if (!shift && panel.style.getPropertyValue(offset)) panel.style.removeProperty(offset);
